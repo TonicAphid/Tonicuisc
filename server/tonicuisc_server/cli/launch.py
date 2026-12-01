@@ -206,6 +206,19 @@ def run_server(*, interactive: bool | None = None) -> None:
         )
 
     tls = ssl_kwargs(settings)
+    if not tls and settings.frp_mode:
+        # FRP 模式下 Caddy 不启动，证书直接交给 uvicorn：
+        # frpc 把外网 443 转到本机这个端口，Python 自己终止 TLS。
+        # 显式配了 TONICUISC_TLS_CERT/KEY 的话优先用那对（上面 ssl_kwargs 已经处理）。
+        from ..core import acme
+
+        cert, key = acme.cert_paths(environment.domain)
+        if cert.exists() and key.exists():
+            tls = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
+            print(f"[tls] FRP 模式：uvicorn 直接用 {cert.name} 开 HTTPS", flush=True)
+        else:
+            print(f"[tls] FRP 模式但没找到证书（{cert}），仍走明文 HTTP", flush=True)
+
     if settings.reload:
         # 开发模式：reloader 由 uvicorn 自己另开进程管，控制台的 stop 停不动它，就不挂了
         uvicorn.run("tonicuisc_server.api:app", host=settings.host, port=settings.port, reload=True, **tls)
