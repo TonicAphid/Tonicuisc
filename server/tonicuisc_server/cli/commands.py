@@ -363,6 +363,7 @@ def caddy_command(args: list[str]) -> int:
 
         path = caddy_runtime.find_caddy(auto_download=False)
         print(f"环境     ：{ENVIRONMENT.key}（{ENVIRONMENT.label}）")
+        print(f"FRP 模式 ：{'开（Caddy 不启动）' if SETTINGS.frp_mode else '关'}")
         if path is None:
             print("caddy    ：没找到。可以：")
             print(f"  · python -m tonicuisc_server caddy --download   （自动下到 {caddy_runtime.bin_dir()}）")
@@ -421,6 +422,9 @@ def caddy_command(args: list[str]) -> int:
         return 0
 
     if action in {"--start", "start"}:
+        if SETTINGS.frp_mode:
+            print("已启用 FRP 模式（TONICUISC_FRP_MODE=1），跳过 Caddy 启动。")
+            return 0
         # 管理端点是全机唯一的：已经有 Caddy 在跑就别再起一个（会 bind 2019 失败）
         if caddy_runtime.admin_alive():
             print("已经有一个 Caddy 在跑了（管理端点 127.0.0.1:2019 有响应）。")

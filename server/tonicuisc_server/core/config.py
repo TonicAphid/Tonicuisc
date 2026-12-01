@@ -212,6 +212,9 @@ class Settings:
     #: ``asyncio.to_thread`` 的线程池大小（搜索 / 下载 / Redis 调用都走它）
     thread_pool_size: int = int(os.getenv("TONICUISC_THREADS", str(DEFAULT_THREAD_POOL_SIZE)))
     # ------------------------------------------------------------------- Caddy
+    #: 走 FRP 内网穿透时，TLS 终止和端口映射都在 frps 那边，本进程**完全不起 Caddy**
+    #: （启动时跳过，`caddy --start` 也直接跳过）。默认关，保持原来的 Caddy 部署方式。
+    frp_mode: bool = os.getenv("TONICUISC_FRP_MODE", "0").lower() not in {"0", "false", "no", "off"}
     #: 指定 caddy 可执行文件；不给就按 deploy/bin/<系统>/ → PATH → 自动下载 找
     caddy_server: str = os.getenv("TONICUISC_CADDY_SERVER", "").strip()
     #: 找不到 caddy 时自动下载（0 = 只找不下载）

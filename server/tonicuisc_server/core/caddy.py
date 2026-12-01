@@ -517,6 +517,11 @@ def ensure_running(*, auto_download: bool | None = None) -> subprocess.Popen | N
     已经有一个 Caddy 在跑时不会起第二个（管理端口 2019 会打架），但会**重载配置**：
     否则刚切过环境（uisc ↔ tuisc）时，Caddy 还按旧域名干活，新域名看起来就是「打不开」。
     """
+    if SETTINGS.frp_mode:
+        # FRP 模式下 TLS / 端口映射都在 frps，Caddy 只会抢 443 和 2019。
+        _log("已启用 FRP 模式（TONICUISC_FRP_MODE=1），跳过 Caddy 启动")
+        return None
+
     try:
         path = find_caddy(auto_download=SETTINGS.caddy_download if auto_download is None else auto_download)
     except (RuntimeError, OSError, urllib.error.URLError) as exc:
