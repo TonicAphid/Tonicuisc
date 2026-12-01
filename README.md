@@ -1,6 +1,6 @@
 # Tonicuisc
 
-自用音乐软件：**Python 后端（FastAPI + musicdl，音源为酷我，网页也由它托管）** + **Flutter 客户端（Windows / Linux / macOS / iOS / Android）**。
+自用音乐软件：**Python 后端（FastAPI + musicdl，音源为酷我，网页也由它托管）** + **原生客户端（iOS / iPadOS / macOS / Windows）**。客户端在 `lab/apple`（SwiftUI）和 `lab/win`（Tauri 2 + React）；旧的 Flutter 客户端留在 `app/`，不再由 CI 构建。
 
 > 仅用于个人学习与自建服务，请勿商业使用或大规模分发。所有音频由第三方音源提供，本项目只做代理与整理。
 >
@@ -27,15 +27,16 @@
 - 网页播放器 `/music`：搜索 / 分页 / 音源、队列与四种播放模式、逐字歌词、喜欢 / 收藏 / 历史、下载、设备管理、主题、Media Session、快捷键
 - 登录：网页生成设备码，浏览器用 **HttpOnly Cookie** 保存会话，**API Key 只在服务端内存里**；音频流同源直连，Range 拖动照常
 
-**客户端**
+**客户端（`lab/apple` + `lab/win`）**
 
-- 三个 tab：**搜索 / 列表 / 我的**
-- 搜索：关键词搜索（音源固定酷我，不再显示选择器）、显示用时、试听、红心、下载
-- 列表：**播放列表（当前队列）** + 我喜欢 / 收藏 / 播放历史
+- Apple：三个 tab（推荐 / 列表 / 我的），搜索收在推荐页右上角；iPhone / iPad / Mac 一套 SwiftUI 代码
+- Windows：自绘标题栏 + 左侧边栏（推荐 / 搜索 / 列表 / 我的），搜索框在标题栏上，设置收在「我的」
 - 播放：**顺序 / 列表循环 / 单曲循环 / 随机**，上一首 / 下一首
-- 全屏播放页：封面 + **进度条式卡拉OK歌词**（原文 + 翻译 + 拼音/罗马音）+ 可拖动进度
-- 我的：账户 / 设备管理 / **检查更新**（Windows / macOS / Linux）
-- 锁屏 / 控制中心控制（iOS / Android），前台常亮，列表用搜到的封面
+- 迷你播放条：除搜索、设置外常驻在页面底部
+- 全屏播放页：Apple 左右翻页（控制 / 歌词），Windows 全窗口左右分栏（左控制 / 右歌词）
+- 歌词：逐字扫光 + 翻译 + 间奏三点，按 iOS 的方式排版（当前行 22% 锚点、整块平滑移动、无滚动条）
+- Windows 额外：听歌热力图；Apple 额外：锁屏 / 控制中心控制
+- 客户端不再内置更新器：升级直接下新的安装包 / ipa
 
 ## 目录结构
 
@@ -80,7 +81,23 @@ redis/                             Redis 二进制（首次启动自动下载，
   win/                             Windows：redis-server.exe
   linux/                            Linux：redis-server
 
-app/                               Flutter 客户端
+lab/                               原生客户端（源码入库）
+  apple/                           SwiftUI：iOS / iPadOS / macOS
+    project.yml                    XcodeGen 工程定义（.xcodeproj 是生成物，不入库）
+    Package.swift                  SwiftPM：TonicCore / TonicDesign / TonicUI + Tests
+    Apps/{iOS,iPadOS,macOS}        三端的 App 壳、Info.plist、entitlements
+    Sources/TonicCore              模型、网络、API Key、播放器、歌词、设备码
+    Sources/TonicDesign            颜色 / 字体 / 尺寸
+    Sources/TonicUI                界面：推荐 / 搜索 / 列表 / 播放 / 我的 / 设置
+    Resources/                     Assets、AppIcon
+    Tests/                         单元测试
+  win/                             Tauri 2：Windows
+    src/                           React + TS：pages / components / stores / lib / styles
+    src-tauri/                     Rust：本地网关、设备码登录、配置、图标
+    assets/icon.png                应用图标（来自 Apple 的 1024 图标）
+    package.json                   npm / Tauri CLI
+
+app/                               旧 Flutter 客户端（已停止维护，CI 不再构建）
   lib/
     main.dart                      入口：只做平台初始化（media_kit / 后台播放 / 自签开关）
     version.dart                   构建时由 tool/apply_version.py 写入
@@ -121,7 +138,7 @@ app/                               Flutter 客户端
   test/                            单测：歌词解析、模型、文件名过滤；layout_test / shell_test 测响应式布局与外壳
   tool/probe_net.dart              网络探针：连不上服务器时先跑它（会先做一次「备案体检」，再测四条路）
 
-tool/                              构建与自检脚本
+tool/                              旧 Flutter 客户端的构建 / 自检脚本（lab 不使用）
   bootstrap_platforms.ps1/.sh      生成各平台原生工程 + 打补丁 + pub get
   apply_patches.ps1/.sh            覆盖 macOS 权限、iOS Info.plist
   installer/windows/tonicuisc.iss  Inno Setup 安装包脚本
@@ -136,7 +153,7 @@ deploy/                            部署（Caddy 443 → Python 8000，外部 v
   open-firewall.ps1                放行入站 80 / 443（管理员，可 -Remove 撤销）
   update_dns.py                    维护 A / AAAA 记录（阿里云解析；--update 才真改，--check 只读）
   .aliyun.env.example              AK 配置样例（真文件 .aliyun.env 已 gitignore，用 ddns set-key 填）
-.github/workflows/                 server-ci.yml（后端）/ build.yml（客户端全平台，含 macOS）
+.github/workflows/                 server-ci.yml（后端）/ build.yml（Apple 三端 + Windows）
 ```
 
 ## 快速开始
@@ -183,86 +200,49 @@ python -m tonicuisc_server        # http://127.0.0.1:8000/ 和 /music 都能开
 
 ### 客户端
 
-原生工程目录（`app/windows`、`app/linux`、`app/macos`、`app/ios`）不入库，用脚本生成；`flutter create` 不会覆盖已有的 `lib/` 代码。
-**Android 是例外**：`app/android/` 在仓库里（清单要手改、签名要配），CI 不再生成它，直接构建。
+客户端都在 `lab/` 下，不再需要 `flutter create` / 平台 bootstrap 脚本。首次启动都要填服务器地址（例如 `https://uisc.tonicaphid.cn`）。
+
+**Apple（iOS / iPadOS / macOS）**：需要 macOS + Xcode 16。
 
 ```bash
-# Windows
-pwsh -File tool/bootstrap_platforms.ps1
-# macOS / Linux
-bash tool/bootstrap_platforms.sh
-
-cd app
-flutter run -d windows     # 或 linux / macos
-flutter build windows --release
-
-# Android（不用 bootstrap：工程本来就在仓库里）
-flutter build apk --release --split-per-abi
+cd lab/apple
+brew install xcodegen     # 只需一次
+xcodegen generate         # 生成 Tonicuisc.xcodeproj（生成物，不入库）
+swift test                # TonicCore 单元测试
+open Tonicuisc.xcodeproj  # 选 Tonicuisc-iOS / Tonicuisc-iPadOS / Tonicuisc-macOS
 ```
 
-**默认服务器地址是 `https://uisc.tonicaphid.cn`（不带端口）**，定义在 `app/lib/core/server_config.dart` 的 `kDefaultServerUrl`——要换服务器改这一行即可。用户在本机改过之后会存在本地设置里，不会再回到默认值；改地址的入口是「我的」页**长按版本号**（平时隐藏，App 不再要求用户填 IP）。同一个弹窗里还有「**允许自签证书**」开关，内网自签 HTTPS 时才需要打开。
+命令行构建 macOS：
 
-> **为什么不带端口、两族还都通**：`uisc` 上是**一条 A + 一条 AAAA**——
-> **A = 一个能用的中转节点 IP**（**手填**，见 `deploy/free-frp-relay.md`；换节点只改这一条）、
-> **AAAA = 家里的 IPv6**。所以：
->
-> - **有 IPv6 的客户端** → 连**家里**的 `443`（**不过隧道**，最短路径）
-> - **没有 IPv6 的客户端** → 连**节点**的 `443`，节点按 SNI 送进隧道 → 家里
->
-> 客户端**优先 IPv6**（`app/lib/core/dual_stack.dart`：v6 先连，250ms 没连上就把 v4 也发出去，
-> 谁先连上算谁；**要是 TCP 连上了但握手被掐，还会换个家族整套重来**）——正好是「v6 走直连、v6 不通走隧道」。
->
-> ✅ **大陆节点现在可以用**（2026-10-24 更新）：备案号 `蒙ICP备2026011401号-1` 已经下来，
-> 阿里云对 `uisc.tonicaphid.cn` 的 443 备案拦截**已停止**（80 端口现在是普通 404）。
-> 之前「浏览器能打开、App 连不上」正是拦截造成的，这一层现在不用再担心。
-> 详见 `deploy/free-frp-relay.md` 的「大陆节点」一节。
->
-> ⚠️ 这套要求 **DDNS 只刷 AAAA**（`ddns install --only v6`）：A 得一直指着节点；被刷成家里的 v4（家里 443 被运营商封）的话，没 v6 的客户端就**全连不上**。详见下面「HTTPS → 家里的两个坑」。
-
-### Windows 本机第一次跑（三个坑 + 一个噪音）
-
-全新机器上 `flutter run -d windows` 必踩三个坑，**都跟 App 代码无关**：
-
-1. **Visual Studio 组件**：要「使用 C++ 的桌面开发」工作负载，而且**必须勾上 ATL**（单个组件里的「适用于最新 v143 生成工具的 C++ ATL (x86 和 x64)」）。工程里 8 个 Windows 插件只有 `flutter_secure_storage_windows` 需要它，缺了会在 `flutter_secure_storage_windows_plugin.cpp` 报 `C1083: 无法打开包括文件: "atlstr.h"`。
-2. **mpv 下载**：`media_kit_libs_windows_audio` 的 CMake 会从 GitHub 拉 `mpv-dev-x86_64-*.7z`（国内直连必失败）。手动把文件放进 `app/build/windows/x64/` 就能跳过——CMake **只校验 MD5 == `cd738e16e2a19626d7cfa48801524f8c`**，对上就不下载。镜像用 `https://gh-proxy.com/`（`ghproxy.net` 不行）。**别 `flutter clean`**，会把它删掉。
-3. **CMake 脏缓存（最阴的一个）**：`windows/CMakeLists.txt` 里修 `CMAKE_INSTALL_PREFIX` 的那段用 `if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)` 包着——这个条件**只在第一次 configure 为真**，而那段又排在 `include(flutter/generated_plugins.cmake)`（第 58 行）**后面**。所以只要第一次 configure 因为上面第 2 条失败过，缓存里就永久留下默认前缀 `C:/Program Files/<工程名>`，之后每次 INSTALL 都往那儿拷 → `error MSB3073`。修法：删掉 `app/build/windows/x64/CMakeCache.txt` 重新 configure。
-
-另外一个**不用管**的噪音：控制台刷 `[ERROR:flutter/shell/platform/common/accessibility_bridge.cc(114)] Failed to update ui::AXTree, error: N will not be in the tree and is not the new root`。这是 Flutter 引擎在 Windows 上的已知 bug（[#98099](https://github.com/flutter/flutter/issues/98099)、[#182444](https://github.com/flutter/flutter/issues/182444)，后者给的复现条件是 **`ListView` + Material `Tooltip`**），**只是 debug 控制台的日志**，界面和功能都不受影响，release 版没有控制台。仓库里的 `Tooltip` 全部来自还没迁到 Cupertino 的 `IconButton(tooltip: ...)`，**逐页迁移做完它自然就没了**。
-
-**Windows 第三方输入法**：Flutter Windows 嵌入层的已知问题，**到 2026-11-15 还没修**。仓库里**不再有任何输入法相关代码**：runner 与 Flutter 模板逐字一致（包括 `WM_ACTIVATE` 里的无条件 `SetFocus`），Dart 侧不碰生命周期、不碰 `onViewFocusChange`、不记 IME 日志。系统自带输入法（微软拼音）优先，第三方输入法的断续问题等上游修复。
-
-上游现状（2026-11-15 查）：
-
-| 项 | 状态 |
-| --- | --- |
-| [#190042](https://github.com/flutter/flutter/issues/190042) 失去焦点再回来输入法不工作 | **被机器人以「信息不足」关掉**（2026-08-18，`state_reason=completed` 且已锁），没修 |
-| [#191196](https://github.com/flutter/flutter/issues/191196) 组字泄漏到下一个 TextField | 仍 open（`AbortComposing` 在 `ime_active_` 为 false 时被跳过）；P3 / `triaged-windows`，最后动 2026-09-17 |
-| [#190043](https://github.com/flutter/flutter/pull/190043) 主修复 PR | 仍 **draft**（2026-11-02 有过一次更新，没合并） |
-| [#189968](https://github.com/flutter/flutter/pull/189968) `setEditingState` 读错字段 | **已合并**（2026-10-02），**已随 3.50.0 进稳定版**（3.50 分支 cutoff 是 10-06） |
-| [#192105](https://github.com/flutter/flutter/pull/192105) Alt+Space 后空格失效 | **已合并**（2026-11-12，比 3.50.0 晚一天，进下一个版本） |
-| [#194270](https://github.com/flutter/flutter/pull/194270) 韩文丢空格/数字 · [#192624](https://github.com/flutter/flutter/pull/192624) 重复上屏 | 仍 open |
-
-实测对比：`engine/.../windows/text_input_plugin.cc` 里
-
-```cpp
-// 3.47.x —— 还是错的：extent 从 base 读
-int composing_extent = base->value.GetInt();
-// 3.50.0（2026-11-11 起是稳定版）—— 已修
-int composing_extent = extent->value.GetInt();
-active_model_->SetText(text, TextRange(...), TextRange(composing_base, composing_extent));
+```bash
+cd lab/apple
+xcodebuild -project Tonicuisc.xcodeproj -scheme Tonicuisc-macOS \
+  -configuration Debug -destination 'platform=macOS' build
 ```
 
-`setEditingState` 正是「框架重新同步编辑状态」走的那条路（切焦点、重建输入连接都会走），所以这条修复**有可能**缓解「切回来就不能打字」，但上游没拿它去对 #190042，也没有人验证过。
+**Windows**：Node 20+、Rust stable、WebView2（Win10/11 自带）。
 
-**结论**：稳定版已经是 3.50.0（2026-11-11，Dart 3.14），但**核心那条（IMM32/TSF 上下文不随输入连接生命周期重置）一行没修**——#190042 被关了、#190043 还是 draft。所以升到 3.50 不会让「第三方输入法断续」消失，只能顺带拿到 `setEditingState` 这条。CI 里仍钉着 `FLUTTER_VERSION: 3.47.5`。
+```bash
+cd lab/win
+npm ci
+npm run tauri dev         # 自己会拉起 Vite（端口 1420）
+npm run tauri build       # 出 NSIS 安装包 + portable exe
+```
 
+`npm run tauri dev` 已经包含前端 dev server，**不要再另开 `npm run dev`**，否则 1420 端口冲突。
+
+### Windows 本机注意
+
+- 必须装 **Rust stable** 和 **Microsoft Edge WebView2 Runtime**（Win11 自带，Win10 可能需要单独装）。
+- 构建产物在 `lab/win/src-tauri/target/release/`，安装包在 `bundle/nsis/`。
+- 如果启动时 WebView2 报错，先确认系统 WebView2 版本，以及程序所在目录没有被安全软件 / 沙箱工具限制（低完整性目录会让 WebView2 起不来）。
 
 ### 第一次登录
 
 1. App 打开就是登录页，自动生成一个设备码（`A1B1-C1D1`）
 2. 点「打开登录页并复制设备码」→ 弹出系统浏览器并已复制设备码
 3. 在网页里粘贴设备码 → 注册新账户或登录已有账户 → 批准
-4. App 每 2 秒轮询，批准后自动进入，密钥写进系统安全存储；**Windows / Linux 上会额外在本机普通设置里留一份明文副本**（见下面「设备与鉴权」的取舍说明），移动端不留
+4. App 每 2 秒轮询，批准后自动进入；密钥写进系统安全存储（Apple 用 Keychain，Windows 用凭据管理器）。
 
 ## 后端配置
 
@@ -340,7 +320,7 @@ active_model_->SetText(text, TextRange(...), TextRange(composing_base, composing
 | GET | `/api/history?limit=20` | 搜索历史（按关键词聚合） |
 | GET | `/api/url/{id}` | 音源直链（best effort） |
 | GET | `/api/lyric/{id}` | 歌词（LRC 文本；`?format=enhanced` 为结构化逐字） |
-| GET | `/api/update?platform=&arch=&version=&build=` | 桌面端检查更新（返回 GitHub Release 信息 + gh-proxy 安装包地址；iOS 返回不支持） |
+| GET | `/api/update?platform=&arch=&version=&build=` | 检查更新（返回 GitHub Release 信息 + gh-proxy 安装包地址；iOS 返回不支持；lab 客户端目前不自带更新器） |
 | GET | `/api/stream/{id}` | 音频流，支持 HTTP Range |
 | GET | `/api/download/{id}` | 附件下载 |
 
@@ -369,30 +349,16 @@ Cookie（`tuisc_web_id`）绑在设备记录上，重启后前端第一次轮询
 鉴权靠一个中间件把 Cookie 换成 `X-API-Key`（`api/middleware.py` 的 `web_session`），
 所以 `/api/*` 那条「必须带 key」的规则对网页同样成立，浏览器自己拿不到 key。
 
-## 桌面更新
+## 更新
 
-「我的」页的「检查更新」只对 Windows / macOS / Linux 显示，iOS 不参与。App 调：
+现在的客户端**不自带安装器**，升级就是下新包覆盖：
 
-```http
-GET /api/update?platform=windows&arch=x64&version=v0.2.5&build=42
-```
+- **Windows**：跑新的 `tonicuisc-windows-x64-setup.exe`（NSIS），或者直接用 portable exe 替换。
+- **macOS**：打开 DMG，把 `Tonicuisc.app` 拖进「应用程序」。
+- **iOS / iPadOS**：未签名 ipa，需要自己用 Xcode / Sideloadly 重签。
+- 服务端 `/api/update` 和落地页 `/download/{platform}` 仍然保留，按 GitHub Release 里的文件名挑包（gh-proxy 加速）；当前 Release 的产物名见下面「CI」。
 
-服务端查 GitHub `releases/latest`（缓存 5 分钟）；API 限流/网络失败时自动退回 `releases.atom`，按平台选文件：
-
-| 平台 | 首选文件 |
-| --- | --- |
-| Windows | `tonicuisc-windows-x64-setup.exe`（没有则 portable zip） |
-| macOS arm64 | `tonicuisc-macos-arm64.dmg` |
-| macOS x64 | `tonicuisc-macos-x64.dmg` |
-| Linux | `tonicuisc-linux-x64.tar.gz` |
-
-返回里 `asset.url` 已经是 `https://gh-proxy.com/<GitHub 原始地址>`。App **不再跳浏览器**：点「下载并安装」后自己下载（带进度），然后：
-
-- **Windows**：安装包下到 `%LOCALAPPDATA%\Tonicuisc\update\`（**不用 `%TEMP%`**，那里的 ACL 常被沙箱工具改坏），再用 **WMI `Win32_Process.Create`** 拉起 `install.ps1`。这里不能用 `Process.start(detached)`：父进程 `exit(0)` 时 detached 子进程会被一起收掉，安装程序根本不会启动（实测 v0.2.7 → v0.2.9 两次都是下载完就没了）。脚本用 `Start-Process -Verb RunAs` 弹一次 UAC，再跑 Inno 的 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR=<当前目录> /LOG=<setup.log>`；成功或失败都写 `last-result.txt`，App 下次启动时由 `UpdateInstaller.consumeResult()` 弹窗说明原因（UAC 被取消也会提示），然后重新拉起旧 App。安装包未签名，UAC 会显示「未知发布者」；
-- **macOS**：`hdiutil` 挂载 DMG，`ditto` 替换当前 `.app`，去掉 quarantine，再 `open` 重新启动；
-- **Linux**：解压 tar.gz 覆盖当前 bundle，再 `nohup` 启动。
-
-Release 已建但某个安装包还没上传完时返回 `ready: false`，App 提示稍后再试。这里有个坑：GitHub 的 API 额度（匿名 60 次/小时）用完后，服务端会退回 `releases.atom`，而 **Atom 根本不含 assets 列表**——只能按约定文件名拼地址。所以合成出来的地址会先做一次「文件在不在」的探测（结果缓存 60 秒），没传完照样是 `ready: false`，不会让 App 去下一个 404 的包；反过来 `ready: false` 也不会被缓存满 5 分钟，上传完成后最多 60 秒再问一次 GitHub 就能看到可更新。Windows 的机器级安装目录（`Program Files`）触发 UAC 时，系统仍会要求确认一次；macOS 没有 `/Applications` 写权限时也会直接报错，不会假装静默成功。macOS 桌面版为了能启动安装脚本，`Release.entitlements` 已关闭 `app-sandbox`（网络/下载权限仍保留）。
+> 旧 Flutter 客户端的「下载并安装 → WMI / hdiutil 自动替换」那一套还留在 `app/` 里，但 lab 客户端不再使用。
 
 ## 登录（设备码流）
 
@@ -576,7 +542,8 @@ python -m tonicuisc_server caddy --start    # 前台启动（默认显示日志�
 > 「v6 不过隧道、直连家里」的关键。`curl -4` 通也就顺带证明：家里 v4 的 443 被封**不影响**
 > 没 v6 的客户端 —— 它们走的是**节点**的 443。
 >
-> 客户端只认 `uisc` 这一个名字，两族谁先谁后由 `app/lib/core/dual_stack.dart` 决定（**v6 优先**、250ms 回落 v4）。
+> 客户端只认 `uisc` 这一个名字；双栈顺序交给系统（Apple 用 URLSession，Windows 用 reqwest）。
+> 旧 Flutter 客户端是自己实现的 v6 优先、250ms 回落 v4（`app/lib/core/dual_stack.dart`）。
 > 想改成「纯直连 + 非标端口 8443」见下面「家里的两个坑」——**那是备选，没启用**。
 
 ### 一次性准备
@@ -689,8 +656,8 @@ python -m tonicuisc_server ddns check       # 只读：看这个域名现有记�
      > 回滚 = 把 A 手改回那个能用的节点 IP（见 `deploy/free-frp-relay.md`）。
      > ⚠️ DDNS 也要跟着换口径：现在跑的是 `--only v6`（只刷 AAAA），切 8443 要换成默认的 `both`：
      > `python -m tonicuisc_server ddns install`（`ddns status` 确认）。
-  5. **改客户端默认地址**：`app/lib/core/server_config.dart` 的 `kDefaultServerUrl` 改成
-     `https://uisc.tonicaphid.cn:8443`，重新发版（App 里临时改：我的 → 长按版本号 → 服务器地址）。
+  5. **改客户端地址**：lab 客户端没有写死的默认值，在登录页 / 设置里填 `https://uisc.tonicaphid.cn:8443` 即可；
+     旧 Flutter 客户端改 `app/lib/core/server_config.dart` 的 `kDefaultServerUrl` 后重新发版。
   6. **从手机走流量验证**（别连家里 Wi-Fi，不然测的是内网）：`https://uisc.tonicaphid.cn:8443/api/health`。
 
   > ⚠️ **顺序别搞反**：前 1–4 步没做完，**不要**先改客户端地址——隧道节点的 8443 是关的，
@@ -856,133 +823,65 @@ python -m tonicuisc_server                        # 现在直接是 https://192.
 ## 播放链路
 
 1. 先请求 `/api/url/{id}` 拿音源直链，直接连 CDN 播放（最快出声，服务端不中转）；请求时带上返回的 headers（部分 CDN 需要 UA / Cookie）。
-2. 直链拿不到、或播放器报错，自动回退 `/api/stream/{id}`；**回退请求带着 `X-API-Key`**（`just_audio` 自己发 HTTP，不带的话开着鉴权的服务端会回 401，整首歌放不出来）。
+2. 直链拿不到、或播放器报错，自动回退 `/api/stream/{id}`；**回退请求要带 `X-API-Key`**（Apple 端用 `AVURLAsset` 的 HTTP 头，Windows 端走本地网关；不带的话开着鉴权的服务端会回 401，整首歌放不出来）。
 3. `/api/stream/{id}` 未缓存时**边下边播**：从音源拉数据的同时写缓存并吐给播放器（实测首字节 ~0.5s）；中断会丢掉半截文件；缓存完成后转为按 Range 读本地文件。
 4. **未缓存时也能拖进度条**：播放器发来的 `Range` 会原样透给音源，直接从中途开始拉（`206 Partial Content` 透传，这段不写缓存——从中间开始的字节拼进去会错位）。只有 `bytes=0-`（播放器的第一个请求）才走「整段 + 写缓存」那条路。以前这里不管 `Range` 一律返回 200 + `Accept-Ranges: none`，播放器跳不动，拖一下就被弹回开头。
 
-播放后端：iOS / macOS 用 just_audio 原生实现，Windows / Linux 通过 `just_audio_media_kit`（media_kit）。
+播放后端：Apple 用 `AVPlayer`（`lab/apple/Sources/TonicCore/Player/AudioPlayer.swift`）；Windows 用 HTML `<audio>` + 本地网关的 `/s/{token}/audio/{id}`。
 
-手机端锁屏 / 控制中心控制由 `just_audio_background` 提供，iOS 还依赖 [tool/platform_patches/ios/Runner/Info.plist](tool/platform_patches/ios/Runner/Info.plist) 里的 `UIBackgroundModes: audio`（构建时由 `apply_patches` 打上）。
+iOS 后台播放依赖 `lab/apple/Apps/iOS` 里的 `UIBackgroundModes: audio`。
 
 ## 客户端界面
 
-- **苹果风（Cupertino）外观，全平台统一**：整个界面用 Cupertino 控件（`lib/app/theme.dart` 里是 iOS 系统蓝 `#007AFF` + 浅色 / 深色两套主题），Windows / Linux 上也一样——页面转场、返回手势、开关 / 滑块 / 分段控件、弹出层都是苹果那套原生动画。`CupertinoApp` 没有 `darkTheme` 参数，深色模式在 `app.dart` 的 `builder` 里按系统亮度自己挑一套 `CupertinoTheme`。**迁移是逐页做的**：还没迁到 Cupertino 的页面暂时被 `lib/app/legacy_material_host.dart` 罩在一层 Material 环境里（否则 `TextField` / `ListTile` / `ScaffoldMessenger` 找不到祖先会直接抛断言）；全部迁完后这个文件和 `app.dart` 里的 `builder` 一起删。
-  - **已迁**：外壳（含悬浮胶囊 tab 栏）、底部播放条、**搜索页**。
-  - **待迁**：列表 / 我的 / 全屏播放 / 播放队列 / 歌手主页 / 登录页。
-  - 迁完的页面顺带消掉一类噪音：Material 的 `IconButton(tooltip: ...)` 在 Windows 上会触发引擎的 AXTree 报错刷屏（见上面「Windows 本机第一次跑」）。
-- **iOS 26「液态玻璃」（Liquid Glass）**：`lib/shared/glass.dart` 里的 `GlassSurface` 是这套材质的底座 —— `BackdropFilter` 模糊 + 半透明底色 + 0.5px 高光描边 + 淡投影（少了描边就像一块塑料板）。iOS 26 最有辨识度的**悬浮胶囊 tab 栏**已经落地（见下）。
-  > ⚠️ **「内容从玻璃栏下穿过」这一半还没做**：Flutter 的 `ListView` 只在 `padding == null` 时才自动吃 `MediaQuery.padding`，而现有页面都写了显式 `padding`，所以内容暂时还不会滑到玻璃底下去。要做成完全体得按顺序来：**① 先逐页迁移**，让每个页面的滚动容器把 `MediaQuery.paddingOf(context)` 加进自己的 padding；**② 再把外壳改成 `Stack`**，让顶栏 / 侧边栏 / tab 栏**叠在**内容上面（现在它们和内容是 `Column` 里的兄弟节点，根本压不到一起）。顺序反了会「内容被玻璃栏盖住」——那正是当初 `barBackgroundColor` 必须不透明的原因。
-- **双栈连接（IPv6 优先）**：域名同时有 `AAAA` / `A` 时，客户端**先连 IPv6**；250ms 还没连上就把 IPv4 也发出去，谁先连上算谁（`lib/core/dual_stack.dart`，RFC 8305 Happy Eyeballs 的最小实现，挂在唯一的 `HttpClient` 工厂上所以全 App 生效）。自己接管这一步是因为 `dart:io` 默认把整个地址列表交给系统排序，而且**一个地址连不通时是干等超时**，不会立刻换下一个——手机从 WiFi 切到只有 v4 的网络时最能感觉到。实测差别很大：v6 直连约 20ms，走 v4 隧道要 3.2 秒（首连的 TLS 握手要绕香港再回家）。
-  > ⚠️ **这个实现有个必须记住的坑：装了 `HttpClient.connectionFactory` 之后，dart:io 就不再代劳 TLS 了。** `_http/http_impl.dart` 里是 `if (cf != null) { 直接用它返回的 socket } else { isSecure ? SecureSocket.startConnect(...) : ... }`——它**完全信任**你给的 socket，直接在上面写明文 HTTP。所以 `dual_stack.dart` 必须自己 `SecureSocket.secure(socket, host: url.host)`（`host` 必须是**域名**：SNI 决定节点怎么路由、证书也按域名校验）。漏掉这一步的现象是「明文请求打到 443」：家里 v6 那条回 `400 Client sent an HTTP request to an HTTPS server.`，frp 节点那条直接把连接关掉（`Connection closed before full header was received`）。判定规则抽成了纯函数 `needsOwnTls()` 并有测试盯着；真机验证就跑 `app/tool/probe_net.dart`。**走代理时不握手**——那种情况 dart:io 会自己发 `CONNECT` 再握手，`badCertificateCallback` 也只在那条路上还会被调用。
-  >
-  > **回落做到了握手层**：`attemptBothFamilies()` 在「TCP 连上了但 TLS 握手被掐」时（中间盒/拦截的典型手法，大陆节点上实测就是这样），会把两个家族**换个顺序整套再来一遍**，而不是就此认输 —— 因为「TCP 通」根本不等于「这条路能用」。
-- **两套布局（一套代码）**：窗口宽度 ≥ `840` **且**短边 ≥ `480` 时切**桌面布局**——左侧苹果风宽侧边栏（`lib/app/nav_sidebar.dart`，图标 + 文字，208px，悬停 / 选中都有过渡）+ 宽内容区 + **横跨整个窗口**的底部播放条（`lib/app/layout.dart` 里的 `useDesktopLayout`）；否则是**手机布局**——`CupertinoNavigationBar` 顶栏 + 底部**悬浮胶囊 tab 栏**（`lib/app/glass_tab_bar.dart`，iOS 26 那种：不贴边、圆角胶囊、玻璃材质、选中项背后一块淡底色；底部 home indicator 的安全区由外壳补，胶囊自己不吃，否则会被撑高）。宽屏下内容两侧平分留白、收在 1200 逻辑像素内（只加 `Padding`，不改页面拿到的约束，所以各页面一行都不用动）。窗口在断点两侧拖动时 `IndexedStack` 里那三页**原地复用**，搜索到一半的结果不会丢。
-- **登录页**（未登录时的首屏，`lib/features/auth/login_page.dart`）：进页面自动登记设备码，主按钮「打开登录页并复制设备码」弹出系统浏览器并把码放进剪贴板；后台**自适应轮询**（1s→3s），批准后自动完成登录。连不上服务器、码过期、被拒绝、已经领过一次（`claimed`）都会给人话提示；**没登记成功的码不会摆给用户复制**（点了会先重试登记）。
-- **搜索 tab**（`lib/features/search/search_page.dart`）：关键词搜索（音源固定酷我，不再显示选择条）、显示「正在进行…」和用时、试听、下载、点红心加进「我喜欢」；**点歌手名进歌手主页**；**滑到底自动再加载 15 条**（按 id 去重，不会重复）。下载在桌面端第一次会让你选文件夹并记住（「我的」里可改），iOS 自动写到「文件」App 里的 `Tonicuisc/Downloads`。
-- **歌手主页**（`lib/features/search/artist_page.dart`）：这个歌手能搜到的所有歌、「全部播放」、逐首点红心（完整度见上面的「歌手主页」一节）。
-- **列表 tab**（`lib/features/library/library_page.dart`）：最上面是**播放列表**（显示正在播放的歌、队列长度、播放模式），下面是 **我喜欢 / 收藏 / 播放历史**，各自显示数量，点进去可播放、单条移除、清空。
-- **播放队列**（`lib/features/player/queue_page.dart`）：全屏播放页点列表按钮弹出，或在「列表」tab 里整页打开。
-- **播放模式**：顺序播放 / 列表循环 / 单曲循环 / 随机播放，在播放页和队列页都能切；播完自动按模式走下一首（队列只有一首时随机播放也重头再来，顺序播放才停下）。快速连点「下一首」只会让最后一次点歌生效，不会被上一次没加载完的覆盖。
-  - ⚠️ **播完切歌前必须先 `pause()`**：just_audio 的 `play()` 第一行是 `if (playing) return;`，而一首歌播完之后 `playing` **仍然是 true**（官方文档：一直保持到 `pause`/`stop`）。不 pause 的话，单曲循环的 `seek(0)+play` 和自动下一首的 `_resume()` 全是空操作 —— 表现就是「播完停住，只有手动点一下才动」，播放模式等于没用。
-  - **上一首永远切上一首**：不再走「播过 3 秒就先回到开头」那套（网页版 `previous()` 同一处，一起改了）。想重听当前这首请拖进度条 / 点歌词。
-  - 换歌先 `_player.stop()` 再装载：否则旧歌还会响一两秒，那段时间 `positionStream` 还在报旧位置，新歌词一到就按旧进度定位（「下一首继承了上一首的进度」）。
-- **我的 tab**（`lib/features/profile/profile_page.dart`）：账户名、本机设备名与设备 ID、重新登录、退出登录、版本号（**长按改服务器地址 + 允许自签证书**，入口平时隐藏）、**检查更新**（桌面端，走 `/api/update` + gh-proxy）、已登录设备列表（可逐台吊销，删完即从列表消失）。
-- **底部播放条**：封面缩略图、播放/暂停、进度拖动；点一下展开全屏播放页。
-- **全屏播放页**（`lib/features/player/now_playing_page.dart`）：大封面 + 喜欢/收藏 + **进度条式卡拉OK歌词**（逐字时间轴 + 翻译 + 拼音/罗马音，点歌词跳转）+ 进度条 + 上一首 / 播放暂停 / 下一首。**拖进度条时音频继续播，滑块跟手指走，松手才跳到那个位置**。打开页面时会直接 `jumpTo` 到当前行，不会从第一行慢慢滚。
-  - 逐字进度的插值**封顶 350ms**（`_maxExtrapolate`）：`position` 流一停更（缓冲、卡顿），无上限补时间会让歌词跑到人声前面。网页版 `playbackClock()` 早就是 0.3s 封顶，App 这边原先漏了。
-  - 行高逐行量（`_extentAt` + `ListView.itemExtentBuilder`），不再全页一刀切 40/46/72。
-- **键盘收起**：iOS 上点输入框以外的空白处会主动 `unfocus`（`app.dart` 根部一层透明 `GestureDetector`），不用先点「完成」再点别处。
-- **封面**：所有列表都用搜到的 `cover_url`（`lib/shared/song_avatar.dart`），QQ 补的封面到了会自动换上去；加载失败或没有封面才退回音源首字。
-- **屏幕常亮**：App 在前台时不让系统自动息屏（`wakelock_plus`），切到后台自动放开，不会后台耗电。
+**Apple（`lab/apple`）**
+
+- SwiftUI 一套代码三端：iPhone 用底部 tab（推荐 / 列表 / 我的）+ 迷你播放条；iPad / Mac 用左侧栏 + 内容区。
+- 搜索不占 tab，入口在推荐页右上角。
+- 全屏播放页左右翻页：左控制（封面 / 进度 / 上一首 / 播放 / 下一首 / 播放模式 / 队列），右歌词。
+- 歌词按 iOS 那套排版：逐字扫光、翻译、间奏三点、22% 锚点、整块平滑移动、无滚动条。
+- 迷你播放条除搜索 / 设置外常驻底部。
+
+**Windows（`lab/win`）**
+
+- Tauri 2 + React：自绘标题栏（搜索框 + 最小化 / 最大化 / 关闭），左侧边栏（推荐 / 搜索 / 列表 / 我的），设置收在「我的」。
+- 迷你播放条常驻；点开是全窗口播放页：左控制 / 右歌词，歌词与 Apple 同一套（逐字扫光 / 翻译 / 间奏 / 翻看 3 秒回位）。
+- 「我的」里有账号、设备管理、听歌热力图。
+- 本地网关（Rust）负责设备码登录、API Key、音频代理；WebView 里不直接拿 API Key。
+
+**共同**
+
+- 播放模式四种、队列、红心 / 收藏 / 历史。
+- 封面优先 QQ 音乐，搜索结果返回后自动替换，不用再搜一次。
+- 播放链路见下面「播放链路」。
 
 ## CI
 
 - **`server-ci.yml`**：安装依赖 → `compileall` → 模块 import 检查 → `pytest`（264 个用例，不联网、不需要 musicdl）。
-- **`build.yml`**：
-  1. 每个分支 push 都会进来，但先跑一个几秒钟的 `gate`：**手动触发 / tag / 提交标题最前面是 `vX.Y.Z(fix)`** 才构建；
-     普通 push 只跑 gate，**静态检查、Windows、Linux、macOS、iOS、Android 全部跳过**；
-  2. `静态检查` job 跑 `flutter analyze` + `flutter test`（只在版本构建时跑）；
-  3. `Windows / Linux / iOS / macOS / Android` 都需要 `gate.full == true`；
-  4. Flutter 版本固定在 `env.FLUTTER_VERSION`（固定版本缓存才会命中，否则每次都要重新保存 1GB+ 缓存）；
-  5. 全平台构建成功后由 `发布 Release` job 汇总产物上传到 GitHub Release；它会等 macOS / Android 一起跑完。
+- **`build.yml`** 只构建 lab 客户端：
+  1. 每个分支 push 都会进 `gate`：**手动触发 / tag / 提交标题最前面是 `vX.Y.Z(fix)`** 才完整构建；普通 push 几秒就结束。
+  2. `apple`（macos-15）：`swift test` + `xcodegen` → macOS 通用二进制（arm64 + x86_64）→ ad-hoc 签名 → DMG；再编译 iOS / iPadOS 模拟器，最后尝试出未签名 ipa。
+  3. `windows`（windows-latest）：`npm ci` + `npm run tauri build` → NSIS 安装包 + portable exe。
+  4. `release`：汇总两个 job 的产物，按提交标题里的 `vX.Y.Z`（或 tag）建 Release 并上传。
 
-### macOS 在 Build 里
+### 产物
 
-macOS 不再单独开 workflow，直接是 `Build` 的一个 job：
-
-1. **普通 push 不构建 macOS**，也不构建其它平台；只有版本提交 / tag / 手动触发才跑。
-2. **版本提交 / tag / 手动触发**时，macOS 和 Windows / Linux / iOS 一起构建；`发布 Release` 会等 macOS 跑完，
-   所以 DMG 和另外两个平台的安装包**一次性上传**，不会再出现「Release 建好了 macOS 还没传」的空窗。
-3. Intel 版默认不跑：手动触发 `Build` 时勾 `intel` 才加 `macos-13` 那条腿（容量紧张，排队很久）。
-4. 产物是 DMG：里面是 `tonicuisc.app` + 指向 `/Applications` 的快捷方式；打包前做 **ad-hoc 签名**
-   （保留沙盒/网络 entitlements），再用 `lipo -archs` 校验架构。
-
-### Android（APK）
-
-`android` 是 `Build` 里独立的一条 job（`ubuntu-latest` + JDK 21），和别的平台一起跑、一起进 Release：
-
-1. **不用 `flutter create` 生成工程**：`app/android/` 在仓库里（清单、签名、图标都是版本控制的），
-   CI 直接 `flutter build apk`；Gradle wrapper 缺文件时 Flutter 会自己从 SDK 模板补上。
-2. **按 ABI 拆包**，产物三个：`tonicuisc-android-arm64-v8a.apk`（真机基本都是这个）、
-   `tonicuisc-android-armeabi-v7a.apk`（很老的机器）、`tonicuisc-android-x86_64.apk`（模拟器）。
-3. **签名**：有 `ANDROID_KEYSTORE_BASE64` 这个 secret 就用正式 keystore，没有就退回 debug 签名。
-   debug 签名**每次 runner 生成的 key 都不一样**，跨版本覆盖安装会报「签名不一致」——想连续升级就配 secrets：
-
-   | secret | 内容 |
-   | --- | --- |
-   | `ANDROID_KEYSTORE_BASE64` | `base64 -w0 tonicuisc.jks` 的结果 |
-   | `ANDROID_STORE_PASSWORD` | keystore 密码 |
-   | `ANDROID_KEY_ALIAS` | key 别名（如 `tonicuisc`） |
-   | `ANDROID_KEY_PASSWORD` | key 密码 |
-
-   本地构建同理：在 `app/android/` 放一个 `key.properties`（已 gitignore）就行，字段见 `app/android/app/build.gradle.kts` 顶部注释。
-4. **清单**（`app/android/app/src/main/AndroidManifest.xml`）里该有的都补齐了：release 包的 `INTERNET`、
-   `WAKE_LOCK` / `FOREGROUND_SERVICE(_MEDIA_PLAYBACK)`、`audio_service` 的前台服务与耳机线控 receiver、
-   以及 `usesCleartextTraffic`（内网直连 `http://192.168.x.x:端口` 用）。
-5. 移动端**不参与** `/api/update` 那条自更新链路（和 iOS 一样，直接去 Release 下新 APK 覆盖安装）。
-
-触发方式与产物：
-
-| 触发 | 行为 |
+| 文件 | 说明 |
 | --- | --- |
-| 普通 push `main` / `master` | 只跑 gate，**不构建任何平台** |
-| 提交标题**最前面**是 `vX.Y.Z` / `vX.Y.Zfix` | 全平台构建 + Release（标题后面的文字随便写） |
-| 手动 `workflow_dispatch` | 全平台 + Release；勾 `intel` 才额外出 macOS x64 |
-| 推送 `v*` tag | 全平台构建 + Release |
+| `tonicuisc-macos-universal.dmg` | macOS 通用二进制，ad-hoc 签名 |
+| `tonicuisc-ios-unsigned.ipa` | iOS 未签名 ipa（Sideloadly / AltStore 用） |
+| `tonicuisc-ipados-unsigned.ipa` | iPadOS 未签名 ipa |
+| `tonicuisc-windows-x64-setup.exe` | NSIS 安装包 |
+| `tonicuisc-windows-x64-portable.exe` | 免安装版 |
 
-> 版本号只认提交标题**开头**：`v0.2.5fix 修复歌词` 可以；`Merge branch 'main' of ...` 不行（
-> 哪怕父提交标题是 `v0.2.5fix`）。所以发版要么保证 tip 标题以版本号开头，要么直接推 tag。
-
-**ad-hoc 签名 + Gatekeeper**：CI 会做一次 ad-hoc 签名（不需要 Apple 开发者账号），但没有 Apple
-公证，用浏览器下载后 macOS 仍会拦（可能提示「已损坏，无法打开」）。
-装好后执行一次即可（workflow 的 Summary 里也会打印这段）：
+- 版本号：tag / 提交标题 → 注入 Apple 的 `MARKETING_VERSION`、Windows 的 `tauri.conf.json` 与 `package.json`；都没有时回退 `lab/win/src-tauri/tauri.conf.json` 里的版本。
+- Apple 只有 ad-hoc 签名，没有公证：macOS 首次打开可能提示「已损坏」，执行一次即可：
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/tonicuisc.app
+xattr -dr com.apple.quarantine /Applications/Tonicuisc.app
 ```
 
-或者右键 App → 打开 → 弹窗里再点「打开」。要彻底不弹，得买 Apple Developer 账号做签名 + 公证。
-
-Windows 安装包用 **Inno Setup** 生成：装到 `Program Files\Tonicuisc`，带开始菜单快捷方式、
-可选桌面快捷方式和卸载项；没有代码签名证书，首次运行可能弹 SmartScreen，点「更多信息 → 仍要运行」即可。
-不想安装也可以下 `tonicuisc-windows-x64-portable.zip` 直接解压运行。
-
-版本号：`tool/apply_version.py` 从 **tag 或提交标题**里取 `v0.0.7` / `v0.1.0` / `v1.0.0`，后面跟 `fix` 也认（`v0.0.7fix`），写两处：
-
-- `app/lib/version.dart` —— 界面显示的版本（带 fix）
-- `app/pubspec.yaml` —— 只能是合法 semver（`x.y.z+build`）；**build number = `github.run_number`**，`fix` 只体现在上面那行显示标签里，不会进 pubspec
-
-匹配**必须带 `v` 前缀**：否则提交信息里随口一句「依赖升到 1.2.3」「python 3.11」就会被当成版本号写进产物。本地手写也一样：`python tool/apply_version.py v0.1.5 --build=3`；不带版本号时回退到 `app/pubspec.yaml` 里现有的值。
-
-Release 命名：**标题 = 提交标题**（`run-name` 也是），**标签 = 提交标题里的 `v0.0.x`**。没写版本号时依次回退：推送的 tag → 手动输入 → `app/pubspec.yaml`。重复同一版本会更新标题并覆盖同名产物，不需要手动打 tag。
-
-产物：`tonicuisc-windows-x64-setup.exe`（安装包）、`tonicuisc-windows-x64-portable.zip`、
-`tonicuisc-linux-x64.tar.gz`、`tonicuisc-macos-arm64.dmg`、`tonicuisc-macos-x64.dmg`、`tonicuisc-ios-unsigned.ipa`。
-
-> `发布 Release` 会等 macOS job 跑完再上传，所以 Windows / Linux / macOS 三个平台的包
-> 是一次性出现在 Release 里的，不再有「先有 Release、macOS 过几分钟才补 DMG」的空窗。
-
-iOS 产物为未签名 `.ipa`，安装需要自行用 Xcode 重签。
+- Windows 安装包没有代码签名，SmartScreen 会提示「未知发布者」，点「更多信息 → 仍要运行」。
+- iOS / iPadOS 的 ipa 没签名，装不上是正常的，需要自己重签。
 
 ## 本地自检
 
@@ -992,22 +891,17 @@ iOS 产物为未签名 `.ipa`，安装需要自行用 Xcode 重签。
 # 服务端测试（264 个用例，秒级，不联网）
 cd server && python -m pytest -q
 
-# 客户端：静态检查 + 测试（歌词解析、模型、文件名过滤、响应式布局、外壳、双栈连接）
-cd app && flutter analyze && flutter test
-
-# 连不上服务器时先跑这个探针：先做「备案体检」（明文 80 看有没有阿里云拦截页），
-# 再把四条路各测一遍（原生对照 / App 真实路径 / 强制 v6 / 强制 v4）
-# 全通退出码 0，有失败返回 1（可直接塞进脚本）
-cd app && dart run tool/probe_net.dart
-
 # 包里每个模块都要能 import（compileall 只查语法，查不出「import 的模块被搬走了」）
 cd server && python scripts/check_imports.py
 
-# Dart 括号配平（CI 里的 analyze 只能等远端，这个本地就能查低级错误）
-python tool/check_dart_balance.py
+# Apple：SwiftPM 单元测试（歌词解析 / 模型 / 播放器）
+cd lab/apple && swift test
 
-# Dart import 是否都指到真实文件（搬目录 / 重构后最容易踩的坑）
-python tool/check_dart_imports.py
+# Windows：前端类型检查 + 打包
+cd lab/win && npm run build
+
+# Windows：Rust 网关（离线也能编）
+cd lab/win/src-tauri && cargo build --offline
 ```
 
 手动冒烟脚本（需要联网 + musicdl）：
@@ -1022,7 +916,7 @@ python scripts/import_sqlite.py       # 老版本：把 .cache/tonicuisc.db 里�
 
 ## 备注
 
-- Linux 构建依赖：`clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev`（CI 已装；`libsecret` 是 `flutter_secure_storage` 要的）。
-- Linux 运行时如果没有 secret service（无桌面 keyring），凭据读写会失败——桌面端主要在 Windows / macOS 上没这个问题。
-- `flutter analyze` 若因依赖版本报错，先执行 `flutter pub upgrade`。
 - 服务端不要同时跑两个实例（会抢同一个 Redis 的 key 命名空间；端口也会冲突，会看到 `error while attempting to bind on address ('0.0.0.0', 8000)`）。要共用同一个 Redis 就让两个实例错开端口 + `TONICUISC_REDIS_PORT`。
+- `lab/win` 的 `npm run tauri dev` 自己会起 Vite，不要同时再跑 `npm run dev`（1420 会冲突）。
+- `Tonicuisc.xcodeproj` 是 `xcodegen generate` 的生成物，改了 `project.yml` 要重新生成；生成的工程不入库。
+- Apple 端最低系统版本由 `Package.swift` / `project.yml` 决定（CI 用 macOS 15 runner 是因为钉了 `.macOS(.v15)`）。
