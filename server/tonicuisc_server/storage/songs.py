@@ -6,15 +6,25 @@ import json
 import time
 from typing import Any
 
-from .base import URL_TTL_SECONDS, _integer, _number, _text, song_payload
+from ..core.song_ids import legacy_parts, public_song_id, resolve_song_id
+from .base import _integer, _number, _text, song_payload, url_ttl_seconds
 
 class SongMixin:
     # ----------------------------------------------------------------- songs
-    def upsert_song(self, item: dict[str, Any], song: Any, url_ttl: float = URL_TTL_SECONDS) -> None:
+    def upsert_song(self, item: dict[str, Any], song: Any, url_ttl: float | None = None) -> None:
+        """写入 / 刷新歌曲元信息。``url_ttl`` 不给就按音源的实测寿命算。"""
         now = time.time()
-        key = self._song_key(item["id"])
+        ttl = url_ttl_seconds(item.get("source")) if url_ttl is None else float(url_ttl)
+        payload = song_payload(song)
+        source = _text(getattr(song, "source", "") or item.get("source"))
+        identifier = _text(payload.get("identifier"))
+        public_id = _text(item.get("id")) or public_song_id(source, identifier)
+        # 歌曲表继续用「源:源内编号」当 key：存量数据全在那儿，跟着换 key 等于整张表丢失。
+        # 对外哈希 id 通过 `songid` 反向索引指回来，两种 id 都查得到同一条记录。
+        storage_id = f"{source}:{identifier}" if source and identifier else public_id
+        key = self._k("song", storage_id)
         mapping = {
-            "id": _text(item.get("id")),
+            "id": public_id,
             "source": _text(item.get("source")),
             "source_label": _text(item.get("source_label")),
             "root_source": _text(item.get("root_source")),
@@ -27,14 +37,16 @@ class SongMixin:
             "file_size": _text(item.get("file_size")),
             "cover_url": _text(item.get("cover_url")),
             "has_lyric": "1" if item.get("has_lyric") else "0",
-            "payload": json.dumps(song_payload(song), ensure_ascii=False),
-            "url_expire_at": repr(float(now + url_ttl)),
+            "payload": json.dumps(payload, ensure_ascii=False),
+            "url_expire_at": repr(float(now + ttl)),
             "last_seen": repr(now),
         }
         pipe = self.client.pipeline(transaction=False)
         pipe.hsetnx(key, "first_seen", repr(now))  # 第一次见到的时间不覆盖
         pipe.hset(key, mapping=mapping)
-        pipe.zadd(self._songs_key, {str(item["id"]): now})  # 按 last_seen 排序，方便裁剪
+        # 哈希 id → 存储 id：客户端拿哈希来问的时候靠它找回这条记录
+        pipe.hset(self._songid_key, public_id, storage_id)
+        pipe.zadd(self._songs_key, {storage_id: now})  # 按 last_seen 排序，方便裁剪
         pipe.execute()
 
     def load_song(self, item_id: str) -> dict[str, Any] | None:
@@ -48,7 +60,12 @@ class SongMixin:
             return None
         if not isinstance(payload, dict):
             return None
-        payload.setdefault("identifier", item_id.split(":", 1)[-1])
+        # 极老的 payload 可能没存 identifier：只有「老格式 id」能还原出源内编号，
+        # 新 id 是哈希、反推不出来，这种情况下宁可当作找不到，也别塞一个假 identifier 进去
+        parts = legacy_parts(item_id)
+        if parts is not None:
+            payload.setdefault("source", parts[0])
+            payload.setdefault("identifier", parts[1])
         payload.setdefault("source", data.get("source"))
         return payload
 
@@ -119,6 +136,16 @@ class SongMixin:
         expire_at = _number(self.client.hget(self._song_key(item_id), "url_expire_at"))
         return expire_at is None or expire_at < time.time()
 
+    def recent_song_ids(self, limit: int = 100) -> list[str]:
+        """最近入库的歌（按 ``last_seen`` 倒序）。
+
+        「推荐」的冷启动用：还没人听过任何歌时，至少给一批真实存在的歌，
+        而不是返回空列表让客户端显示"暂无推荐"。
+        """
+        if limit <= 0:
+            return []
+        return list(self.client.zrevrange(self._songs_key, 0, limit - 1))
+
     def count_songs(self) -> int:
         return int(self.client.zcard(self._songs_key))
 
@@ -132,12 +159,13 @@ class SongMixin:
         referenced = self._referenced_song_ids()
         if referenced is None:
             return 0  # 引用清单没读全就别删：宁可多留，也不能把收藏里的歌裁没了
-        victims = [song_id for song_id in stale if song_id not in referenced]
+        victims = [song_id for song_id in stale if resolve_song_id(song_id) not in referenced]
         if not victims:
             return 0
         pipe = self.client.pipeline(transaction=False)
         for song_id in victims:
             pipe.delete(self._song_key(song_id), self._cover_key(song_id))
+            pipe.hdel(self._songid_key, resolve_song_id(song_id))
             pipe.zrem(self._songs_key, song_id)
         pipe.execute()
         return len(victims)
@@ -155,7 +183,8 @@ class SongMixin:
             return None
         for key in keys:
             try:
-                referenced.update(self.client.zrange(key, 0, -1))
+                # 老库里存的是 ``Source:identifier``，新库里是哈希；两边折算后再比
+                referenced.update(resolve_song_id(song_id) for song_id in self.client.zrange(key, 0, -1))
             except Exception:
                 return None
         return referenced

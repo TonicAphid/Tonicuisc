@@ -34,6 +34,7 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="m6 7 1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V11"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M3 20h18"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
   <symbol id="i-devices" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="2"/><rect x="17" y="9" width="4" height="10" rx="1.4"/><path d="M7 19h5"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4v16h-4"/><path d="m10 8-4 4 4 4"/><path d="M6 12h10"/></symbol>
@@ -130,6 +131,9 @@
       <button class="nav-item" type="button" data-nav="library">
         <svg class="ic"><use href="#i-bookmark"></use></svg><span>列表</span>
         <span class="nav-count" id="navLibCount" hidden>0</span>
+      </button>
+      <button class="nav-item" type="button" data-nav="stats">
+        <svg class="ic"><use href="#i-chart"></use></svg><span>听歌统计</span>
       </button>
       <button class="nav-item" type="button" data-nav="profile">
         <svg class="ic"><use href="#i-user"></use></svg><span>我的</span>
@@ -260,6 +264,37 @@
         <svg class="ic"><use href="#i-spark"></use></svg>
         <p>这里的列表和 App 完全同步。在网页里点的红心，客户端刷新后也能看到。</p>
         <button class="link-btn" type="button" id="libraryRefresh">刷新</button>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------ 听歌统计 -->
+
+    <section class="view" id="view-stats" data-view="stats" hidden>
+      <div class="page-head">
+        <p class="eyebrow">Stats</p>
+        <h1>听歌统计</h1>
+        <p class="lead">每天听多久都记着。颜色越红那天听得越久——<b>听满 24 小时就是最红</b>。</p>
+      </div>
+
+      <div class="stat-cards" id="statCards"></div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2>听歌热力图</h2>
+          <p class="panel-sub" id="heatSub">加载中…</p>
+          <div class="heat-legend" id="heatLegend"></div>
+        </div>
+        <div class="heat-scroll">
+          <div class="heat-grid" id="heatGrid"></div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <h2>最常听</h2>
+          <p class="panel-sub" id="topSub">按累计收听时长排</p>
+        </div>
+        <div class="top-list" id="topList"></div>
       </div>
     </section>
 
@@ -549,6 +584,9 @@
     </button>
     <button class="tab-item" type="button" data-nav="library">
       <svg class="ic"><use href="#i-bookmark"></use></svg><span>列表</span>
+    </button>
+    <button class="tab-item" type="button" data-nav="stats">
+      <svg class="ic"><use href="#i-chart"></use></svg><span>统计</span>
     </button>
     <button class="tab-item" type="button" data-nav="profile">
       <svg class="ic"><use href="#i-user"></use></svg><span>我的</span>

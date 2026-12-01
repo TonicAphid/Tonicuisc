@@ -1,0 +1,276 @@
+"""用户歌单：自己建，可公开（别人搜得到）或私密。
+
+数据形状（全部带 ``tonicuisc:`` 前缀）：
+
+* ``pl:<id>``        hash —— 元信息：owner / name / description / public / created / updated
+* ``pl:<id>:items``  list —— 每项一个 JSON（**含整首歌快照**，见下）
+* ``pl:<id>:index``  hash —— song_id → 1，用来快速判断"加过没"（list 里按 id 找要全扫）
+* ``user:<uid>:pls`` zset —— 我的歌单，按 updated 排序
+* ``pl:public``      zset —— 公开歌单索引（搜索只看这份，私密歌单永远搜不到）
+* ``pl:names``       hash —— id → 小写歌名（搜索过滤用；歌单数量是"用户级"规模，够用）
+
+**为什么 item 里存整首歌的快照**：``prune_songs`` 只保护 ``lib:*`` 引用过的歌。
+歌单如果只存 id，歌被裁掉之后，别人的公开歌单里就会出现空白项。存快照后歌单自洽；
+真正播放时仍然走 ``/api/url/{id}``（服务端没缓存会重新搜），所以快照旧一点没关系。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from .base import _integer, _json_dict, _number, _text
+
+#: 歌单名的长度上限（防止拿歌单名当公告栏）
+MAX_NAME_LENGTH = 60
+MAX_DESCRIPTION_LENGTH = 300
+#: 单个歌单最多多少首
+MAX_ITEMS = 1000
+
+
+class PlaylistMixin:
+    # ---------------------------------------------------------------- keys
+    def _pl_key(self, playlist_id: str) -> str:
+        return self._k("pl", playlist_id)
+
+    def _pl_items_key(self, playlist_id: str) -> str:
+        return self._k("pl", playlist_id, "items")
+
+    def _pl_index_key(self, playlist_id: str) -> str:
+        return self._k("pl", playlist_id, "index")
+
+    def _pl_seq_key(self) -> str:
+        return self._k("pl", "seq")
+
+    def _pl_public_key(self) -> str:
+        return self._k("pl", "public")
+
+    def _pl_names_key(self) -> str:
+        return self._k("pl", "names")
+
+    def _user_playlists_key(self, user_id: str) -> str:
+        return self._k("user", user_id, "pls")
+
+    # ---------------------------------------------------------------- 内部
+    def _playlist_meta(self, playlist_id: str) -> dict[str, Any] | None:
+        raw = self.client.hgetall(self._pl_key(playlist_id))
+        return raw or None
+
+    def _owned_playlist(self, user_id: str, playlist_id: str) -> dict[str, Any] | None:
+        meta = self._playlist_meta(playlist_id)
+        if not meta or _text(meta.get("owner")) != user_id:
+            return None
+        return meta
+
+    def _view(self, meta: dict[str, Any], *, viewer_id: str | None = None) -> dict[str, Any]:
+        playlist_id = _text(meta.get("id"))
+        return {
+            "id": playlist_id,
+            "name": _text(meta.get("name")),
+            "description": _text(meta.get("description")),
+            "public": _text(meta.get("public")) == "1",
+            "owner": _text(meta.get("owner")),
+            "mine": bool(viewer_id) and _text(meta.get("owner")) == viewer_id,
+            "count": int(self.client.llen(self._pl_items_key(playlist_id))),
+            "created_at": _number(meta.get("created")) or 0.0,
+            "updated_at": _number(meta.get("updated")) or 0.0,
+        }
+
+    def _raw_items(self, playlist_id: str) -> list[dict[str, Any]]:
+        raw = self.client.lrange(self._pl_items_key(playlist_id), 0, MAX_ITEMS - 1)
+        items: list[dict[str, Any]] = []
+        for entry in raw:
+            data = _json_dict(entry)
+            if data and data.get("id"):
+                items.append(data)
+        return items
+
+    def _touch(self, playlist_id: str, *, public: bool) -> None:
+        now = time.time()
+        pipe = self.client.pipeline(transaction=False)
+        pipe.hset(self._pl_key(playlist_id), "updated", repr(now))
+        if public:
+            pipe.zadd(self._pl_public_key(), {playlist_id: now})
+        else:
+            pipe.zrem(self._pl_public_key(), playlist_id)
+        pipe.execute()
+
+    # ---------------------------------------------------------------- 增删改
+    def create_playlist(
+        self,
+        user_id: str,
+        name: str,
+        description: str = "",
+        *,
+        public: bool = False,
+    ) -> dict[str, Any]:
+        cleaned = name.strip()[:MAX_NAME_LENGTH] or "未命名歌单"
+        now = time.time()
+        seq = int(self.client.incr(self._pl_seq_key()))
+        playlist_id = format(seq, "06x")
+        pipe = self.client.pipeline(transaction=False)
+        pipe.hset(
+            self._pl_key(playlist_id),
+            mapping={
+                "id": playlist_id,
+                "owner": user_id,
+                "name": cleaned,
+                "description": description.strip()[:MAX_DESCRIPTION_LENGTH],
+                "public": "1" if public else "0",
+                "created": repr(now),
+                "updated": repr(now),
+            },
+        )
+        pipe.zadd(self._user_playlists_key(user_id), {playlist_id: now})
+        pipe.hset(self._pl_names_key(), playlist_id, cleaned.lower())
+        pipe.execute()
+        if public:
+            self.client.zadd(self._pl_public_key(), {playlist_id: now})
+        meta = self._playlist_meta(playlist_id) or {}
+        return self._view(meta, viewer_id=user_id)
+
+    def update_playlist(
+        self,
+        user_id: str,
+        playlist_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        public: bool | None = None,
+    ) -> dict[str, Any] | None:
+        meta = self._owned_playlist(user_id, playlist_id)
+        if meta is None:
+            return None
+        updates: dict[str, str] = {}
+        if name is not None:
+            cleaned = name.strip()[:MAX_NAME_LENGTH] or _text(meta.get("name"))
+            updates["name"] = cleaned
+            self.client.hset(self._pl_names_key(), playlist_id, cleaned.lower())
+        if description is not None:
+            updates["description"] = description.strip()[:MAX_DESCRIPTION_LENGTH]
+        if public is not None:
+            updates["public"] = "1" if public else "0"
+        if updates:
+            self.client.hset(self._pl_key(playlist_id), mapping=updates)
+        self._touch(playlist_id, public=public if public is not None else _text(meta.get("public")) == "1")
+        meta = self._playlist_meta(playlist_id) or {}
+        return self._view(meta, viewer_id=user_id)
+
+    def delete_playlist(self, user_id: str, playlist_id: str) -> bool:
+        if self._owned_playlist(user_id, playlist_id) is None:
+            return False
+        pipe = self.client.pipeline(transaction=False)
+        pipe.delete(
+            self._pl_key(playlist_id),
+            self._pl_items_key(playlist_id),
+            self._pl_index_key(playlist_id),
+        )
+        pipe.zrem(self._user_playlists_key(user_id), playlist_id)
+        pipe.zrem(self._pl_public_key(), playlist_id)
+        pipe.hdel(self._pl_names_key(), playlist_id)
+        pipe.execute()
+        return True
+
+    # ---------------------------------------------------------------- 歌曲
+    def add_playlist_item(
+        self,
+        user_id: str,
+        playlist_id: str,
+        item: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """加一首歌。**幂等**：已经在里面就不重复加（返回当前歌单）。"""
+        meta = self._owned_playlist(user_id, playlist_id)
+        if meta is None:
+            return None
+        song_id = _text(item.get("id"))
+        if not song_id:
+            return None
+        if int(self.client.llen(self._pl_items_key(playlist_id))) >= MAX_ITEMS:
+            return None
+        if self.client.hsetnx(self._pl_index_key(playlist_id), song_id, "1"):
+            self.client.rpush(
+                self._pl_items_key(playlist_id),
+                json.dumps({"id": song_id, "at": time.time(), "song": item}, ensure_ascii=False),
+            )
+            self._touch(playlist_id, public=_text(meta.get("public")) == "1")
+        return self.get_playlist(playlist_id, viewer_id=user_id, with_items=True)
+
+    def remove_playlist_item(self, user_id: str, playlist_id: str, song_id: str) -> bool:
+        meta = self._owned_playlist(user_id, playlist_id)
+        if meta is None:
+            return False
+        song_id = _text(song_id)
+        if not int(self.client.hdel(self._pl_index_key(playlist_id), song_id) or 0):
+            return False
+        kept = [
+            json.dumps(entry, ensure_ascii=False)
+            for entry in self._raw_items(playlist_id)
+            if _text(entry.get("id")) != song_id
+        ]
+        pipe = self.client.pipeline(transaction=False)
+        pipe.delete(self._pl_items_key(playlist_id))
+        if kept:
+            pipe.rpush(self._pl_items_key(playlist_id), *kept)
+        pipe.execute()
+        self._touch(playlist_id, public=_text(meta.get("public")) == "1")
+        return True
+
+    # ---------------------------------------------------------------- 读取
+    def get_playlist(
+        self,
+        playlist_id: str,
+        *,
+        viewer_id: str | None = None,
+        with_items: bool = False,
+    ) -> dict[str, Any] | None:
+        """私密歌单对别人**当作不存在**（404），不泄露"这里有个私密歌单"。"""
+        meta = self._playlist_meta(playlist_id)
+        if meta is None:
+            return None
+        is_owner = bool(viewer_id) and _text(meta.get("owner")) == viewer_id
+        if _text(meta.get("public")) != "1" and not is_owner:
+            return None
+        view = self._view(meta, viewer_id=viewer_id)
+        if with_items:
+            view["items"] = [entry["song"] for entry in self._raw_items(playlist_id)]
+        return view
+
+    def user_playlists(self, user_id: str) -> list[dict[str, Any]]:
+        ids = self.client.zrevrange(self._user_playlists_key(user_id), 0, -1)
+        out = []
+        for playlist_id in ids:
+            meta = self._playlist_meta(playlist_id)
+            if meta:
+                out.append(self._view(meta, viewer_id=user_id))
+        return out
+
+    def public_playlists(self, limit: int = 50) -> list[dict[str, Any]]:
+        ids = self.client.zrevrange(self._pl_public_key(), 0, max(limit, 1) - 1)
+        out = []
+        for playlist_id in ids:
+            meta = self._playlist_meta(playlist_id)
+            if meta and _text(meta.get("public")) == "1":
+                out.append(self._view(meta))
+        return out
+
+    def search_public_playlists(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        """只在**公开**歌单里按名字搜；空查询返回最新公开歌单。"""
+        public_ids = set(self.client.zrevrange(self._pl_public_key(), 0, -1))
+        if not public_ids:
+            return []
+        names = self.client.hgetall(self._pl_names_key()) or {}
+        needle = query.strip().lower()
+        hits: list[str] = []
+        for playlist_id in public_ids:
+            name = _text(names.get(playlist_id)).lower()
+            if not needle or needle in name:
+                hits.append(playlist_id)
+        hits.sort(key=lambda pid: -(_number((self._playlist_meta(pid) or {}).get("updated")) or 0))
+        return [
+            view
+            for view in (
+                self.get_playlist(pid) for pid in hits[: max(limit, 1)]
+            )
+            if view
+        ]

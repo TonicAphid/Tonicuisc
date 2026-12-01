@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
@@ -59,7 +60,9 @@ class ArtworkMixin:
         return pending
 
     def covers(self, item_ids: list[str]) -> dict[str, str]:
-        """按需补封面：返回每个 id 能用的最好封面（QQ 优先，其次音源原图）。
+        """按需补封面（**同步**版，测试 / 后台任务用；``/api/covers`` 走 async 版）。
+
+        返回每个 id 能用的最好封面（QQ 优先，其次音源原图）。
 
         **只返回有结论的 id**（含空串 = 查过、确实没有更好的）；没出现的 id 表示
         「还在查 / 这次没查成」，客户端会过几秒再来问——所以调用方别把缺席当「没有」。
@@ -68,10 +71,69 @@ class ArtworkMixin:
         正在后台预热的那批会被这里「接住」，不会重复请求 QQ。
         元信息一次 pipeline 取回来（以前每个 id 两次往返，200 个就是 400 次）。
         """
+        started = time.perf_counter()
+        found, waiting = self.covers_prepare(item_ids)
+        if not waiting:
+            return found
+        deadline = started + max(SETTINGS.qq_cover_wait, 0)
+        undecided: list[tuple[str, str]] = []
+        for item_id, original, future in waiting:
+            try:
+                url = future.result(timeout=max(deadline - time.perf_counter(), 0.01))
+            except Exception:
+                url = None  # 到点了还没跑完
+            if url:
+                found[item_id] = url
+            else:
+                undecided.append((item_id, original))
+        self._finish_covers(found, undecided, item_ids, len(waiting), started)
+        return found
+
+    async def covers_async(self, item_ids: list[str]) -> dict[str, str]:
+        """``covers()`` 的异步版：等任务时把控制权还给事件循环。
+
+        以前 ``/api/covers`` 是 ``asyncio.to_thread(service.covers, ids)``：等 QQ
+        （最长 25 秒）的整段时间都占着线程池里的一个 worker，几个客户端同时刷列表
+        就能把 64 个线程耗掉一大半。这里改成 await 那些 future，线程只在真正发
+        HTTP 时被占用。
+        """
         if not item_ids:
             return {}
+        started = time.perf_counter()
+        found, waiting = await asyncio.to_thread(self.covers_prepare, item_ids)
+        if not waiting:
+            return found
+        deadline = started + max(SETTINGS.qq_cover_wait, 0)
+        undecided: list[tuple[str, str]] = []
+        for item_id, original, future in waiting:
+            remaining = max(deadline - time.perf_counter(), 0.01)
+            try:
+                # shield：到点只放弃「等」，别去取消那个还在跑的 QQ 查询——
+                # 它跑完会自己落库，下次就直接命中了。
+                url = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), timeout=remaining)
+            except Exception:
+                url = None
+            if url:
+                found[item_id] = url
+            else:
+                undecided.append((item_id, original))
+        if undecided:
+            states = await asyncio.to_thread(self._cover_states, [item_id for item_id, _ in undecided])
+            for item_id, original in undecided:
+                if states.get(item_id) is not None:
+                    found[item_id] = original
+        timing_log(
+            f"/api/covers: {len(item_ids)} 个 id，要查 {len(waiting)} 首 / "
+            f"耗时 {time.perf_counter() - started:.2f}s"
+        )
+        return found
+
+    def covers_prepare(self, item_ids: list[str]) -> tuple[dict[str, str], list[tuple[str, str, Future[str | None]]]]:
+        """把「能直接给答案的」和「要等 QQ 的」分开（只碰 Redis，不阻塞）。"""
         found: dict[str, str] = {}
         waiting: list[tuple[str, str, Future[str | None]]] = []
+        if not item_ids:
+            return found, waiting
         metas = self.storage.songs_meta(item_ids[:200])
         for item_id in item_ids[:200]:
             meta = metas.get(item_id)
@@ -97,23 +159,16 @@ class ArtworkMixin:
                         self._submit_cover(item_id, str(meta.get("name") or ""), str(meta.get("singers") or "")),
                     )
                 )
+        return found, waiting
 
-        if not waiting:
-            return found
-
-        started = time.perf_counter()
-        deadline = started + max(SETTINGS.qq_cover_wait, 0)
-        undecided: list[tuple[str, str]] = []
-        for item_id, original, future in waiting:
-            try:
-                url = future.result(timeout=max(deadline - time.perf_counter(), 0.01))
-            except Exception:
-                url = None  # 到点了还没跑完
-            if url:
-                found[item_id] = url
-            else:
-                undecided.append((item_id, original))
-
+    def _finish_covers(
+        self,
+        found: dict[str, str],
+        undecided: list[tuple[str, str]],
+        item_ids: list[str],
+        waiting: int,
+        started: float,
+    ) -> None:
         if undecided:
             # 这次没拿到定论的，再看一眼缓存：落库了 = 有结论（QQ 没有 → 原图，原图也没有
             # 就是空串）；没落库 = 还在跑 / 这次真失败 → **一个字都不返回**。
@@ -124,10 +179,9 @@ class ArtworkMixin:
                 if states.get(item_id) is not None:
                     found[item_id] = original
         timing_log(
-            f"/api/covers: {len(item_ids)} 个 id，要查 {len(waiting)} 首 / "
+            f"/api/covers: {len(item_ids)} 个 id，要查 {waiting} 首 / "
             f"耗时 {time.perf_counter() - started:.2f}s"
         )
-        return found
 
     # ------------------------------------------------------------------ 内部
     def _cover_states(self, item_ids: list[str]) -> dict[str, str | None]:

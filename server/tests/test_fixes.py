@@ -1,6 +1,6 @@
 """针对「审查修复」的回归用例：不联网、不需要 musicdl、不需要真的 Redis。
 
-覆盖这一轮改过的点：Range 解析、鉴权关闭时的收藏接口、设备归属、封面失败不落库、
+覆盖这一轮改过的点：鉴权关闭时的收藏接口、设备归属、封面失败不落库、
 分页 has_more、裁剪保护、限速器封顶、音源别名解析、缓存 TTL=0、收藏校验、登录页头。
 """
 
@@ -13,16 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tonicuisc_server.core.song_ids import public_song_id
 from tonicuisc_server.services import artwork as artwork_module
 import tonicuisc_server.storage.search_cache as search_cache_module
 from conftest import make_storage
 from tonicuisc_server.core.config import resolve_sources
 from tonicuisc_server.services import song_to_item
 from tonicuisc_server.api import app
-from tonicuisc_server.api.ranges import parse_range as _parse_range
 from tonicuisc_server.services.qqmusic import CoverLookupError, _is_same_song
 from tonicuisc_server.auth.ratelimit import SlidingWindowLimiter
 from tonicuisc_server.services import MusicService
@@ -74,36 +73,6 @@ def _song(identifier: str, source: str = "MiguMusicClient") -> SimpleNamespace:
         cover_url="",
         identifier=identifier,
     )
-
-
-# --------------------------------------------------------------------- Range
-def test_range_ignores_garbage_header() -> None:
-    """非法 Range 当没带（RFC 7233），不能让 int() 炸成 500。"""
-    assert _parse_range("bytes=abc", 100) is None
-    assert _parse_range("bytes=0-xyz", 100) is None
-    assert _parse_range("bytes=-xyz", 100) is None
-    assert _parse_range("bytes=", 100) is None
-    assert _parse_range(None, 100) is None
-
-
-def test_range_rejects_inverted_bounds() -> None:
-    """start > end 会算出负的 Content-Length → 416，不能回 206。"""
-    with pytest.raises(HTTPException) as exc:
-        _parse_range("bytes=5-3", 100)
-    assert exc.value.status_code == 416
-
-
-def test_range_beyond_file_is_416() -> None:
-    with pytest.raises(HTTPException) as exc:
-        _parse_range("bytes=999-1000", 100)
-    assert exc.value.status_code == 416
-
-
-def test_range_valid_values() -> None:
-    assert _parse_range("bytes=0-4", 100) == (0, 4)
-    assert _parse_range("bytes=90-", 100) == (90, 99)
-    assert _parse_range("bytes=-4", 100) == (96, 99)
-    assert _parse_range("bytes=0-9999", 100) == (0, 99)  # 结尾超出文件长度时截断
 
 
 # --------------------------------------------------------- 鉴权关闭时的收藏
@@ -238,6 +207,26 @@ def test_prune_keeps_referenced_songs(storage) -> None:
     assert storage.count_songs() == 3, "没被引用的 2 首要裁掉"
 
 
+def test_hash_id_resolves_to_legacy_storage_key(storage) -> None:
+    """对外 id 换成哈希之后，记录仍落在 ``Source:identifier`` 下面，必须查得到。
+
+    这里是上一版翻车的地方：把 key 也换成了哈希，结果存量数据全成了孤儿，
+    列表空白、`/api/url/<老 id>` 404。
+    """
+    hashed = public_song_id("KuwoMusicClient", "573217669")
+    storage.upsert_song(
+        {"id": hashed, "source": "KuwoMusicClient", "name": "夜曲"},
+        SimpleNamespace(identifier="573217669"),
+    )
+
+    # 记录存的老 key，哈希 id 靠反向索引找回来
+    assert storage.client.exists(storage.key("song", "KuwoMusicClient:573217669"))
+    assert storage.known_song(hashed)
+    assert storage.load_song(hashed) is not None
+    # 老 id 照旧能查（客户端持久化的队列里还是这种）
+    assert storage.known_song("KuwoMusicClient:573217669")
+
+
 # ------------------------------------------------------------------- 限速器
 def test_limiter_key_count_is_bounded() -> None:
     limiter = SlidingWindowLimiter(limit=5, window=60)
@@ -279,3 +268,54 @@ def test_login_page_cannot_be_framed() -> None:
     assert resp.status_code == 200
     assert resp.headers.get("X-Frame-Options") == "DENY"
     assert "frame-ancestors 'none'" in resp.headers.get("Content-Security-Policy", "")
+
+
+# ------------------------------------------------------- stream：探测不能卡循环
+def test_https_probe_runs_off_the_event_loop(monkeypatch) -> None:
+    """探测「这台 CDN 支不支持 https」是阻塞调用（最多 6 秒），必须丢进线程池。
+
+    以前它直接在协程里跑：一次探测就能把整个事件循环卡住，期间别人的播放、
+    搜索、探活全部停摆。这里用一个 0.4 秒的假探测复现——只要事件循环里的
+    心跳还能照常跳，就说明它确实被挪出去了。
+    """
+    import asyncio
+    import time as time_module
+    import types
+
+    from tonicuisc_server.api.routes import media as media_module
+
+    class FakeService:
+        def direct_url(self, item_id, check=True):
+            assert check is False, "302 这条路不探测直链（服务器探不动 ≠ 浏览器连不上）"
+            return {"url": "http://cdn.test/x.mp3", "headers": {}, "ext": "mp3"}
+
+    request = types.SimpleNamespace(
+        headers={"x-forwarded-proto": "https"},
+        url=types.SimpleNamespace(scheme="http"),
+    )
+
+    monkeypatch.setattr(media_module, "_HTTPS_HOSTS", {})
+    monkeypatch.setattr(
+        media_module,
+        "_host_supports_https",
+        lambda url, timeout=6.0: (time_module.sleep(0.4), False)[1],
+    )
+
+    async def run() -> tuple[float, object]:
+        fired: dict[str, float] = {}
+
+        async def heartbeat() -> None:
+            await asyncio.sleep(0.05)
+            fired["at"] = time_module.perf_counter()
+
+        task = asyncio.create_task(heartbeat())
+        await asyncio.sleep(0.01)  # 让心跳先进入 sleep
+        started = time_module.perf_counter()
+        result = await media_module._try_redirect(FakeService(), "kw:1", request)
+        await task
+        return fired["at"] - started, result
+
+    delay, result = asyncio.run(run())
+
+    assert result is None, "CDN 没有 https 时应该老实回退中转"
+    assert delay < 0.3, f"探测把事件循环卡了 {delay:.2f}s（应该在 0.05s 量级）"

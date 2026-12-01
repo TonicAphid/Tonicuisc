@@ -1,0 +1,153 @@
+import Foundation
+
+#if os(iOS)
+import MediaPlayer
+import UIKit
+
+/// 锁屏 / 控制中心的「正在播放」。
+///
+/// iOS 独占：macOS 的 `MPNowPlayingInfoCenter` 只对「媒体 App + 系统播放器」那套
+/// 生效，普通窗口 App 不显示控制中心小组件，硬接反而要额外维护，等做完菜单栏
+/// 「Now Playing」再一起处理。
+enum NowPlayingCenter {
+    /// 封面内存缓存：控制中心只要一张图，不做磁盘缓存。
+    private static var artworkCache: [URL: UIImage] = [:]
+    /// 正在下载的封面 URL，避免每 0.25 秒的进度更新都起一个请求。
+    private static var loadingArtwork: URL?
+    /// 最后一次写进去的信息，封面下回来之后要补进同一份。
+    private static var lastInfo: [String: Any] = [:]
+    private static var lastArtworkURL: URL?
+
+    /// 把锁屏上的播放控制接到我们自己的播放器上。
+    static func configure(
+        play: @escaping @MainActor () -> Void,
+        pause: @escaping @MainActor () -> Void,
+        next: @escaping @MainActor () -> Void,
+        previous: @escaping @MainActor () -> Void
+    ) {
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        center.playCommand.removeTarget(nil)
+        center.playCommand.addTarget { _ in
+            Task { @MainActor in play() }
+            return .success
+        }
+
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.removeTarget(nil)
+        center.pauseCommand.addTarget { _ in
+            Task { @MainActor in pause() }
+            return .success
+        }
+
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.removeTarget(nil)
+        center.nextTrackCommand.addTarget { _ in
+            Task { @MainActor in next() }
+            return .success
+        }
+
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.removeTarget(nil)
+        center.previousTrackCommand.addTarget { _ in
+            Task { @MainActor in previous() }
+            return .success
+        }
+    }
+
+    static func update(
+        title: String?,
+        artist: String?,
+        album: String?,
+        elapsed: TimeInterval,
+        duration: TimeInterval,
+        isPlaying: Bool,
+        artworkURL: URL? = nil
+    ) {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let title, !title.isEmpty else {
+            clear()
+            return
+        }
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+        ]
+        if let artist, !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
+        if let album, !album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = album }
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        // 封面可能是刚下载完的；没缓存到就先空着，下回来以后再补一次
+        if let artworkURL, let artwork = artwork(for: artworkURL) {
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
+
+        lastInfo = info
+        lastArtworkURL = artworkURL
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
+    }
+
+    static func clear() {
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        center.playbackState = .stopped
+        lastInfo = [:]
+        lastArtworkURL = nil
+    }
+
+    /// 同步取缓存里的封面；没有就排一个下载，回来后补进 `lastInfo`。
+    private static func artwork(for url: URL) -> MPMediaItemArtwork? {
+        if let image = artworkCache[url] {
+            return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+        guard loadingArtwork != url else { return nil }
+        loadingArtwork = url
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data) else {
+                await MainActor.run { if loadingArtwork == url { loadingArtwork = nil } }
+                return
+            }
+            await MainActor.run {
+                loadingArtwork = nil
+                artworkCache[url] = image
+                // 已经换歌了就别把旧封面按回控制中心
+                guard lastArtworkURL == url else { return }
+                lastInfo[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = lastInfo
+            }
+        }
+        return nil
+    }
+}
+
+#else
+
+/// macOS / 其它平台上的空实现。
+///
+/// 保留同样签名，`AudioPlayer` 里就不用到处写 `#if os(iOS)`。
+enum NowPlayingCenter {
+    static func configure(
+        play: @escaping @MainActor () -> Void,
+        pause: @escaping @MainActor () -> Void,
+        next: @escaping @MainActor () -> Void,
+        previous: @escaping @MainActor () -> Void
+    ) {}
+
+    static func update(
+        title: String?,
+        artist: String?,
+        album: String?,
+        elapsed: TimeInterval,
+        duration: TimeInterval,
+        isPlaying: Bool,
+        artworkURL: URL? = nil
+    ) {}
+
+    static func clear() {}
+}
+
+#endif

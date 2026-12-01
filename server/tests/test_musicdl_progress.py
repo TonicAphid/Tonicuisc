@@ -22,7 +22,13 @@ def test_silent_progress_implements_what_musicdl_uses() -> None:
 
 
 def test_silence_musicdl_progress_patches_loaded_modules() -> None:
-    base = pytest.importorskip("musicdl.modules.sources.base")
+    try:
+        base = pytest.importorskip("musicdl.modules.sources.base")
+    except OSError as exc:
+        # musicdl 导入时会往 %LOCALAPPDATA%\zcjin\musicdl\Logs 写日志文件；
+        # 那目录权限不对（残留文件被别的账户占着之类）时导入直接抛 PermissionError，
+        # 这是环境问题，不是「进度条没被换掉」，跳过而不是判失败。
+        pytest.skip(f"musicdl 无法导入（本机日志目录不可写）：{exc}")
 
     silence_musicdl_progress()
 

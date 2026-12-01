@@ -145,6 +145,53 @@ def test_relay_rejects_short_download(service: MusicService) -> None:
     assert not target.exists() and not temp.exists()
 
 
+def test_relay_without_content_length_does_not_cache(service: MusicService) -> None:
+    """上游没给 Content-Length（chunked）时只转发不缓存。
+
+    这种响应没法判断是不是被提前掐断；半截文件一旦进了缓存，以后就一直被当成
+    整首播（时长错、开头爆音、拖到最后直接没声），比不缓存糟糕得多。
+    """
+    target = service.files_dir / "MiguMusicClient_4.mp3"
+    temp = target.with_name(target.name + ".part")
+    response = _FakeResponse([b"a" * 10, b"b" * 10], {})  # 没有 Content-Length
+
+    data = b"".join(service.relay(response, target, temp))
+
+    assert data == b"a" * 10 + b"b" * 10, "字节还是要照常发给播放器"
+    assert not target.exists(), "长度未知就不进缓存"
+    assert not temp.exists()
+    assert response.closed
+
+
+def test_prune_files_evicts_oldest_over_limit(service: MusicService) -> None:
+    """缓存目录超过容量上限时按「最久没用」淘汰（以前完全没有上限）。"""
+    import os
+
+    paths = []
+    for index, age in enumerate((100, 50, 10)):
+        path = service.files_dir / f"old{index}.mp3"
+        path.write_bytes(b"x" * 10)
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp))
+        paths.append(path)
+
+    removed = service.prune_files(max_bytes=15)  # 30 字节 → 要删到 ≤15
+
+    assert removed == 2, "删到不超上限为止"
+    assert not paths[0].exists(), "最久没用的先删"
+    assert not paths[1].exists()
+    assert paths[2].exists(), "最近用过的留着"
+    assert sum(p.stat().st_size for p in service.files_dir.iterdir()) <= 15
+
+
+def test_prune_files_keeps_everything_under_limit(service: MusicService) -> None:
+    (service.files_dir / "keep.mp3").write_bytes(b"x" * 10)
+
+    assert service.prune_files(max_bytes=1024) == 0
+    assert (service.files_dir / "keep.mp3").exists()
+    assert service.prune_files(max_bytes=0) == 0, "0 = 不限制"
+
+
 def test_cached_file_returns_none_when_missing(service: MusicService) -> None:
     song = SimpleNamespace(
         source="MiguMusicClient",
@@ -160,7 +207,15 @@ def _song(name: str, url: str, *, identifier: str = "1") -> SimpleNamespace:
         source="KuwoMusicClient",
         identifier=identifier,
         song_name=name,
+        singers="歌手",
+        root_source="KuwoMusicClient",
+        album="专辑",
         ext="mp3",
+        file_size="1 MB",
+        duration="00:03:00",
+        duration_s=180,
+        cover_url="",
+        lyric=None,
         download_url=url,
         default_download_headers={"user-agent": "test"},
         default_download_cookies=None,
@@ -176,6 +231,23 @@ def test_direct_url_returns_link_when_alive(service: MusicService) -> None:
 
     assert result["url"] == "https://cdn.example.com/a.mp3"
     assert result["headers"] == {"user-agent": "test"}
+
+
+def test_direct_url_without_check_skips_probe(service: MusicService) -> None:
+    """``check=False``（给 /api/stream 的 302 用）只取链接，不探测。
+
+    服务器探不动 ≠ 用户浏览器连不上（CDN 常按 IP 拦机器）；而且探一次最多 6 秒。
+    """
+    song = _song("探不动的歌", "https://cdn.example.com/a.mp3")
+    service.get_song = lambda item_id: song
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("check=False 不该探测直链")
+
+    service.url_alive = explode
+
+    result = service.direct_url("KuwoMusicClient:1", check=False)
+    assert result["url"] == "https://cdn.example.com/a.mp3"
 
 
 def test_direct_url_refreshes_when_cached_link_is_stale(service: MusicService) -> None:
@@ -196,3 +268,16 @@ def test_direct_url_gives_up_when_refresh_does_not_help(service: MusicService) -
 
     with pytest.raises(DownloadFailed):
         service.direct_url("KuwoMusicClient:1")
+
+
+def test_is_url_stale_only_says_so_when_known(service: MusicService) -> None:
+    """直链过期判断：有记录且到点才叫过期；没记录 = 不知道（照旧 302）。"""
+    song = _song("还记得的歌", "https://cdn.example.com/a.mp3")
+    assert service.is_url_stale("KuwoMusicClient:1") is False, "从来没记过 → 不凭空改变主路径"
+
+    service._remember(song)
+    assert service.is_url_stale("KuwoMusicClient:1") is False
+    assert service._songs, "顺便确认真的进内存了"
+
+    service._url_fresh_until["KuwoMusicClient:1"] = time.time() - 1
+    assert service.is_url_stale("KuwoMusicClient:1") is True

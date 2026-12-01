@@ -1,0 +1,195 @@
+import Foundation
+import Observation
+import TonicCore
+
+/// 组合根：把网络、播放器、登录、两个列表模型装配在一起。
+///
+/// 三端共用同一个 `AppSession`，差异只在 `AppShell` 的布局。
+/// 之所以放在 UI 模块而不是 Core：它持有 `SearchModel` / `LibraryModel`（带界面状态），
+/// 而 Core 要保持「纯到能跑单测」。
+@MainActor
+@Observable
+public final class AppSession {
+    public enum ServerStatus: Equatable, Sendable {
+        case unknown
+        case checking
+        case online
+        case offline(String)
+    }
+
+    public private(set) var api: TonicAPI
+    public let credentials: any CredentialStore
+    public private(set) var preferences: Preferences
+
+    public let player: AudioPlayer
+    public let deviceLogin: DeviceLogin
+    public let search: SearchModel
+    public let library: LibraryModel
+    /// 只在模块内用（播放页的歌词），不对外暴露。
+    let lyrics: LyricsModel
+
+    public private(set) var isAuthenticated: Bool
+    public private(set) var serverStatus: ServerStatus = .unknown
+    public private(set) var account: AccountProfile?
+    public private(set) var devices: [DeviceInfo] = []
+    public private(set) var lastError: String?
+
+    /// 整个会话图都在这一个 init 里建起来，**必须是 MainActor 隔离的**（别加 `nonisolated`）：
+    /// `@Observable` 的属性在非隔离上下文里写不了（见 AudioPlayer.init 的注释）。
+    /// 调用点都在主线程（`App` / `View` 的 init 本身就继承 @MainActor），不影响使用。
+    public init(
+        credentials: any CredentialStore = KeychainCredentialStore(),
+        preferences: Preferences = PreferencesStorage.load()
+    ) {
+        let url = ServerAddress.normalize(preferences.serverAddress) ?? ServerAddress.fallbackURL
+        let api = TonicAPI(baseURL: url, apiKey: credentials.load()?.apiKey)
+
+        self.credentials = credentials
+        self.preferences = preferences
+        self.api = api
+        self.isAuthenticated = !(credentials.load()?.apiKey ?? "").isEmpty
+        self.player = AudioPlayer(api: api, mode: preferences.playbackMode)
+        self.deviceLogin = DeviceLogin(api: api, credentials: credentials)
+        self.search = SearchModel(api: api)
+        self.library = LibraryModel(api: api)
+        self.lyrics = LyricsModel(api: api)
+    }
+
+    // MARK: - 生命周期
+
+    /// App 出现在屏幕上时调一次。
+    public func start() {
+        player.activate()
+        Task { await refreshServerStatus() }
+        if isAuthenticated {
+            Task { await refreshAccount() }
+        }
+    }
+
+    public func refreshServerStatus() async {
+        serverStatus = .checking
+        let ok = await api.ping()
+        serverStatus = ok ? .online : .offline("连不上 \(ServerAddress.display(api.baseURL))")
+    }
+
+    public func refreshAccount() async {
+        do {
+            account = try await api.profile()
+            devices = try await api.devices()
+            lastError = nil
+            await library.refreshAll()
+        } catch let error as APIError where error == .unauthorized {
+            // Key 被吊销 / 服务端换了 Redis：本地凭证已经没用了，清掉去重新配对
+            signOut()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - 搜索
+
+    public func runSearch(_ keyword: String? = nil) {
+        let text = (keyword ?? search.query).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        search.query = text
+        search.submit()
+        preferences.remember(text)
+        PreferencesStorage.save(preferences)
+    }
+
+    public func clearSearchHistory() {
+        preferences.recentSearches = []
+        PreferencesStorage.save(preferences)
+    }
+
+    // MARK: - 服务器
+
+    /// 返回 false 表示地址格式不对。
+    @discardableResult
+    public func applyServerAddress(_ raw: String) -> Bool {
+        guard let url = ServerAddress.normalize(raw) else { return false }
+        preferences.serverAddress = url.absoluteString
+        PreferencesStorage.save(preferences)
+        rebuildAPI(baseURL: url)
+        search.reset()
+        library.reset()
+        serverStatus = .unknown
+        Task { await refreshServerStatus() }
+        if isAuthenticated {
+            Task { await refreshAccount() }
+        }
+        return true
+    }
+
+    // MARK: - 账户
+
+    /// 设备码登录成功后调用：存 Key、重建 API、拉账户信息。
+    public func adopt(_ credentials: DeviceCredentials) {
+        self.credentials.save(credentials)
+        isAuthenticated = true
+        rebuildAPI(baseURL: api.baseURL)
+        deviceLogin.reset()
+        Task { await refreshAccount() }
+    }
+
+    public func signOut() {
+        credentials.clear()
+        isAuthenticated = false
+        account = nil
+        devices = []
+        library.reset()
+        rebuildAPI(baseURL: api.baseURL)
+    }
+
+    public func revoke(_ device: DeviceInfo) async {
+        do {
+            try await api.revokeDevice(device.id)
+            if device.current {
+                signOut()
+            } else {
+                devices = try await api.devices()
+            }
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - 播放模式
+
+    public func setPlaybackMode(_ mode: PlaybackMode) {
+        player.setMode(mode)
+        preferences.playbackMode = mode
+        PreferencesStorage.save(preferences)
+    }
+
+    public func cyclePlaybackMode() {
+        player.cycleMode()
+        preferences.playbackMode = player.mode
+        PreferencesStorage.save(preferences)
+    }
+
+    public func dismissError() {
+        lastError = nil
+    }
+
+    /// 浏览器里要打开的登录页。
+    public var loginURL: URL {
+        api.baseURL.appending(path: "login")
+    }
+
+    // MARK: - 内部
+
+    private func rebuildAPI(baseURL: URL) {
+        let api = TonicAPI(baseURL: baseURL, apiKey: credentials.load()?.apiKey)
+        self.api = api
+        // 换服务器时先把播放停掉，再换 API：否则旧 Task 会往新地址上报
+        player.teardown()
+        player.api = api
+        player.activate()
+        deviceLogin.api = api
+        search.api = api
+        library.api = api
+        lyrics.api = api
+        lyrics.reset()
+    }
+}

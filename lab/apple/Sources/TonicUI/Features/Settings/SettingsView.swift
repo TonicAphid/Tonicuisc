@@ -1,0 +1,180 @@
+import SwiftUI
+import TonicCore
+import TonicDesign
+
+/// 「设置」：从「我的」里拆出来的全部非账号内容。
+///
+/// 服务器地址、播放模式、设备管理、关于都在这里；「我的」只留账号和听歌数据。
+struct SettingsView: View {
+    @Environment(AppSession.self) private var session
+
+    @State private var addressDraft = ""
+    @State private var addressError: String?
+
+    var body: some View {
+        Form {
+            serverSection
+            playbackSection
+            if session.isAuthenticated {
+                devicesSection
+            }
+            aboutSection
+        }
+        .formStyle(.grouped)
+        .navigationTitle("设置")
+        .tonicInlineTitle()
+        .task {
+            addressDraft = ServerAddress.display(session.api.baseURL)
+            if session.isAuthenticated {
+                await session.refreshAccount()
+            }
+        }
+    }
+
+    // MARK: - 服务器
+
+    private var serverSection: some View {
+        Section {
+            HStack {
+                TextField("http://192.168.1.10:8000", text: $addressDraft)
+                    .tonicPlainInput()
+                    .onSubmit { applyAddress() }
+                Button("应用") { applyAddress() }
+                    .buttonStyle(.bordered)
+            }
+
+            if let addressError {
+                Text(addressError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("测试连接") {
+                    Task { await session.refreshServerStatus() }
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+            }
+        } header: {
+            Text("服务器")
+        } footer: {
+            Text("指向你自己运行的 Tonicuisc 服务端。手机调试时填电脑的局域网 IP，别用 127.0.0.1。")
+                .font(.caption)
+        }
+    }
+
+    // MARK: - 播放
+
+    private var playbackSection: some View {
+        Section("播放") {
+            Picker(
+                "播放模式",
+                selection: Binding(
+                    get: { session.player.mode },
+                    set: { session.setPlaybackMode($0) }
+                )
+            ) {
+                ForEach(PlaybackMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+        }
+    }
+
+    // MARK: - 设备
+
+    private var devicesSection: some View {
+        Section("设备") {
+            if session.devices.isEmpty {
+                Text("没有其它设备")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(session.devices) { device in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.displayName)
+                                .font(.callout)
+                            Text(deviceDetail(device))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if device.current {
+                            Text("本机")
+                                .font(.caption2)
+                                .foregroundStyle(TonicColor.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(TonicColor.accentSoft, in: Capsule())
+                        } else {
+                            Button("吊销", role: .destructive) {
+                                Task { await session.revoke(device) }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 关于
+
+    private var aboutSection: some View {
+        Section("关于") {
+            LabeledContent("版本", value: "\(AppInfo.version) (\(AppInfo.build))")
+            LabeledContent("平台", value: Platform.current.rawValue)
+            LabeledContent("服务器", value: ServerAddress.display(session.api.baseURL))
+        }
+    }
+
+    // MARK: - 辅助
+
+    private func applyAddress() {
+        if session.applyServerAddress(addressDraft) {
+            addressError = nil
+            addressDraft = ServerAddress.display(session.api.baseURL)
+        } else {
+            addressError = "地址格式不对，示例：192.168.1.10:8000"
+        }
+    }
+
+    private func deviceDetail(_ device: DeviceInfo) -> String {
+        var parts: [String] = []
+        if device.blocked {
+            parts.append("未绑定账户")
+        }
+        if let last = device.lastSeen {
+            parts.append("最近活跃 " + last.formatted(date: .abbreviated, time: .shortened))
+        }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    private var statusColor: Color {
+        switch session.serverStatus {
+        case .online: return .green
+        case .checking: return .orange
+        case .unknown: return .gray
+        case .offline: return .red
+        }
+    }
+
+    private var statusText: String {
+        switch session.serverStatus {
+        case .online: return "已连接"
+        case .checking: return "连接中…"
+        case .unknown: return "未检测"
+        case .offline(let message): return message
+        }
+    }
+}

@@ -1,0 +1,344 @@
+import Foundation
+
+// MARK: - 逐字单元
+
+/// 渲染用的最小单元：一个字 / 一个英文单词 / 一个音节，带自己的起止时间（秒，歌词时间轴）。
+///
+/// 和服务端 `words` 的区别：空白已经折进 `spaceAfter`，标点已经并进前一个字，
+/// 并且算好了「这里能不能换行」——英文不能把一个单词从中间断开，中文每个字之后都可以断。
+public struct LyricToken: Sendable, Hashable {
+    public let text: String
+    public let start: TimeInterval
+    public let end: TimeInterval
+    /// 后面跟着一个空格（渲染时补一个固定宽度的空隙）。
+    public let spaceAfter: Bool
+    /// 这个单元之后允许换行。
+    public let breakAfter: Bool
+
+    public init(text: String, start: TimeInterval, end: TimeInterval, spaceAfter: Bool, breakAfter: Bool) {
+        self.text = text
+        self.start = start
+        self.end = end
+        self.spaceAfter = spaceAfter
+        self.breakAfter = breakAfter
+    }
+
+    /// 已唱到的比例（0...1）。用这个字自己的时长，所以每个字的快慢都是它自己的。
+    public func progress(at time: TimeInterval) -> Double {
+        let span = end - start
+        guard span > 0.001 else { return time >= start ? 1 : 0 }
+        return min(max((time - start) / span, 0), 1)
+    }
+}
+
+extension LyricLine {
+    /// 这一行真正唱完的时间：整行 `end` 和最后一个字的 `end` 取大。
+    /// 服务端的行 `end` 经常比最后一个字早一点点，直接用会让间奏判断提前。
+    public var effectiveEnd: TimeInterval {
+        let lastWord = words.map(\.endTime).max() ?? 0
+        return max(endTime, lastWord, startTime)
+    }
+
+    /// 切成可渲染的逐字单元。
+    ///
+    /// - 服务端给了逐字时间（`words`）就按它来；
+    /// - 只有整行时间的歌词，按字数把整行时长摊给每个字，视觉上同样是一路扫过去。
+    public func tokens() -> [LyricToken] {
+        LyricTokenizer.tokens(for: self)
+    }
+}
+
+enum LyricTokenizer {
+    private struct Piece {
+        var text: String
+        var start: TimeInterval
+        var end: TimeInterval
+        var spaceAfter: Bool
+    }
+
+    private typealias Raw = (text: String, start: TimeInterval, end: TimeInterval)
+
+    static func tokens(for line: LyricLine) -> [LyricToken] {
+        // 服务端的逐字数据不一定可信：
+        // - 整句只有一个 word / 一个 word 里塞了好几个字：遮罩会同时扫过这句换行后的所有行；
+        // - 所有 word 的时间都等于整行时间：整句一起亮。
+        // 所以逐字数据先过一遍：时间不可用就整行重新摊，太粗的 word 再细分到「一字 / 一词」。
+        let raw: [Raw] = hasUsableTiming(line.words)
+            ? refine(line)
+            : synthesize(line)
+
+        var pieces: [Piece] = []
+        for item in raw {
+            let text = item.text
+            let hasLeading = text.first?.isWhitespace ?? false
+            let hasTrailing = text.last?.isWhitespace ?? false
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if hasLeading, !pieces.isEmpty {
+                pieces[pieces.count - 1].spaceAfter = true
+            }
+            if trimmed.isEmpty {
+                // 纯空白 / 换气：不占单元，只在前一个字后面留个空
+                if !pieces.isEmpty { pieces[pieces.count - 1].spaceAfter = true }
+                continue
+            }
+
+            // 标点贴着前一个字：不然换行时会出现一行以「，」开头
+            if let last = pieces.last, !hasLeading, !last.spaceAfter, isPunctuationOnly(trimmed) {
+                pieces[pieces.count - 1].text += trimmed
+                pieces[pieces.count - 1].end = max(last.end, item.end)
+                pieces[pieces.count - 1].spaceAfter = hasTrailing
+                continue
+            }
+
+            pieces.append(Piece(text: trimmed, start: item.start, end: max(item.end, item.start), spaceAfter: hasTrailing))
+        }
+
+        return pieces.enumerated().map { index, piece in
+            let next = index + 1 < pieces.count ? pieces[index + 1] : nil
+            var canBreak = piece.spaceAfter || next == nil
+            if !canBreak, let tail = piece.text.unicodeScalars.last, isCJK(tail) { canBreak = true }
+            if !canBreak, let head = next?.text.unicodeScalars.first, isCJK(head) { canBreak = true }
+            return LyricToken(
+                text: piece.text,
+                start: piece.start,
+                end: piece.end,
+                spaceAfter: piece.spaceAfter,
+                breakAfter: canBreak
+            )
+        }
+    }
+
+    /// 逐字时间能不能用：至少要有两个不同的开始时间（否则等于没有逐字）。
+    private static func hasUsableTiming(_ words: [LyricWord]) -> Bool {
+        guard !words.isEmpty else { return false }
+        if words.count == 1 { return words[0].end > words[0].start }
+        return Set(words.map(\.start)).count > 1
+    }
+
+    /// 服务端给了可用的逐字数据：补全缺失的结束时间，再把太粗的 word 细分。
+    private static func refine(_ line: LyricLine) -> [Raw] {
+        let words = line.words
+        var result: [Raw] = []
+        for (index, word) in words.enumerated() {
+            var end = word.endTime
+            if end <= word.startTime {
+                // 只给了开始时间：到下一个字开始为止
+                end = index + 1 < words.count
+                    ? words[index + 1].startTime
+                    : max(line.effectiveEnd, word.startTime)
+            }
+            result.append(contentsOf: subdivide(word.text, from: word.startTime, to: end))
+        }
+        return result
+    }
+
+    /// 一个 word 里如果有多个字 / 多个词，按字数把它的时长摊开；单个字 / 音节原样返回。
+    private static func subdivide(_ text: String, from start: TimeInterval, to end: TimeInterval) -> [Raw] {
+        let segments = split(text)
+        let weights = segmentWeights(for: segments)
+        guard weights.filter({ $0 > 0 }).count > 1 else { return [(text, start, end)] }
+        return spread(segments, weights: weights, from: start, to: end)
+    }
+
+    /// 没有可用的逐字数据：中文一字一个单元，英文一词一个单元，时长按字数摊。
+    private static func synthesize(_ line: LyricLine) -> [Raw] {
+        let segments = split(line.text)
+        let weights = segmentWeights(for: segments)
+        guard weights.reduce(0, +) > 0 else { return [] }
+        let begin = line.startTime
+        return spread(segments, weights: weights, from: begin, to: max(line.effectiveEnd, begin + 0.2))
+    }
+
+    /// 切成「一个汉字 / 一个英文词（带尾随空白）」。
+    private static func split(_ text: String) -> [String] {
+        var segments: [String] = []
+        var buffer = ""
+
+        func flush() {
+            if !buffer.isEmpty {
+                segments.append(buffer)
+                buffer = ""
+            }
+        }
+
+        for ch in text {
+            if !ch.isWhitespace, let last = buffer.last, last.isWhitespace { flush() }
+
+            if !ch.isWhitespace, let scalar = ch.unicodeScalars.first, isCJK(scalar) {
+                flush()
+                buffer = String(ch)
+            } else {
+                if let last = buffer.last, !last.isWhitespace,
+                   let scalar = last.unicodeScalars.first, isCJK(scalar) {
+                    flush()
+                }
+                buffer.append(ch)
+            }
+        }
+        flush()
+        return segments
+    }
+
+    private static func segmentWeights(for segments: [String]) -> [Double] {
+        segments.map { segment in
+            let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 空白和标点不占唱的时间，否则一句话里每个逗号都会拖慢后面的字
+            if trimmed.isEmpty || isPunctuationOnly(trimmed) { return 0 }
+            return Double(trimmed.count)
+        }
+    }
+
+    private static func spread(_ segments: [String], weights: [Double], from start: TimeInterval, to end: TimeInterval) -> [Raw] {
+        let total = weights.reduce(0, +)
+        guard total > 0 else { return [] }
+        var cursor = start
+        var result: [Raw] = []
+        for (segment, weight) in zip(segments, weights) {
+            let span = (end - start) * weight / total
+            result.append((segment, cursor, cursor + span))
+            cursor += span
+        }
+        return result
+    }
+
+    static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x2E80...0x9FFF,      // 部首 / 符号 / 假名 / 汉字
+             0xF900...0xFAFF,      // 兼容汉字
+             0xFF00...0xFFEF,      // 全角
+             0x20000...0x2FA1F:    // 扩展汉字
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isPunctuationOnly(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+    }
+}
+
+// MARK: - 行 / 间奏
+
+/// 歌词页里的一行：要么是一句歌词，要么是一段间奏（前奏也算）。
+public struct LyricRow: Sendable, Hashable, Identifiable {
+    public enum Kind: Sendable, Hashable {
+        case line
+        case interlude
+    }
+
+    /// 在 `rows` 里的下标，也是 SwiftUI 的行 id（不用 `start`，同一时间出现两行很常见）。
+    public let id: Int
+    public let kind: Kind
+    public let start: TimeInterval
+    public let end: TimeInterval
+    public let translation: String
+    public let tokens: [LyricToken]
+
+    public var isInterlude: Bool { kind == .interlude }
+}
+
+/// 一首歌的完整歌词时间轴。
+///
+/// 三件事都收在这里，UI 只管画：
+/// 1. **offset**：服务端给的 `offset_ms`，播放时间 + offset = 歌词时间；
+/// 2. **找当前行**：二分查找，拖进度条 / 倒退都对；
+/// 3. **间奏**：两句之间空了 5 秒以上（或前奏 3 秒以上）就插一行，UI 画成三个点。
+public struct LyricsTimeline: Sendable {
+    public let rows: [LyricRow]
+    public let offset: TimeInterval
+    /// 每次构建一个新值，SwiftUI 的 `.task(id:)` 靠它判断「换歌了」。
+    public let identity: UUID
+
+    public static let empty = LyricsTimeline(rows: [], offset: 0)
+
+    public var hasLines: Bool { rows.contains { !$0.isInterlude } }
+
+    public init(rows: [LyricRow], offset: TimeInterval) {
+        self.rows = rows
+        self.offset = offset
+        self.identity = UUID()
+    }
+
+    public init(
+        lyrics: EnhancedLyrics,
+        interludeThreshold: TimeInterval = 5,
+        introThreshold: TimeInterval = 3
+    ) {
+        // 同一个 start 的行保持服务端给的顺序（`sorted` 不保证稳定，所以带上下标）
+        let sorted = lyrics.lines
+            .enumerated()
+            .sorted { lhs, rhs in
+                lhs.element.start != rhs.element.start
+                    ? lhs.element.start < rhs.element.start
+                    : lhs.offset < rhs.offset
+            }
+            .map { $0.element }
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        var rows: [LyricRow] = []
+
+        func addInterlude(from start: TimeInterval, to end: TimeInterval) {
+            rows.append(LyricRow(
+                id: rows.count, kind: .interlude,
+                start: start, end: end, translation: "", tokens: []
+            ))
+        }
+
+        if let first = sorted.first, first.startTime >= introThreshold {
+            addInterlude(from: 0, to: first.startTime)
+        }
+
+        for (index, line) in sorted.enumerated() {
+            rows.append(LyricRow(
+                id: rows.count, kind: .line,
+                start: line.startTime, end: line.effectiveEnd,
+                translation: line.translation, tokens: line.tokens()
+            ))
+
+            if index + 1 < sorted.count {
+                let gapStart = line.effectiveEnd
+                let gapEnd = sorted[index + 1].startTime
+                if gapEnd - gapStart >= interludeThreshold {
+                    addInterlude(from: gapStart, to: gapEnd)
+                }
+            }
+        }
+
+        self.init(rows: rows, offset: lyrics.offset)
+    }
+
+    // MARK: 时间换算
+
+    /// 播放器时间 → 歌词时间。
+    public func lyricTime(at playbackTime: TimeInterval) -> TimeInterval {
+        playbackTime + offset
+    }
+
+    /// 歌词时间 → 播放器时间（点一行歌词跳转时用）。
+    public func playbackTime(forLyricTime lyricTime: TimeInterval) -> TimeInterval {
+        lyricTime - offset
+    }
+
+    /// 当前行；还没到第一行时返回 nil。
+    public func index(at playbackTime: TimeInterval) -> Int? {
+        index(atLyricTime: lyricTime(at: playbackTime))
+    }
+
+    public func index(atLyricTime time: TimeInterval) -> Int? {
+        var low = 0
+        var high = rows.count - 1
+        var result: Int?
+        while low <= high {
+            let mid = (low + high) / 2
+            if rows[mid].start <= time {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
+    }
+}

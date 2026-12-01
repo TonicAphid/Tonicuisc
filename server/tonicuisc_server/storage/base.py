@@ -10,7 +10,11 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-#: 音源直链的保守有效期（秒）：超过就重新搜一次刷新
+from ..core.config import SETTINGS
+from ..core.locks import bounded_lock
+
+#: 音源直链的**兜底**有效期（秒）：不知道是哪个音源时用它（老默认值）。
+#: 具体音源按实测值走 ``url_ttl_seconds()``：酷我 2 小时、咪咕 7 天。
 URL_TTL_SECONDS = 30 * 60
 
 #: 搜索历史最多保留多少条
@@ -24,6 +28,11 @@ LIBRARY_KINDS = ("like", "favorite", "history")
 
 if TYPE_CHECKING:  # 只是给读代码/类型检查看的，运行时不需要装 redis
     import redis
+
+
+def url_ttl_seconds(source: str | None) -> float:
+    """这个音源的直链信多久（秒）。实测值见 ``Settings.url_ttl_*``。"""
+    return SETTINGS.url_ttl_for(source)
 
 
 def song_payload(song: Any) -> dict[str, Any]:
@@ -71,8 +80,19 @@ class StorageBase:
             client = ensure_redis_client()
         self.client: Any = client
         self.ns = namespace
-        #: 收藏列表的「读-改-写」用（Redis 不是事务，得自己串起来）
-        self._lib_lock = threading.Lock()
+        #: 收藏列表的「读-改-写」用（Redis 不是事务，得自己串起来）。
+        #: 锁按 ``(账户, 列表)`` 分：以前是一把全局锁，所有用户、所有列表的写入
+        #: （网页端每切一首歌就写一次历史）全在这一把锁上排队。
+        self._lib_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._lib_locks_guard = threading.Lock()
+        #: 收听上报的去重表（见 ``ListeningMixin._is_duplicate_report``）
+        self._listen_dedupe: dict[tuple[str, str, int], float] = {}
+        self._listen_dedupe_lock = threading.Lock()
+        #: 对外哈希 id → 存储 id 的进程内缓存（见 ``_storage_song_id``）
+        self._storage_id_cache: dict[str, str] = {}
+
+    def _lib_lock_for(self, user_id: str, kind: str) -> threading.Lock:
+        return bounded_lock(self._lib_locks, self._lib_locks_guard, (user_id, kind))
 
     def close(self) -> None:
         """断开连接池。
@@ -105,10 +125,38 @@ class StorageBase:
         return self._k(*parts)
 
     def _song_key(self, item_id: str) -> str:
-        return self._k("song", item_id)
+        return self._k("song", self._storage_song_id(item_id))
+
+    @property
+    def _songid_key(self) -> str:
+        """对外哈希 id → 存储 id 的反向索引。"""
+        return self._k("songid")
+
+    def _storage_song_id(self, item_id: str) -> str:
+        """对外的哈希 id 折算回歌曲表里真正用的 key。
+
+        歌曲表一直存在 ``Source:identifier`` 下面（换 id 之前就是这样，存量数据
+        全在那儿）；新生成的哈希 id 通过 ``songid`` 这张反向索引找回存储 id。
+        老 id 本来就是存储 id，直接返回，不查表。
+        """
+        if ":" in item_id:
+            return item_id
+        cached = self._storage_id_cache.get(item_id)
+        if cached is not None:
+            return cached
+        mapped: Any = None
+        try:
+            mapped = self.client.hget(self._songid_key, item_id)
+        except Exception:
+            mapped = None
+        value = mapped if isinstance(mapped, str) and mapped else item_id
+        if len(self._storage_id_cache) > 4096:  # 别让它无限长
+            self._storage_id_cache.clear()
+        self._storage_id_cache[item_id] = value
+        return value
 
     def _cover_key(self, item_id: str) -> str:
-        return self._k("qcover", item_id)
+        return self._k("qcover", self._storage_song_id(item_id))
 
     @property
     def _songs_key(self) -> str:

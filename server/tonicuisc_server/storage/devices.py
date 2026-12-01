@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from .base import _integer, _number, _text
+from ..core.events import device_changed
 
 #: 一台设备最多同时保留几把有效 key。
 #:
@@ -59,6 +60,8 @@ class DeviceMixin:
         pipe.zadd(self._devices_key, {device_id: now})
         pipe.execute()
         self._trim_device_keys(device_id)
+        # 复用旧记录时旧 key 已经作废：告诉鉴权层把内存里的校验结果清掉
+        device_changed(device_id)
         return {
             "id": device_id,
             "name": name,
@@ -172,6 +175,7 @@ class DeviceMixin:
         self.client.hset(self._k("device", device_id), "revoked", "1")
         # 吊销 = 这台浏览器下次不能再靠指纹自动登录
         self.forget_web_logins_for_device(device_id)
+        device_changed(device_id)
         return True
 
     def delete_device(self, device_id: str, user_id: str | None = None, *, own_only: bool = True) -> bool:
@@ -196,6 +200,7 @@ class DeviceMixin:
         pipe.execute()
         # 网页「记住这台浏览器」的绑定跟着走，否则删掉的设备还能被指纹复活
         self.forget_web_logins_for_device(device_id)
+        device_changed(device_id)
         return True
 
     def delete_devices(self, *, without_user: bool = False, revoked: bool = False) -> int:

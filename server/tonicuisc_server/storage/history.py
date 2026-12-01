@@ -28,8 +28,9 @@ class HistoryMixin:
         pipe.lpush(self._recent_searches_key, str(seq))
         pipe.execute()
         self._trim_searches()
-        # 歌曲表也跟着封顶，避免无限增长
-        self.prune_songs()
+        # 歌曲表的封顶（``prune_songs``）不在这里做：它是全库 SCAN，几百毫秒起步，
+        # 塞在用户的搜索请求里纯属白等。现在由 ``SearchMixin._prune_songs_async``
+        # 在后台带节流地跑。
 
     def _trim_searches(self) -> None:
         dropped = self.client.lrange(self._recent_searches_key, MAX_SEARCH_HISTORY, -1)

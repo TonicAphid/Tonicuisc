@@ -310,6 +310,11 @@ active_model_->SetText(text, TextRange(...), TextRange(composing_base, composing
 | `TONICUISC_TLS_KEY` | 空 | 私钥 PEM 路径 |
 | `TONICUISC_THREADS` | `64` | `asyncio.to_thread` 的线程池大小（搜索 / 下载 / Redis 调用都走它；默认只有 `min(32, cpu+4)`） |
 | `TONICUISC_CACHE_DIR` | `server/.cache` | 下载缓存目录（Redis 数据在 `<CACHE_DIR>/redis`） |
+| `TONICUISC_CACHE_MAX_MB` | `4096` | 音频缓存（`<CACHE_DIR>/files`）的容量上限，超了按「最久没用」淘汰；`0` = 不限制 |
+| `TONICUISC_DOWNLOAD_TIMEOUT` | `1800` | `/api/download` 最多等多久（秒）；超时回 504，下载线程仍会把文件补进缓存 |
+| `TONICUISC_URL_TTL_KUWO` | `6900` | 酷我直链的有效期（秒）。**实测 2 小时失效**（1.98h 仍 206、2.06h 起稳定 410），默认留 5 分钟余量 |
+| `TONICUISC_URL_TTL_MIGU` | `604800` | 咪咕直链的有效期（秒）。实测 58 天后仍然 206，按 7 天记 |
+| `TONICUISC_URL_TTL` | `1800` | 其它音源的保守有效期（秒） |
 | `TONICUISC_DB` | `<CACHE_DIR>/tonicuisc.db` | 旧 SQLite 库位置，只给 `scripts/import_sqlite.py` 迁移用 |
 
 ## 接口
@@ -387,7 +392,7 @@ GET /api/update?platform=windows&arch=x64&version=v0.2.5&build=42
 - **macOS**：`hdiutil` 挂载 DMG，`ditto` 替换当前 `.app`，去掉 quarantine，再 `open` 重新启动；
 - **Linux**：解压 tar.gz 覆盖当前 bundle，再 `nohup` 启动。
 
-Release 已建但某个安装包还没上传完时返回 `ready: false`，App 提示稍后再试。Windows 的机器级安装目录（`Program Files`）触发 UAC 时，系统仍会要求确认一次；macOS 没有 `/Applications` 写权限时也会直接报错，不会假装静默成功。macOS 桌面版为了能启动安装脚本，`Release.entitlements` 已关闭 `app-sandbox`（网络/下载权限仍保留）。
+Release 已建但某个安装包还没上传完时返回 `ready: false`，App 提示稍后再试。这里有个坑：GitHub 的 API 额度（匿名 60 次/小时）用完后，服务端会退回 `releases.atom`，而 **Atom 根本不含 assets 列表**——只能按约定文件名拼地址。所以合成出来的地址会先做一次「文件在不在」的探测（结果缓存 60 秒），没传完照样是 `ready: false`，不会让 App 去下一个 404 的包；反过来 `ready: false` 也不会被缓存满 5 分钟，上传完成后最多 60 秒再问一次 GitHub 就能看到可更新。Windows 的机器级安装目录（`Program Files`）触发 UAC 时，系统仍会要求确认一次；macOS 没有 `/Applications` 写权限时也会直接报错，不会假装静默成功。macOS 桌面版为了能启动安装脚本，`Release.entitlements` 已关闭 `app-sandbox`（网络/下载权限仍保留）。
 
 ## 登录（设备码流）
 

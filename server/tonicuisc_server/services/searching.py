@@ -13,15 +13,24 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 from ..core.config import SETTINGS, resolve_sources
 from ..core.logging import timing_log
 from ..core.text import split_artists
+from ..core.locks import bounded_lock
 from .song_item import song_to_item
 
 if TYPE_CHECKING:
     from ..storage import Storage
+
+#: 后台「软刷新」同时跑几个
+REVALIDATE_WORKERS = 2
+#: 同时排队的软刷新任务上限（再多就直接放弃：反正下次搜索还会触发）
+MAX_REVALIDATING = 8
+#: 多久跑一次「歌曲表裁剪」（这是全库 SCAN，绝不能放在搜索请求里）
+SONG_PRUNE_INTERVAL = 600.0
 
 
 class SearchMixin:
@@ -90,9 +99,13 @@ class SearchMixin:
         key: tuple[str, tuple[str, ...]],
         limit: int | None,
     ) -> None:
-        """后台重新搜一遍更新缓存：同一个关键词同时只跑一个，失败了下次再说。"""
+        """后台重新搜一遍更新缓存：同一个关键词同时只跑一个，失败了下次再说。
+
+        跑在**有界的线程池**里（以前是每个关键词裸开一个 ``threading.Thread``，
+        几十个关键词就是几十个线程一起挂在音源锁上排队，纯耗资源）。
+        """
         with self._locks_guard:
-            if key in self._revalidating:
+            if key in self._revalidating or len(self._revalidating) >= MAX_REVALIDATING:
                 return
             self._revalidating.add(key)
 
@@ -111,7 +124,52 @@ class SearchMixin:
                 with self._locks_guard:
                     self._revalidating.discard(key)
 
-        threading.Thread(target=work, name=f"revalidate:{keyword}", daemon=True).start()
+        try:
+            self._revalidate_executor().submit(work)
+        except RuntimeError:  # 池已关闭（进程正在退出）
+            with self._locks_guard:
+                self._revalidating.discard(key)
+
+    def _revalidate_executor(self) -> ThreadPoolExecutor:
+        """软刷新专用线程池（懒建，退出时由 ``close_search_pool`` 收掉）。"""
+        pool = getattr(self, "_revalidate_pool", None)
+        if pool is not None:
+            return pool
+        with self._locks_guard:
+            pool = getattr(self, "_revalidate_pool", None)
+            if pool is None:
+                pool = ThreadPoolExecutor(
+                    max_workers=REVALIDATE_WORKERS, thread_name_prefix="research"
+                )
+                self._revalidate_pool = pool
+        return pool
+
+    def close_search_pool(self) -> None:
+        """退出前收掉软刷新线程池（别让排队的搜索拖住解释器退出）。"""
+        with self._locks_guard:
+            pool = getattr(self, "_revalidate_pool", None)
+            self._revalidate_pool = None
+            self._revalidating.clear()
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _prune_songs_async(self) -> None:
+        """把「歌曲表裁剪」挪到后台：它是全库 SCAN，塞在搜索请求里会白等几百毫秒。"""
+        now = time.time()
+        with self._locks_guard:
+            if now - float(getattr(self, "_last_song_prune", 0.0)) < SONG_PRUNE_INTERVAL:
+                return
+            self._last_song_prune = now
+
+        def work() -> None:
+            try:
+                removed = self.storage.prune_songs()
+                if removed:
+                    timing_log(f"歌曲表裁剪：清掉 {removed} 首")
+            except Exception as exc:
+                timing_log(f"歌曲表裁剪失败（忽略）: {exc}")
+
+        threading.Thread(target=work, name="prune-songs", daemon=True).start()
 
     def _cache_stale(self, key: tuple[str, tuple[str, ...]]) -> bool:
         """缓存比「软刷新」窗口还旧（或者查不到年龄）就算过期。"""
@@ -183,8 +241,7 @@ class SearchMixin:
         }
 
     def _search_lock(self, key: tuple[str, tuple[str, ...]]) -> threading.Lock:
-        with self._locks_guard:
-            return self._search_locks.setdefault(key, threading.Lock())
+        return bounded_lock(self._search_locks, self._locks_guard, key)
 
     def _search_sources(
         self,
@@ -229,6 +286,8 @@ class SearchMixin:
         # /api/history 的次数会虚高，还会把 500 条历史窗口顶掉（连带每轮都全量裁剪歌曲）
         if record:
             self.storage.record_search(keyword, sorted(wanted), [item["id"] for item in items])
+            # 「歌曲表封顶」是全库 SCAN，扔后台去跑（有节流），别堵在这次搜索里
+            self._prune_songs_async()
         return items
 
     # ---------------------------------------------------------------- 歌手页

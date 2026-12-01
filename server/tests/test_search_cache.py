@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import shutil
 import threading
@@ -203,7 +204,8 @@ def test_different_keyword_searches_again(service: MusicService) -> None:
 def test_first_page_accepts_short_cache(service: MusicService, monkeypatch) -> None:
     """历史导入回来的关键词可能只有几条：首页先给这几条，后台再补全。"""
     key = ("天地龙鳞", ("MiguMusicClient",))
-    service.storage.save_search_cache(key, [song_to_item(_song(f"old-{i}")) for i in range(3)])
+    seeded = [song_to_item(_song(f"old-{i}")) for i in range(3)]
+    service.storage.save_search_cache(key, seeded)
 
     calls: list[str] = []
 
@@ -219,7 +221,7 @@ def test_first_page_accepts_short_cache(service: MusicService, monkeypatch) -> N
     elapsed = time.perf_counter() - started
 
     assert elapsed < 0.2, "首页不该为了凑满一页去等联网"
-    assert [item["id"] for item in page["items"]] == [f"MiguMusicClient:old-{i}" for i in range(3)]
+    assert [item["id"] for item in page["items"]] == [item["id"] for item in seeded]
 
     assert _wait_for(lambda: bool(calls)), "后台应该去补全"
     assert _wait_for(lambda: len(service.storage.load_search_cache(key) or []) == 15), "补全后缓存要更新"
@@ -483,6 +485,48 @@ def test_disabled_source_is_rejected(service: MusicService) -> None:
 def _enable_qq_cover(monkeypatch, fake):
     monkeypatch.setattr(artwork_module, "SETTINGS", dataclasses.replace(artwork_module.SETTINGS, qq_cover=True))
     monkeypatch.setattr(artwork_module, "qq_cover", fake)
+
+
+def test_covers_async_gives_same_answer_without_holding_a_thread(service: MusicService, monkeypatch) -> None:
+    """``/api/covers`` 走的是 async 版：结果要和同步版一致，但不能靠 to_thread 干等。
+
+    以前整个 covers() 都在 ``asyncio.to_thread`` 里跑，等 QQ（最长 25 秒）的
+    整段时间占着线程池的一个 worker；几个客户端同时刷列表就能把池子顶满。
+    """
+    release = threading.Event()
+
+    def slow_cover(name: str, singers: str = "") -> str:
+        release.wait(5)
+        return "https://qq/async.jpg"
+
+    _enable_qq_cover(monkeypatch, slow_cover)
+    service._client = _MultiClient(sources=("KuwoMusicClient",))
+
+    items = service.search("天地龙鳞", sources=["kuwo"])
+    release.set()  # 立刻放行：这里只验证「异步版拿到同样结果」
+
+    found = asyncio.run(service.covers_async([items[0]["id"]]))
+
+    assert found[items[0]["id"]] == "https://qq/async.jpg"
+
+
+def test_covers_async_respects_deadline(service: MusicService, monkeypatch) -> None:
+    """异步版同样到点就返回（不留定论），不会把请求吊死。"""
+    hold = threading.Event()
+    _enable_qq_cover(monkeypatch, lambda name, singers="": (hold.wait(5), "https://qq/late.jpg")[1])
+    monkeypatch.setattr(
+        artwork_module, "SETTINGS", dataclasses.replace(artwork_module.SETTINGS, qq_cover=True, qq_cover_wait=0.05)
+    )
+    service._client = _MultiClient(sources=("KuwoMusicClient",))
+    items = service.search("天地龙鳞", sources=["kuwo"])
+
+    started = time.perf_counter()
+    try:
+        found = asyncio.run(service.covers_async([items[0]["id"]]))
+    finally:
+        hold.set()
+    assert time.perf_counter() - started < 2.0, "到点就该返回"
+    assert items[0]["id"] not in found, "没定论的 id 一个字都不返回"
 
 
 # ------------------------------------------------------------------ 歌手页

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..deps import client_key, get_auth, get_service, request_user_id
@@ -106,5 +106,7 @@ async def revoke_device(device_id: str, request: Request) -> dict:
     ok = await asyncio.to_thread(get_service().storage.delete_device, device_id, user_id)
     if not ok:
         raise HTTPException(status_code=404, detail="设备不存在")
+    # 校验结果有几秒的进程内缓存，吊销必须让它立刻失效（下一个请求就该 401）
+    get_auth().forget(device_id=device_id)
     print(f"[device] 已吊销设备 {device_id[:8]}…", flush=True)
     return {"device_id": device_id, "deleted": True}

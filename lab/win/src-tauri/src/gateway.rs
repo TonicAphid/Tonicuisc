@@ -1,0 +1,342 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::{Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::{Json, Router};
+use serde::Deserialize;
+use tower_http::cors::CorsLayer;
+
+use crate::{AppState, CachedDirect};
+
+const CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_API_BODY: usize = 16 * 1024 * 1024;
+const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+/// `/api/url/{id}` 的返回：直链 + 播放它需要的请求头（Referer / Cookie 等）。
+#[derive(Clone, Deserialize, Default)]
+pub struct DirectInfo {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub ext: String,
+}
+
+#[derive(Clone)]
+struct Shared {
+    state: Arc<AppState>,
+    token: String,
+}
+
+pub fn router(state: Arc<AppState>, token: String) -> Router {
+    Router::new()
+        .route("/s/{token}/health", get(health))
+        .route("/s/{token}/api/{*path}", any(api_proxy))
+        .route("/s/{token}/audio/{*id}", get(audio_proxy))
+        .layer(CorsLayer::permissive())
+        .with_state(Shared { state, token })
+}
+
+fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "detail": message.into() }))).into_response()
+}
+
+fn forbid() -> Response {
+    json_error(StatusCode::FORBIDDEN, "网关 token 不匹配")
+}
+
+fn authorized(shared: &Shared, token: &str) -> bool {
+    token == shared.token
+}
+
+async fn snapshot(state: &AppState) -> (String, String) {
+    let config = state.config.read().await;
+    (config.base_url.clone(), config.api_key.clone())
+}
+
+// ------------------------------------------------------------------ 健康检查
+async fn health(State(shared): State<Shared>, Path(token): Path<String>) -> Response {
+    if !authorized(&shared, &token) {
+        return forbid();
+    }
+    let (base, _key) = snapshot(&shared.state).await;
+    if base.is_empty() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "还没有配置服务器地址");
+    }
+    let url = format!("{}/health", base.trim_end_matches('/'));
+    match shared
+        .state
+        .http
+        .get(url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(response) => forward_buffered(response).await,
+        Err(error) => json_error(StatusCode::BAD_GATEWAY, format!("连接服务器失败：{error}")),
+    }
+}
+
+// ------------------------------------------------------------------ API 透传
+async fn api_proxy(
+    State(shared): State<Shared>,
+    Path((token, path)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    if !authorized(&shared, &token) {
+        return forbid();
+    }
+    let (base, key) = snapshot(&shared.state).await;
+    if base.is_empty() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "还没有配置服务器地址");
+    }
+
+    let method = request.method().clone();
+    let query = request.uri().query().map(str::to_string);
+    let content_type = request.headers().get(header::CONTENT_TYPE).cloned();
+    let body = match axum::body::to_bytes(request.into_body(), MAX_API_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "请求体读取失败"),
+    };
+
+    let mut url = match reqwest::Url::parse(&format!(
+        "{}/api/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )) {
+        Ok(url) => url,
+        Err(error) => return json_error(StatusCode::BAD_GATEWAY, format!("地址拼接失败：{error}")),
+    };
+    if let Some(query) = query {
+        url.set_query(Some(&query));
+    }
+
+    let upstream_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
+        Ok(value) => value,
+        Err(_) => return json_error(StatusCode::METHOD_NOT_ALLOWED, "不支持的请求方法"),
+    };
+
+    let mut builder = shared
+        .state
+        .http
+        .request(upstream_method, url)
+        .timeout(Duration::from_secs(60));
+    if !key.is_empty() {
+        builder = builder.header("X-API-Key", key);
+    }
+    if let Some(content_type) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+
+    match builder.send().await {
+        Ok(response) => forward_buffered(response).await,
+        Err(error) => json_error(StatusCode::BAD_GATEWAY, format!("连接服务器失败：{error}")),
+    }
+}
+
+async fn forward_buffered(response: reqwest::Response) -> Response {
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => return json_error(StatusCode::BAD_GATEWAY, format!("读取响应失败：{error}")),
+    };
+    let mut headers = HeaderMap::new();
+    if let Some(content_type) = content_type {
+        headers.insert(header::CONTENT_TYPE, content_type);
+    }
+    (status, headers, bytes).into_response()
+}
+
+// ------------------------------------------------------------------ 音频代理
+async fn audio_proxy(
+    State(shared): State<Shared>,
+    Path((token, id)): Path<(String, String)>,
+    request_headers: HeaderMap,
+) -> Response {
+    if !authorized(&shared, &token) {
+        return forbid();
+    }
+    // 裁掉通配捕获可能带的前导 `/`，后续拼 URL 时还要避开末尾斜杠造成的双斜杠。
+    let id = id.trim_start_matches('/').to_string();
+    // `<audio>` 每次都会带 Range（首次是 bytes=0-），必须原样透传才能拖动进度。
+    let range = request_headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
+    if let Some(info) = direct_info(&shared.state, &id).await {
+        if !info.url.is_empty() {
+            let mut headers = HeaderMap::new();
+            for (name, value) in &info.headers {
+                let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+                    continue;
+                };
+                if name == header::HOST || name == header::CONTENT_LENGTH {
+                    continue;
+                }
+                let Ok(value) = HeaderValue::from_str(value) else {
+                    continue;
+                };
+                headers.insert(name, value);
+            }
+            if !headers.contains_key(header::USER_AGENT) {
+                headers.insert(header::USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+            }
+            if !headers.contains_key(header::ACCEPT) {
+                headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+            }
+            match send_follow(&shared.state.http, &info.url, &headers, range.as_deref()).await {
+                Ok(response) if response.status().is_success() => return forward_audio(response),
+                _ => {
+                    // 直连失败（链接过期 / 那台 CDN 不认这台机器）→ 回退服务器中转
+                }
+            }
+        }
+    }
+
+    relay(&shared.state, &id, range.as_deref()).await
+}
+
+/// 解析并缓存 CDN 直链；解析不出来就返回 `None`，由上层回退中转。
+async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
+    {
+        let cache = state.direct_cache.lock().ok()?;
+        if let Some(entry) = cache.get(id) {
+            if entry.at.elapsed() < CACHE_TTL {
+                return Some(entry.info.clone());
+            }
+        }
+    }
+
+    let (base, key) = snapshot(state).await;
+    if base.is_empty() {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(&format!("{}/api/url/", base.trim_end_matches('/'))).ok()?;
+    // 基地址以 `/` 结尾时，url 的 push 会保留这个空段并再补一个斜杠，
+    // 必须先 pop_if_empty，否则上游收到的是 `/api/url//...`。
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push(id.trim_start_matches('/'));
+
+    let mut builder = state.http.get(url).timeout(Duration::from_secs(25));
+    if !key.is_empty() {
+        builder = builder.header("X-API-Key", key);
+    }
+    let response = builder.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let info = response.json::<DirectInfo>().await.ok()?;
+    if info.url.is_empty() {
+        return None;
+    }
+
+    if let Ok(mut cache) = state.direct_cache.lock() {
+        cache.insert(
+            id.to_string(),
+            CachedDirect {
+                at: Instant::now(),
+                info: info.clone(),
+            },
+        );
+    }
+    Some(info)
+}
+
+/// 回退：让服务端自己中转（`?relay=1` 跳过 302，避免来回跳同一个坏直链）。
+async fn relay(state: &AppState, id: &str, range: Option<&str>) -> Response {
+    let (base, key) = snapshot(state).await;
+    if base.is_empty() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "还没有配置服务器地址");
+    }
+    let Ok(mut url) = reqwest::Url::parse(&format!(
+        "{}/api/stream/",
+        base.trim_end_matches('/')
+    )) else {
+        return json_error(StatusCode::BAD_GATEWAY, "地址拼接失败");
+    };
+    {
+        let Ok(mut segments) = url.path_segments_mut() else {
+            return json_error(StatusCode::BAD_GATEWAY, "地址拼接失败");
+        };
+        segments.pop_if_empty().push(id.trim_start_matches('/'));
+    }
+    url.query_pairs_mut().append_pair("relay", "1");
+
+    let mut headers = HeaderMap::new();
+    if !key.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(&key) {
+            headers.insert(HeaderName::from_static("x-api-key"), value);
+        }
+    }
+    headers.insert(header::USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+
+    match send_follow(&state.http, url.as_str(), &headers, range).await {
+        Ok(response) => forward_audio(response),
+        Err(error) => json_error(StatusCode::BAD_GATEWAY, format!("音频中转失败：{error}")),
+    }
+}
+
+/// 手动跟随 3xx：保留调用方给的头（Referer / Cookie / Range）。
+async fn send_follow(
+    client: &reqwest::Client,
+    start: &str,
+    headers: &HeaderMap,
+    range: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let mut url = reqwest::Url::parse(start).map_err(|error| error.to_string())?;
+    for _ in 0..6 {
+        let mut builder = client.get(url.clone()).headers(headers.clone());
+        if let Some(range) = range {
+            builder = builder.header(header::RANGE, range);
+        }
+        let response = builder.send().await.map_err(|error| error.to_string())?;
+        if response.status().is_redirection() {
+            if let Some(location) = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+            {
+                url = url.join(location).map_err(|error| error.to_string())?;
+                continue;
+            }
+        }
+        return Ok(response);
+    }
+    Err("重定向次数过多".to_string())
+}
+
+/// 流式转发音频：保留 200/206、Content-Range 等，body 不落内存。
+fn forward_audio(response: reqwest::Response) -> Response {
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut headers = HeaderMap::new();
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+        header::CACHE_CONTROL,
+    ] {
+        if let Some(value) = response.headers().get(&name) {
+            headers.insert(name, value.clone());
+        }
+    }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    let body = Body::from_stream(response.bytes_stream());
+    (status, headers, body).into_response()
+}

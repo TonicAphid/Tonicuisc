@@ -23,12 +23,15 @@ from .base import (  # noqa: F401  —— 常量与工具对外可见（脚本 /
     URL_TTL_SECONDS,
     StorageBase,
     song_payload,
+    url_ttl_seconds,
 )
 from .device_requests import DeviceRequestMixin
 from .devices import DeviceMixin
 from .history import HistoryMixin
 from .library import LibraryMixin
+from .listening import ListeningMixin
 from .lyrics import LyricsCacheMixin
+from .playlists import PlaylistMixin
 from .search_cache import SearchCacheMixin
 from .songs import SongMixin
 from .users import UserMixin
@@ -43,6 +46,8 @@ class Storage(
     DeviceMixin,
     DeviceRequestMixin,
     LibraryMixin,
+    ListeningMixin,
+    PlaylistMixin,
     LyricsCacheMixin,
     SearchCacheMixin,
     WebLoginMixin,
@@ -58,6 +63,7 @@ __all__ = [
     "song_payload",
     "NAMESPACE",
     "URL_TTL_SECONDS",
+    "url_ttl_seconds",
     "MAX_SEARCH_HISTORY",
     "LIBRARY_KINDS",
 ]

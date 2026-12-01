@@ -17,13 +17,18 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
+from ..core.config import SETTINGS
 from ..core.constants import AUDIO_SUFFIXES, SEARCH_RESIDUE_MAX_AGE, USER_AGENT
 from ..core.errors import DownloadFailed
-from ..core.logging import download_log
+from ..core.logging import download_log, timing_log
 from ..core.text import clean
+from ..core.locks import bounded_lock
 
 if TYPE_CHECKING:
     from ..storage import Storage
+
+#: 两次「按容量清缓存」之间至少隔多久（秒）
+FILE_PRUNE_INTERVAL = 300.0
 
 
 def _megabytes(value: float) -> str:
@@ -42,8 +47,7 @@ class DownloadMixin:
 
     # ------------------------------------------------------------------ 路径
     def _lock_for(self, item_id: str) -> threading.Lock:
-        with self._locks_guard:
-            return self._download_locks.setdefault(item_id, threading.Lock())
+        return bounded_lock(self._download_locks, self._locks_guard, item_id)
 
     def cache_path(self, song: Any) -> Path:
         """稳定的缓存文件名：<音源>_<id>.<格式>。
@@ -116,8 +120,9 @@ class DownloadMixin:
             current = current.parent
 
     def _prune_search_dirs(self) -> None:
-        """清掉 musicdl 每次搜索留下的 "<时间戳> <关键词>" 空壳目录（只剩 *.pkl）。"""
+        """清掉 musicdl 每次搜索留下的 "<时间戳> 关键词" 空壳目录（只剩 *.pkl）。"""
         self._prune_partial_files()
+        self._prune_files_if_due()
         if not self.work_dir.exists():
             return
         now = time.time()
@@ -156,6 +161,63 @@ class DownloadMixin:
                     partial.unlink(missing_ok=True)
             except OSError:
                 continue
+
+    def _prune_files_if_due(self) -> None:
+        """按容量清缓存，但最多每 5 分钟跑一次（每次搜索都全量 stat 太亏）。"""
+        now = time.time()
+        due = now - float(getattr(self, "_last_file_prune", 0.0)) >= FILE_PRUNE_INTERVAL
+        if not due:
+            return
+        self._last_file_prune = now
+        try:
+            removed = self.prune_files()
+        except Exception as exc:  # 清缓存失败不能影响搜索
+            timing_log(f"清理音频缓存失败（忽略）: {exc}")
+            return
+        if removed:
+            timing_log(f"音频缓存超过上限，淘汰了 {removed} 个文件")
+
+    def prune_files(self, max_bytes: int | None = None) -> int:
+        """缓存目录超过容量上限时，按「最久没被用过」（mtime）淘汰。
+
+        以前这里完全没有上限：一首 20~30MB，几千首就是几十上百 GB，小机器磁盘
+        写满之后下载和边下边播都会失败（而且是在已经吐出 200 之后才炸，客户端
+        只看到 truncated）。正在播放的文件删不掉（Windows 上被占用会 OSError），
+        就跳过，下次再说。
+
+        返回删掉的文件数。
+        """
+        if not self.files_dir.exists():
+            return 0
+        limit = SETTINGS.cache_max_bytes if max_bytes is None else int(max_bytes)
+        if limit <= 0:
+            return 0
+        entries: list[tuple[float, int, Path]] = []
+        total = 0
+        for path in self.files_dir.iterdir():
+            try:
+                if not path.is_file() or path.suffix.lower() == ".part":
+                    continue
+                stat = path.stat()
+            except OSError:
+                continue
+            entries.append((stat.st_mtime, stat.st_size, path))
+            total += stat.st_size
+        if total <= limit:
+            return 0
+        entries.sort()
+        removed = 0
+        for _mtime, size, path in entries:
+            if total <= limit:
+                break
+            try:
+                path.unlink()
+            except OSError:
+                continue  # 正在被读 / 被占用：留着，下次再淘汰
+            path.with_suffix(".lrc").unlink(missing_ok=True)
+            total -= size
+            removed += 1
+        return removed
 
     # ------------------------------------------------------------------ 下载
     def ensure_file(self, item_id: str) -> Path:
@@ -333,7 +395,12 @@ class DownloadMixin:
                     fp.write(chunk)
                     written += len(chunk)
                     yield chunk
-            completed = written > 0 and (expected == 0 or written >= expected)
+            # 只有上游给了长度、而且一颗字节不差地收满，才算「这一份是完整的」。
+            # 没有 Content-Length（chunked）时无法判断上游是不是提前掐断——
+            # 那种半截文件一旦进了缓存就会一直被当成整首播，宁可这次不缓存。
+            completed = expected > 0 and written >= expected
+            if not completed and written and expected == 0:
+                timing_log(f"上游没给长度，这次只转发不缓存：{target.name}")
         finally:
             response.close()
             if completed:

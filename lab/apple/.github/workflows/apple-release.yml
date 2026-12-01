@@ -1,0 +1,363 @@
+name: Apple Release
+
+# 这个 workflow 属于「Apple 客户端」这个独立仓库：**仓库根目录就是 lab/apple 的内容**
+# （Package.swift / project.yml / Sources / Apps 都在根上）。
+# 所以下面所有路径都不带 lab/apple 前缀。
+#
+# 什么时候发版：main 上有代码改动就发，不用手写版本号。
+# 版本号规则：现有 v0.0.* 里最大的那个 +1 —— 新仓库第一次就是 v0.0.1。
+#
+# 跳过某次发版：提交信息里带 [skip release]（只跳过这个 workflow，
+# 不会像 [skip ci] 那样把别的 CI 一起停掉）。
+
+run-name: ${{ github.event.head_commit.message || github.ref_name }}
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      # 只有真的会影响产物时才发版：改 README / 只动文档不该产生一个 Release
+      - "Sources/**"
+      - "Apps/**"
+      - "Tests/**"
+      - "Package.swift"
+      - "project.yml"
+      - ".github/workflows/apple-release.yml"
+  pull_request:
+    # PR 只跑「能不能编过」，不发版
+    paths:
+      - "Sources/**"
+      - "Apps/**"
+      - "Tests/**"
+      - "Package.swift"
+      - "project.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 只构建不发布（用来验证 workflow）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 版本号是「当前最大 tag + 1」，两个 run 同时算就会撞号，所以必须排队。
+# 不用 cancel-in-progress：正在发布的那次不能被后来的推送打断。
+concurrency:
+  group: apple-release
+  cancel-in-progress: false
+
+env:
+  PROJECT: Tonicuisc.xcodeproj
+  MAC_APP: Tonicuisc.app
+
+jobs:
+
+  # ---------------------------------------------------------------- 1. 算版本号
+  version:
+    name: 计算版本号
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+      skip: ${{ steps.guard.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # 要读全量 tag 才能算出「最大的 v0.0.x」；浅克隆只有当前 ref
+          fetch-depth: 0
+
+      - name: 是否跳过本次发版
+        id: guard
+        env:
+          # 走 env 传，不直接插进脚本：提交信息里的引号 / 反引号不该被 shell 执行
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          skip=false
+          if printf '%s' "${COMMIT_MESSAGE:-}" | grep -qiE '\[skip release\]'; then
+            skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "跳过发版: $skip"
+
+      - name: 找下一个 v0.0.x
+        id: bump
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+
+          # 只认严格的 v0.0.N：手工打的 v0.0.5fix、或者以后想升到 v0.1.0，
+          # 都不会把这里算歪。
+          previous=$(git tag -l 'v0.0.*' \
+            | sed -E 's/^v0\.0\.([0-9]+)$/\1/' \
+            | grep -E '^[0-9]+$' \
+            | sort -n | tail -1 || true)
+          [ -n "${previous:-}" ] || previous=0
+          next=$((previous + 1))
+
+          echo "version=0.0.${next}" >> "$GITHUB_OUTPUT"
+          echo "tag=v0.0.${next}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 本次版本"
+            echo ""
+            if [ "$previous" = "0" ]; then
+              echo "- 第一个版本：\`v0.0.${next}\`"
+            else
+              echo "- \`v0.0.${previous}\` → \`v0.0.${next}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------- 2. 构建
+  build:
+    name: 构建 macOS / iOS
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    # 必须 macOS 15+：Package.swift 把最低平台写成 .macOS(.v15)，
+    # 更老的 runner 上连 swift test 都跑不起来。
+    # macos-15 是 arm64，正好能交叉编出 x86_64 做通用包。
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 确认 runner 与工具链
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          echo "runner 架构: $(uname -m)"
+
+      - name: 安装 XcodeGen
+        run: |
+          # 工程文件是生成物（project.yml 才是源），所以 CI 上现生成
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 单元测试（TonicCore）
+        run: swift test
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 构建 macOS（通用二进制：arm64 + x86_64）
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme Tonicuisc-macOS \
+            -configuration Release \
+            -derivedDataPath build/macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${{ needs.version.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet build
+
+      - name: 打包 DMG（ad-hoc 签名）
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/${MAC_APP}"
+
+          if [ ! -d "$APP" ]; then
+            echo "没找到 $APP"
+            find build/macos/Build/Products -maxdepth 2 -name '*.app' || true
+            exit 1
+          fi
+
+          archs=$(lipo -archs "$APP/Contents/MacOS/Tonicuisc")
+          echo "架构: $archs"
+          echo "体积: $(du -sh "$APP" | cut -f1)"
+          case "$archs" in
+            *arm64*x86_64*|*x86_64*arm64*) echo "通用二进制 OK" ;;
+            *) echo "期望 arm64 + x86_64，实际只有 $archs"; exit 1 ;;
+          esac
+
+          # 构建时是未签名的（CI 没有开发者证书），这里补 ad-hoc 签名。
+          # 沙盒 entitlements 必须跟着签进去，否则连不上自己的服务端。
+          codesign --force --deep --sign - \
+            --entitlements Apps/macOS/Tonicuisc.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | sed -n '1,5p' || true
+
+          # 卷里放 App + 指向 /Applications 的快捷方式
+          stage=$(mktemp -d)
+          cp -R "$APP" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          mkdir -p dist
+          rm -f dist/tonicuisc-macos-universal.dmg
+          hdiutil create -volname "Tonicuisc" -srcfolder "$stage" \
+            -ov -format UDZO dist/tonicuisc-macos-universal.dmg
+          # 先 sync 再校验：镜像刚写完时立刻 verify，CI 上偶发读不到头部
+          sync
+
+          # `hdiutil verify` 在 macOS runner 上不稳：diskimages-helper 起不来 /
+          # 上一个挂载没退干净时会报 "Resource temporarily unavailable"，
+          # 但镜像本身是好的。重试几次，仍不行就退到「能不能真的挂上」这个更有意义的检查。
+          verified=0
+          for attempt in 1 2 3; do
+            if hdiutil verify dist/tonicuisc-macos-universal.dmg; then
+              verified=1
+              break
+            fi
+            echo "DMG 校验第 $attempt 次失败，2 秒后重试"
+            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
+            sleep 2
+          done
+          if [ "$verified" -ne 1 ]; then
+            echo "verify 连续失败，改用挂载冒烟测试"
+            # 卷名被占用时 attach 会挂到 "/Volumes/Tonicuisc 1"，先清掉残留
+            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
+            hdiutil attach -nobrowse -readonly dist/tonicuisc-macos-universal.dmg
+            test -d "/Volumes/Tonicuisc/${MAC_APP}"
+            test -L "/Volumes/Tonicuisc/Applications"
+            hdiutil detach "/Volumes/Tonicuisc"
+          fi
+          rm -rf "$stage"
+
+      - name: 编译 iOS / iPadOS（模拟器，编译门禁）
+        run: |
+          set -euo pipefail
+          # 不签名也能编：先确认两个 target 都过编译，
+          # 总比等到真机签名才发现编不过好。
+          for scheme in Tonicuisc-iOS Tonicuisc-iPadOS; do
+            echo "== $scheme"
+            xcodebuild \
+              -project "$PROJECT" \
+              -scheme "$scheme" \
+              -configuration Debug \
+              -sdk iphonesimulator \
+              -derivedDataPath "build/$scheme" \
+              MARKETING_VERSION="${{ needs.version.outputs.version }}" \
+              CODE_SIGNING_ALLOWED=NO \
+              -quiet build
+          done
+
+      - name: 构建未签名 ipa（可选）
+        # 没有签名证书，ipa 装不上；这一步只是给 Sideloadly / AltStore 这类
+        # 自己签名的工具准备一个包。挂了不影响 macOS 发版，所以不阻塞。
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme Tonicuisc-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios-device \
+            MARKETING_VERSION="${{ needs.version.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet build
+
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R build/ios-device/Build/Products/Release-iphoneos/Tonicuisc.app build/ipa/Payload/
+          (cd build/ipa && zip -qry "$GITHUB_WORKSPACE/dist/tonicuisc-ios-unsigned.ipa" Payload)
+
+      - name: 列出产物
+        run: ls -lh dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: apple-dist
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 3. 发布
+  release:
+    name: 发布 Release
+    needs: [version, build]
+    # 只有 push 到 main、或者手动触发（且没勾 dry_run）才发；
+    # PR 只做构建校验。
+    if: >-
+      needs.version.outputs.skip != 'true'
+      && (github.event_name == 'push'
+          || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: apple-dist
+          path: dist
+
+      - name: 写发布说明
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if ls dist/*.ipa >/dev/null 2>&1; then
+            ipa_note="本次附带了未签名的 ipa。仓库里没有签名证书，装之前要用 Sideloadly / AltStore 这类工具自己签一次名。"
+          else
+            ipa_note="本次没有产出 ipa。要用 iPhone / iPad，请用 Xcode 打开本仓库直接跑到真机。"
+          fi
+
+          cat > notes.md <<EOF
+          Tonicuisc 的 Apple 原生客户端（Swift + SwiftUI），由 GitHub Actions 自动构建。
+
+          - 版本：$TAG
+          - macOS：arm64 + x86_64 通用包，ad-hoc 签名、未公证
+          - iOS / iPadOS：$ipa_note
+
+          ### 装到 Mac
+
+          1. 下载 \`tonicuisc-macos-universal.dmg\`，双击打开；
+          2. 把 Tonicuisc 拖到「应用程序」；
+          3. 第一次打开会被 Gatekeeper 拦（没有开发者证书，也没公证），
+             右键点 App → 打开，或者执行一次：
+
+          \`\`\`bash
+          xattr -dr com.apple.quarantine /Applications/Tonicuisc.app
+          \`\`\`
+
+          第一次启动后到「我的」里填服务器地址（例如 \`http://192.168.1.10:8000\`），
+          再用设备码登录，就能同步「我喜欢 / 收藏 / 历史」。
+
+          ### 关于版本号
+
+          \`v0.0.x\` 是这个仓库自己的版本线：每次合并到 main 就自动 +1。
+          EOF
+
+          echo "---- notes.md ----"
+          cat notes.md
+
+      - name: 创建 Release 并上传产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，直接覆盖产物"
+          else
+            target_args=()
+            if git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
+              # tag 已经存在（上一次跑到一半失败留下的）——不能再传 --target，gh 会报错
+              echo "tag $TAG 已存在，直接挂 Release"
+            else
+              # --target 指到本次构建的那个提交：构建期间 main 可能又往前走了，
+              # 不指定的话 tag 会落在最新提交上，和产物对不上。
+              target_args=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$TAG" \
+              "${target_args[@]}" \
+              --title "$TAG" \
+              --notes-file notes.md
+          fi
+
+          mapfile -d '' assets < <(find dist -type f -print0)
+          gh release upload "$TAG" "${assets[@]}" --clobber
+          echo "已发布：$TAG"

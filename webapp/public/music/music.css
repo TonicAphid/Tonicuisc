@@ -2122,3 +2122,184 @@ input[type="range"]::-moz-range-thumb {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------- 听歌统计 */
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 4px 0 18px;
+}
+
+.stat-card {
+  padding: 14px 16px 15px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+
+.stat-card .sc-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stat-card .sc-value {
+  margin-top: 8px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-card {
+  padding: 16px 18px 18px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.panel-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.heat-legend {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.heat-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: block;
+}
+
+.heat-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.heat-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 12px);
+  grid-auto-columns: 12px;
+  gap: 3px;
+  width: max-content;
+}
+
+.heat-cell {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--line-2);
+}
+
+.heat-cell[data-level="0"] { background: var(--line-2); }
+.heat-cell[data-level="1"] { background: rgba(229, 72, 77, .28); }
+.heat-cell[data-level="2"] { background: rgba(229, 72, 77, .48); }
+.heat-cell[data-level="3"] { background: rgba(229, 72, 77, .70); }
+.heat-cell[data-level="4"] { background: rgba(229, 72, 77, 1); }
+
+.top-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.top-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) 132px 74px;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background .18s ease;
+}
+
+.top-row:hover {
+  background: var(--bg-soft);
+}
+
+.top-rank {
+  color: var(--muted-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.top-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.top-singer {
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.top-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-2);
+  overflow: hidden;
+}
+
+.top-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--red);
+  opacity: .75;
+}
+
+.top-time {
+  text-align: right;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .top-row { grid-template-columns: 20px minmax(0, 1fr) 74px; }
+  .top-singer, .top-bar { display: none; }
+}
+
+/* 图例小方块：跟热力图格子同一套配色 */
+.heat-legend i[data-level="0"] { background: var(--line-2); }
+.heat-legend i[data-level="1"] { background: rgba(229, 72, 77, .28); }
+.heat-legend i[data-level="2"] { background: rgba(229, 72, 77, .48); }
+.heat-legend i[data-level="3"] { background: rgba(229, 72, 77, .70); }
+.heat-legend i[data-level="4"] { background: rgba(229, 72, 77, 1); }

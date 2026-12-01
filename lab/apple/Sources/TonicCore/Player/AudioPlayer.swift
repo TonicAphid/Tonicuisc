@@ -1,0 +1,442 @@
+import AVFoundation
+import Foundation
+import Observation
+#if os(iOS)
+import UIKit
+#endif
+
+/// 播放器。
+///
+/// 职责边界：
+/// - 只负责「拿到地址 → 出声 → 把进度播报出去」；
+/// - 队列顺序 / 模式全部交给 `PlaybackQueue`（纯逻辑，有单测）；
+/// - 播放地址先问 `/api/url`（直连 CDN，最快出声），失败才退回 `/api/stream`
+///   ——和 Flutter 端、网页播放器的兜底顺序一致。
+@MainActor
+@Observable
+public final class AudioPlayer {
+    public enum State: Equatable, Sendable {
+        case idle
+        case preparing
+        case playing
+        case paused
+        case failed(String)
+    }
+
+    public private(set) var queue: PlaybackQueue
+    public private(set) var state: State = .idle {
+        didSet {
+            guard state != oldValue else { return }
+            syncScreenAwake()
+        }
+    }
+    public private(set) var elapsed: TimeInterval = 0
+    public private(set) var duration: TimeInterval = 0
+
+    /// 服务器地址 / API Key 变了以后由 `AppSession` 更新。
+    public var api: TonicAPI
+
+    private let player = AVPlayer()
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var loadTask: Task<Void, Never>?
+    /// 本轮已经听了多少秒，切歌 / 暂停时上报给 `/api/listen`。
+    private var listenedSeconds: TimeInterval = 0
+    /// 距离上次主动上报累计了多少秒：播放中每 20 秒补报一次，
+    /// 这样听歌热力图不用等切歌/暂停也能看到进度（服务端限速是 60 次/分钟，够用）。
+    private var unreportedSeconds: TimeInterval = 0
+    /// 还在路上的 seek 的目标位置（秒）；nil 表示没有 seek 在飞。
+    ///
+    /// 为什么不靠 `player.seek` 的完成回调来清这个状态：那个回调要等解码器在新位置上
+    /// 重新就绪，网络音源上经常比声音真正跳过去晚几百毫秒。这段窗口里如果让读数一直
+    /// 冻在目标上，听感就是「点歌词跳过去之后，歌词慢半拍」。
+    /// 所以改成读数自己判断落点：`currentTime()` 一旦接近目标就立刻改用真实时间。
+    @ObservationIgnored private var seekTarget: TimeInterval?
+    /// 兜底期限：seek 迟迟没有回音时，过了这个时间就不再压着读数。
+    @ObservationIgnored private var seekDeadline: TimeInterval = 0
+
+    /// 判定「seek 已经落地」的容差（秒）。比一帧长、比一拍的时值短。
+    private static let seekSettleTolerance: TimeInterval = 0.35
+
+    /// 注意：**不要**给这个 init 加 `nonisolated`。
+    ///
+    /// `@Observable` 会把存储属性改写成带 `withMutation` 的计算属性，非隔离的 init 里
+    /// `self.api = api` 会被判成「跨 actor 修改存储属性」直接编译失败（CI 第一次构建
+    /// 就栽在这）。同理，`deinit` 里也碰不得这些属性——清理统一走 `teardown()`。
+    public init(api: TonicAPI, mode: PlaybackMode = .sequential) {
+        self.api = api
+        self.queue = PlaybackQueue(mode: mode)
+    }
+
+    // 没有 deinit：它碰不到任何 @MainActor 属性。
+    // 播放器的生命周期跟着 AppSession 走，换服务器时会显式调 `teardown()`；
+    // 真要随实例销毁，AVPlayer 在 dealloc 时也会自己摘掉时间观察者。
+
+    // MARK: - 派生状态
+
+    public var current: Song? { queue.current }
+    public var mode: PlaybackMode { queue.mode }
+    public var isPlaying: Bool { state == .playing }
+    public var isPreparing: Bool { state == .preparing }
+
+    /// 播放中不要自动锁屏：不然盯着歌词看，看着看着就黑屏了。
+    ///
+    /// 只跟「在不在播」走：暂停 / 停止立刻交还给系统，该锁就锁；
+    /// 进后台时这个开关本来就不生效，系统照常锁屏，不会平白耗电。
+    private func syncScreenAwake() {
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = isPlaying
+        #endif
+    }
+
+    /// 此刻的精确播放时间。
+    ///
+    /// `elapsed` 只每 0.25 秒更新一次——拿它驱动歌词，行会晚到最多 250ms，逐字高亮也会一格一格跳。
+    /// 需要逐帧读数的地方（歌词）直接问 `AVPlayer`，它是连续的。
+    ///
+    /// seek 在飞的时候：读数先报目标位置（否则进度 / 歌词会往回弹一下），
+    /// 一旦真实位置追上目标就立刻交还给 `AVPlayer`——不再等 seek 回调。
+    public func playbackTime() -> TimeInterval {
+        guard player.currentItem != nil else { return elapsed }
+        let seconds = player.currentTime().seconds
+        let live = seconds.isFinite && seconds >= 0 ? seconds : elapsed
+        guard let target = seekTarget else { return live }
+
+        if abs(live - target) <= Self.seekSettleTolerance
+            || Date().timeIntervalSinceReferenceDate >= seekDeadline {
+            seekTarget = nil
+            return live
+        }
+        return target
+    }
+
+    public var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(elapsed / duration, 0), 1)
+    }
+
+    public var modeSymbol: String {
+        switch mode {
+        case .sequential: return "arrow.right"
+        case .repeatAll: return "repeat"
+        case .repeatOne: return "repeat.1"
+        case .shuffle: return "shuffle"
+        }
+    }
+
+    // MARK: - 生命周期
+
+    /// 装上时间观察者和锁屏控制。App 启动时调一次。
+    public func activate() {
+        guard timeObserver == nil else { return }
+
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            // 观察者被派发到主队列，这里断言一下让并发检查放过：UI 状态只能在主线程改。
+            MainActor.assumeIsolated {
+                self?.handleTick(time)
+            }
+        }
+
+        NowPlayingCenter.configure(
+            play: { [weak self] in self?.resume() },
+            pause: { [weak self] in self?.pause() },
+            next: { [weak self] in self?.next() },
+            previous: { [weak self] in self?.previous() }
+        )
+    }
+
+    // MARK: - 播放入口
+
+    /// 播一首歌。`songs` 传了就整批换进队列（搜索结果 / 列表整页），否则只插这一首。
+    public func play(_ song: Song, in songs: [Song]? = nil) {
+        if let songs, !songs.isEmpty {
+            let index = songs.firstIndex { $0.id == song.id } ?? 0
+            queue.replace(with: songs, startingAt: index)
+        } else if queue.current?.id == song.id {
+            togglePlayPause()
+            return
+        } else if queue.contains(songID: song.id) {
+            queue.jump(to: song.id)
+        } else {
+            queue.append(song)
+            queue.jump(to: song.id)
+        }
+        startCurrent()
+    }
+
+    public func togglePlayPause() {
+        switch state {
+        case .playing:
+            pause()
+        case .paused where player.currentItem != nil:
+            resume()
+        default:
+            if queue.current != nil { startCurrent() }
+        }
+    }
+
+    public func next() {
+        flushListen()
+        guard queue.advance(force: true) != nil else { return }
+        startCurrent()
+    }
+
+    public func previous() {
+        // 播了一会儿再点「上一首」，直觉是先回到开头，而不是直接跳走。
+        if elapsed > 3, player.currentItem != nil {
+            seek(to: 0)
+            return
+        }
+        flushListen()
+        guard queue.retreat(force: true) != nil else { return }
+        startCurrent()
+    }
+
+    public func setMode(_ mode: PlaybackMode) {
+        queue.setMode(mode)
+    }
+
+    public func cycleMode() {
+        let all = PlaybackMode.allCases
+        guard let index = all.firstIndex(of: queue.mode) else { return }
+        setMode(all[(index + 1) % all.count])
+    }
+
+    public func seek(to time: TimeInterval) {
+        guard player.currentItem != nil else { return }
+        let seconds = max(time, 0)
+        seekTarget = seconds
+        seekDeadline = Date().timeIntervalSinceReferenceDate + 1.2
+        elapsed = seconds
+        // 精确 seek：音源多是 VBR，带容差会落到附近的包边界上，声音和报出来的时间对不上。
+        player.seek(
+            to: CMTime(seconds: seconds, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+    }
+
+    public func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        flushListen()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        queue.removeAll()
+        state = .idle
+        elapsed = 0
+        duration = 0
+        NowPlayingCenter.clear()
+    }
+
+    /// 换服务器时调用：把观察者一起拆掉，避免旧 player 还挂在 RunLoop 上。
+    public func teardown() {
+        loadTask?.cancel()
+        loadTask = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        NowPlayingCenter.clear()
+    }
+
+    // MARK: - 内部
+
+    private func resume() {
+        guard player.currentItem != nil else { return }
+        activateAudioSession()
+        player.play()
+        state = .playing
+        updateNowPlaying()
+    }
+
+    private func pause() {
+        player.pause()
+        state = .paused
+        flushListen()
+        updateNowPlaying()
+    }
+
+    private func startCurrent() {
+        guard let song = queue.current else {
+            stop()
+            return
+        }
+
+        loadTask?.cancel()
+        flushListen()
+
+        seekTarget = nil
+        elapsed = 0
+        duration = TimeInterval(max(song.durationSeconds, 0))
+        state = .preparing
+
+        let api = self.api
+        loadTask = Task { [weak self] in
+            var source: PlaybackSource?
+            do {
+                source = try await api.playbackSource(for: song.id)
+            } catch is CancellationError {
+                return
+            } catch {
+                // 直链拿不到（音源过期 / CDN 403）就走服务端中转，别让用户看到「播放失败」
+                Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
+            }
+
+            guard let self, !Task.isCancelled else { return }
+
+            if let source {
+                self.load(source.url, headers: source.headers)
+            } else if let fallback = api.streamURL(for: song.id) {
+                // 中转流也必须带 key：`/api/stream` 不在服务端的 PUBLIC_PATHS 里，
+                // 少了这个头就是 401，而 AVPlayer 对 401 的表现是「静默不出声」。
+                var headers: [String: String] = [:]
+                if let key = api.apiKey, !key.isEmpty {
+                    headers["X-API-Key"] = key
+                }
+                self.load(fallback, headers: headers)
+            } else {
+                self.state = .failed("无法获取播放地址")
+            }
+        }
+    }
+
+    private func load(_ url: URL, headers: [String: String]) {
+        // `AVURLAssetHTTPHeaderFieldsKey` 是 AVFoundation 没写进文档、但社区通用多年的键。
+        // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
+        // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
+        //
+        // `PreferPreciseDurationAndTiming`：音源大多是 VBR MP3，没有它 AVPlayer 会按平均码率估算
+        // 字节偏移来 seek，落点和 `currentTime()` 报的时间对不上，表现就是「点歌词跳过去后
+        // 歌词慢半拍到一秒」。开了以后 seek 会多读一点数据，但时间是准的。
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
+        let asset = AVURLAsset(url: url, options: options)
+
+        let item = AVPlayerItem(asset: asset)
+        observeEnd(of: item)
+        player.replaceCurrentItem(with: item)
+        activateAudioSession()
+        player.play()
+        state = .playing
+        updateNowPlaying()
+        reportHistory()
+        Log.player.info("开始播放 \(self.queue.current?.name ?? "", privacy: .public)")
+    }
+
+    /// 上报播放历史。
+    ///
+    /// 服务端的「历史」不是靠 `/api/listen` 的时长累加出来的，而是开播时显式写一次
+    /// `/api/library/history`（Web 端也是这么做的）。少了这一步，App 里听过的歌
+    /// 永远不会出现在历史里。失败就算了——统计不该影响播放。
+    private func reportHistory() {
+        guard let songID = queue.current?.id else { return }
+        let api = self.api
+        Task.detached(priority: .utility) {
+            try? await api.addToLibrary(.history, songID: songID)
+        }
+    }
+
+    private func observeEnd(of item: AVPlayerItem) {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handlePlaybackEnd()
+            }
+        }
+    }
+
+    private func handlePlaybackEnd() {
+        flushListen()
+        if queue.advance() != nil {
+            startCurrent()
+        } else {
+            // 顺序播放到底：停在最后一首的末尾，不自动清空队列。
+            player.pause()
+            state = .paused
+            elapsed = duration
+            updateNowPlaying()
+        }
+    }
+
+    private func handleTick(_ time: CMTime) {
+        let seconds = time.seconds
+        guard seconds.isFinite, seconds >= 0 else { return }
+
+        if let target = seekTarget {
+            // seek 还没落地：这一拍报的还是旧位置，直接丢掉。
+            // 「到没到」和 `playbackTime()` 用同一套判断，两边不能各说各话。
+            let settled = abs(seconds - target) <= Self.seekSettleTolerance
+                || Date().timeIntervalSinceReferenceDate >= seekDeadline
+            guard settled else { return }
+            seekTarget = nil
+        }
+
+        let delta = seconds - elapsed
+        if delta > 0, delta < 2 {
+            listenedSeconds += delta
+            unreportedSeconds += delta
+            // 播满 20 秒就补报一次：热力图 / 统计不必等到暂停或者切歌才动
+            if unreportedSeconds >= 20 {
+                flushListen()
+            }
+        }
+        elapsed = seconds
+
+        if let itemDuration = player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
+            duration = itemDuration
+        }
+    }
+
+    /// 上报听歌时长。服务端按设备限速，失败就算了——统计不该影响播放。
+    private func flushListen() {
+        let seconds = Int(listenedSeconds.rounded())
+        listenedSeconds = 0
+        unreportedSeconds = 0
+        guard seconds >= 5, let song = queue.current else { return }
+        let api = self.api
+        Task.detached(priority: .utility) {
+            try? await api.reportListen(songID: song.id, seconds: seconds)
+        }
+    }
+
+    private func updateNowPlaying() {
+        NowPlayingCenter.update(
+            title: queue.current?.name,
+            artist: queue.current?.singers,
+            album: queue.current?.album,
+            elapsed: elapsed,
+            duration: duration,
+            isPlaying: isPlaying,
+            artworkURL: queue.current?.coverURL
+        )
+    }
+
+    private func activateAudioSession() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        do {
+            // .playback：静音键拨下也出声，并且允许后台播放（Info.plist 的 UIBackgroundModes）。
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+        } catch {
+            Log.player.error("音频会话激活失败：\(error.localizedDescription, privacy: .public)")
+        }
+        #endif
+    }
+}

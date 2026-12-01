@@ -1,0 +1,80 @@
+import Foundation
+import Observation
+import TonicCore
+
+/// 歌词加载。
+///
+/// 后端的 `/api/lyric?format=enhanced` 是「有结论才返回」：没抓完时 `ready: false`，
+/// 所以这里要轮询，最多等 20 秒，拿不到就显示「暂无歌词」，不阻塞播放页。
+///
+/// 拿到之后不再保留原始行，而是整理成 `LyricsTimeline`：offset、逐字单元、间奏都在里面算好，
+/// 视图只负责画。
+@MainActor
+@Observable
+final class LyricsModel {
+    enum State: Equatable {
+        case idle
+        case loading
+        case ready
+        case unavailable(String)
+    }
+
+    private(set) var timeline: LyricsTimeline = .empty
+    private(set) var state: State = .idle
+    private(set) var songID: String?
+
+    var api: TonicAPI
+
+    private var task: Task<Void, Never>?
+    /// 上一次是「请求失败」（网络 / 服务端错误），而不是「确实没有歌词」。
+    /// 失败的歌下次进播放页应该重试，而不是一直停在「歌词加载失败」。
+    private var lastLoadFailed = false
+
+    init(api: TonicAPI) {
+        self.api = api
+    }
+
+    func load(songID: String) {
+        if self.songID == songID, !lastLoadFailed { return }
+        task?.cancel()
+        self.songID = songID
+        lastLoadFailed = false
+        timeline = .empty
+        state = .loading
+        task = Task { [weak self] in
+            await self?.fetch(songID: songID)
+        }
+    }
+
+    /// 换服务器时调用：旧地址上的歌词、轮询任务都作废。
+    func reset() {
+        task?.cancel()
+        task = nil
+        songID = nil
+        lastLoadFailed = false
+        timeline = .empty
+        state = .idle
+    }
+
+    private func fetch(songID: String) async {
+        do {
+            var lyrics = try await api.lyrics(for: songID)
+            var attempts = 0
+            while !lyrics.ready && attempts < 10 {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                lyrics = try await api.lyrics(for: songID)
+                attempts += 1
+            }
+
+            guard !Task.isCancelled, self.songID == songID else { return }
+            let built = LyricsTimeline(lyrics: lyrics)
+            timeline = built
+            state = built.hasLines ? .ready : .unavailable("暂无歌词")
+        } catch {
+            guard !Task.isCancelled, self.songID == songID else { return }
+            lastLoadFailed = true
+            state = .unavailable("歌词加载失败")
+        }
+    }
+}

@@ -183,6 +183,27 @@ class Settings:
     cache_dir: Path = field(
         default_factory=lambda: Path(os.getenv("TONICUISC_CACHE_DIR", SERVER_DIR / ".cache")).resolve()
     )
+    #: 音频缓存目录（``<cache_dir>/files``）的容量上限（MB），超了按最久没用淘汰。
+    #: 以前完全没有上限：一首 20~30MB，几千首就把小机器的盘写满了。
+    #: 设 0 = 不限制（老行为）。
+    cache_max_mb: int = int(os.getenv("TONICUISC_CACHE_MAX_MB", "4096"))
+    #: ``/api/download`` 最多等多久（秒）。音源挂住时至少要有个上限，
+    #: 不能让请求永久挂着（超时后下载线程仍会把文件补进缓存）。
+    download_timeout: float = float(os.getenv("TONICUISC_DOWNLOAD_TIMEOUT", "1800"))
+    # ------------------------------------------------------------------ 直链寿命
+    #: 音源直链「我们信它还能用」多久（秒），超过就重搜刷新。
+    #: **实测值，不是猜的**（见 ``.tmp/url_ttl_watch.py`` 的观测记录）：
+    #:
+    #: * 酷我：链接在 **2 小时**整失效（1.98h 仍 206、2.06h 起稳定 410，
+    #:   且一直不恢复），留 5 分钟余量 → 6900 秒；
+    #: * 咪咕：58 天后仍然 206，按 7 天记（``Tim`` 那个参数实际不卡回放）；
+    #: * 其它音源：保守 30 分钟（老默认值）。
+    #:
+    #: 过期不致命：410 会触发一次重搜（web 走 ``?relay=1``、App 走 ``/api/url`` 预检），
+    #: 但重搜一次要 5~20 秒，所以别把 TTL 设得比真实值还长。
+    url_ttl: int = int(os.getenv("TONICUISC_URL_TTL", "1800"))
+    url_ttl_kuwo: int = int(os.getenv("TONICUISC_URL_TTL_KUWO", "6900"))
+    url_ttl_migu: int = int(os.getenv("TONICUISC_URL_TTL_MIGU", str(7 * 24 * 3600)))
     # --------------------------------------------------------------------- TLS
     #: 证书链 PEM 路径（和 ``tls_key`` 一起给才开原生 HTTPS）
     tls_cert: str = os.getenv("TONICUISC_TLS_CERT", "").strip()
@@ -241,6 +262,21 @@ class Settings:
     def work_dir(self) -> Path:
         """Where musicdl stores downloaded audio files."""
         return self.cache_dir / "music"
+
+    @property
+    def cache_max_bytes(self) -> int:
+        """音频缓存的容量上限（字节）；``cache_max_mb <= 0`` 表示不限制。"""
+        mb = int(self.cache_max_mb or 0)
+        return mb * 1024 * 1024 if mb > 0 else 0
+
+    def url_ttl_for(self, source: str | None) -> float:
+        """这个音源的直链信多久（秒）。按类名匹配，别名（kuwo/migu）也能认。"""
+        name = str(source or "").lower()
+        if "kuwo" in name:
+            return float(self.url_ttl_kuwo)
+        if "migu" in name:
+            return float(self.url_ttl_migu)
+        return float(self.url_ttl)
 
     @property
     def db_path(self) -> Path:

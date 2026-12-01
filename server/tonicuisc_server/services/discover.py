@@ -1,0 +1,110 @@
+"""推荐 + 听歌统计。
+
+推荐的规则（按需求定的，别自己加戏）：
+
+1. **全局**，不按用户画像：取所有人**听得最多**的歌（按累计秒数）。
+2. **每次刷新都不一样**：从榜单池里随机打散再取前 N，而不是固定返回前 N。
+   池子 = ``max(limit * 6, 120)``，太小的话"每天刷新"就没变化了。
+3. **冷启动**：还没人听过时，退回"最近入库的歌"，不让客户端看到空列表。
+
+为什么不在客户端做：音源和缓存都在服务端，客户端算推荐等于每台设备各搜一遍，
+同一账号在 PC 和手机上看到的还不一样。
+"""
+
+from __future__ import annotations
+
+import random
+import time
+from typing import Any
+
+from ..storage import Storage
+from .song_item import meta_to_item
+
+#: 推荐池的下限（太小 = 每次刷新都是同一批）
+MIN_POOL = 120
+
+
+class DiscoverService:
+    def __init__(self, storage: Storage) -> None:
+        self.storage = storage
+
+    # ---------------------------------------------------------------- 内部
+    def _items(self, song_ids: list[str], *, with_stats: bool = False) -> list[dict[str, Any]]:
+        """id 列表 → 接口 item（缺元信息的跳过，不让半条数据流到客户端）。"""
+        metas = self.storage.songs_meta(song_ids)
+        seconds = self.storage.listen_seconds_of(song_ids) if with_stats else {}
+        plays = self.storage.play_counts_of(song_ids) if with_stats else {}
+        items: list[dict[str, Any]] = []
+        for song_id in song_ids:
+            meta = metas.get(song_id)
+            if not meta:
+                continue
+            item = meta_to_item(song_id, meta, qq_cover=meta.get("qq_cover"))
+            if with_stats:
+                item["listen_seconds"] = seconds.get(song_id, 0)
+                item["play_count"] = plays.get(song_id, 0)
+            items.append(item)
+        return items
+
+    # ---------------------------------------------------------------- 推荐
+    def recommend(self, limit: int = 30, seed: int | None = None) -> dict[str, Any]:
+        pool_size = max(limit * 6, MIN_POOL)
+        ids = self.storage.hot_song_ids(pool_size)
+        source = "hot"
+        if not ids:
+            # 冷启动：没人听过（或刚清过 Redis），退回最近入库的歌
+            ids = self.storage.recent_song_ids(pool_size)
+            source = "recent"
+
+        rng = random.Random(seed if seed is not None else time.time_ns())
+        rng.shuffle(ids)
+        picked = ids[: max(limit, 1)]
+        return {
+            "items": self._items(picked, with_stats=True),
+            "source": source,
+            "pool": len(ids),
+        }
+
+    # ---------------------------------------------------------------- 统计
+    def heatmap(self, user_id: str, days: int = 365) -> dict[str, Any]:
+        """GitHub 那种格子：每天一格，值 = 当天听歌秒数。"""
+        daily = self.storage.user_heatmap(user_id, days)
+        return {
+            "days": days,
+            "total_seconds": sum(daily.values()),
+            "peak_seconds": max(daily.values(), default=0),
+            "streak_days": self._streak(daily),
+            "items": [{"date": day, "seconds": seconds} for day, seconds in daily.items()],
+        }
+
+    def stats(self, user_id: str, top: int = 5) -> dict[str, Any]:
+        """个人听歌概览：总时长、听过多少天、最常听的几首。"""
+        top_rows = self.storage.user_top_songs(user_id, top)
+        items = {item["id"]: item for item in self._items([song_id for song_id, _ in top_rows])}
+        top_items: list[dict[str, Any]] = []
+        for song_id, seconds in top_rows:
+            item = items.get(song_id)
+            if item is None:
+                continue
+            item["listen_seconds"] = seconds
+            top_items.append(item)
+        return {
+            "total_seconds": self.storage.user_listen_total(user_id),
+            "days_listened": len(self.storage.user_heatmap(user_id)),
+            "top": top_items,
+        }
+
+    @staticmethod
+    def _streak(daily: dict[str, int]) -> int:
+        """连续听了多少天（今天还没听就从昨天往前数，否则清早打开永远是 0）。"""
+        cursor = time.time()
+        if time.strftime("%Y%m%d", time.localtime(cursor)) not in daily:
+            cursor -= 86400
+        streak = 0
+        while True:
+            key = time.strftime("%Y%m%d", time.localtime(cursor))
+            if daily.get(key, 0) <= 0:
+                break
+            streak += 1
+            cursor -= 86400
+        return streak

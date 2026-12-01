@@ -1,0 +1,216 @@
+import Foundation
+import SwiftUI
+import TonicCore
+import TonicDesign
+
+/// 搜索页。
+///
+/// 不再是独立 tab：从「推荐」页右上角的放大镜以 sheet 形式打开。
+struct SearchView: View {
+    @Environment(AppSession.self) private var session
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        @Bindable var search = session.search
+
+        VStack(spacing: 0) {
+            searchBar(text: $search.query)
+            Divider().opacity(0.35)
+            content(search)
+        }
+        .background(TonicColor.canvas)
+        .navigationTitle("搜索")
+        .tonicInlineTitle()
+    }
+
+    // MARK: - 搜索框
+
+    private func searchBar(text: Binding<String>) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                TextField("搜索歌曲、歌手、专辑", text: text)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .tonicPlainInput()
+                    .tonicSearchSubmitLabel()
+                    .onSubmit { session.runSearch() }
+
+                if !text.wrappedValue.isEmpty {
+                    Button {
+                        text.wrappedValue = ""
+                        session.search.reset()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: TonicMetrics.smallRadius, style: .continuous)
+                    .fill(TonicColor.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: TonicMetrics.smallRadius, style: .continuous)
+                    .strokeBorder(TonicColor.separator.opacity(0.55), lineWidth: 0.5)
+            )
+
+            Button("搜索") { session.runSearch() }
+                .buttonStyle(.borderedProminent)
+                .tint(TonicColor.accent)
+                .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, TonicMetrics.pagePadding)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .onTapGesture { searchFocused = true }
+    }
+
+    // MARK: - 内容
+
+    @ViewBuilder
+    private func content(_ search: SearchModel) -> some View {
+        switch search.phase {
+        case .idle:
+            idleContent
+        case .searching:
+            LoadingRowsView(count: 4)
+        case .failed(let message):
+            StateHintView(
+                symbol: "wifi.exclamationmark",
+                title: "搜索失败",
+                message: message,
+                actionTitle: "重试"
+            ) {
+                session.runSearch()
+            }
+        case .loaded:
+            if search.results.isEmpty {
+                StateHintView(
+                    symbol: "magnifyingglass",
+                    title: "没有找到结果",
+                    message: "换个关键词试试，或者只搜歌名的一部分。"
+                )
+            } else {
+                resultList(search)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var idleContent: some View {
+        let history = session.preferences.recentSearches
+
+        if history.isEmpty {
+            StateHintView(
+                symbol: "music.note.list",
+                title: "搜点什么",
+                message: "歌名、歌手、专辑都能搜。搜索走的是你自己搭的服务端，音源默认酷我。"
+            )
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("最近搜索")
+                            .font(TonicFont.sectionTitle)
+                        Spacer()
+                        Button("清空") { session.clearSearchHistory() }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(history, id: \.self) { keyword in
+                                Button {
+                                    session.runSearch(keyword)
+                                } label: {
+                                    Text(keyword)
+                                        .font(.callout)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(TonicColor.surface, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .padding(TonicMetrics.pagePadding)
+                .tonicReadableWidth()
+            }
+        }
+    }
+
+    private func resultList(_ search: SearchModel) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("\(search.total) 首")
+                    Text("·")
+                    Text(String(format: "用时 %.2f 秒", search.elapsed))
+                    Spacer()
+                }
+                .font(TonicFont.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+
+                ForEach(search.results) { song in
+                    SongRow(
+                        song: song,
+                        isCurrent: session.player.current?.id == song.id,
+                        isPlaying: session.player.isPlaying,
+                        isLiked: session.library.isLiked(song),
+                        onPlay: { session.player.play(song, in: search.results) },
+                        onToggleLike: {
+                            Task { await session.library.toggle(.like, song: song) }
+                        }
+                    )
+                    Divider()
+                        .opacity(0.3)
+                        .padding(.leading, TonicMetrics.coverSize + TonicMetrics.rowSpacing)
+                }
+
+                if search.hasMore {
+                    Button {
+                        search.loadMore()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if search.isLoadingMore {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(search.isLoadingMore ? "加载中…" : "加载更多")
+                                .font(TonicFont.caption)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    // 滚到这个按钮就自动续页，少一次点击
+                    .onAppear { search.loadMore() }
+                }
+            }
+            .padding(.horizontal, TonicMetrics.pagePadding)
+            .padding(.bottom, 12)
+            .tonicReadableWidth()
+        }
+    }
+}

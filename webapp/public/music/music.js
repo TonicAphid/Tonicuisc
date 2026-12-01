@@ -64,9 +64,17 @@
       search: $('#view-search'),
       library: $('#view-library'),
       list: $('#view-list'),
+      stats: $('#view-stats'),
       profile: $('#view-profile'),
       artist: $('#view-artist'),
     },
+
+    statCards: $('#statCards'),
+    heatGrid: $('#heatGrid'),
+    heatSub: $('#heatSub'),
+    heatLegend: $('#heatLegend'),
+    topList: $('#topList'),
+    topSub: $('#topSub'),
 
     searchForm: $('#searchForm'),
     searchInput: $('#searchInput'),
@@ -192,6 +200,8 @@
 
     view: 'search',
     artistFrom: 'search',
+    statsLoaded: false,
+    statsLoading: false,
 
     theme: 'auto',
 
@@ -225,6 +235,7 @@
     mode: 'loopAll',
     playing: false,
     loading: false,
+    relayTried: false,
     position: 0,
     duration: 0,
     seekDragging: false,
@@ -323,6 +334,12 @@
       .map((part) => encodeURIComponent(part))
       .join('/')
       .replace(/%3A/gi, ':');
+  }
+
+  //: 播放地址。默认让服务端 302 到音源 CDN（3M 的出口一个字节都不出）；
+  //: ``relay=1`` 时服务端跳过 302、自己中转（直连失败时的兜底）。
+  function streamUrl(id, relay) {
+    return '/api/stream/' + idPath(id) + (relay ? '?relay=1' : '');
   }
 
   function fmtTime(seconds) {
@@ -892,6 +909,7 @@
       updateQueueSub();
     }
     if (name === 'profile') loadProfile();
+    if (name === 'stats') loadStats();
     if (name === 'search' && !state.results.length) loadHistory();
   }
 
@@ -1476,6 +1494,7 @@
     if (!song) return;
     state.audioSongId = song.id;
     state.loading = true;
+    state.relayTried = false;
     state.position = 0;
     state.duration = Number(song.duration_s) || 0;
     state.seekDragging = false;
@@ -1484,7 +1503,8 @@
     try {
       audio.pause();
     } catch { /* ignore */ }
-    audio.src = '/api/stream/' + idPath(song.id);
+    // 先试直连（302 → 音源 CDN），失败时 error 处理里再退回中转
+    audio.src = streamUrl(song.id, false);
     try { audio.load(); } catch { /* ignore */ }
 
     renderNow();
@@ -2392,6 +2412,139 @@
 
   // ------------------------------------------------------------------ 我的
 
+  // ---------------------------------------------------------------- 听歌统计
+
+  /// 一天听满 24 小时 = 最红（跟 App 端同一把尺子）。
+  const HEAT_FULL_DAY = 24 * 3600;
+
+  function fmtDuration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (!total) return '0 分';
+    if (total < 60) return `${total} 秒`;
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (!hours) return `${minutes} 分`;
+    if (!minutes) return `${hours} 小时`;
+    return `${hours} 小时 ${minutes} 分`;
+  }
+
+  function dayKey(date) {
+    const pad = (value) => String(value).padStart(2, '0');
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+  }
+
+  function heatLevel(seconds) {
+    if (!seconds) return 0;
+    const ratio = Math.min(1, seconds / HEAT_FULL_DAY);
+    if (ratio > 0.75) return 4;
+    if (ratio > 0.5) return 3;
+    if (ratio > 0.25) return 2;
+    return 1;
+  }
+
+  async function loadStats() {
+    if (state.statsLoading) return;
+    state.statsLoading = true;
+    el.heatSub.textContent = '加载中…';
+    try {
+      // 两个请求同时发：热力图和概览互不依赖，串行等于白白多等一个来回
+      const [heat, stats] = await Promise.all([
+        api('/api/stats/heatmap?days=365'),
+        api('/api/stats/listen?top=8'),
+      ]);
+      renderStats(heat, stats);
+      state.statsLoaded = true;
+    } catch (err) {
+      el.heatSub.textContent = `统计加载失败：${err && err.message ? err.message : err}`;
+      el.statCards.innerHTML = '';
+      el.topList.innerHTML = '';
+    } finally {
+      state.statsLoading = false;
+    }
+  }
+
+  function renderStats(heat, stats) {
+    const items = Array.isArray(heat.items) ? heat.items : [];
+    const days = new Map(items.map((item) => [item.date, Number(item.seconds) || 0]));
+    const total = Number(stats.total_seconds) || 0;
+    const listened = Number(stats.days_listened) || 0;
+    const streak = Number(heat.streak_days) || 0;
+    const today = days.get(dayKey(new Date())) || 0;
+
+    el.heatSub.textContent = `${listened} 天有记录 · 单日最多 ${fmtDuration(heat.peak_seconds || 0)}`;
+
+    // 四张数字卡
+    el.statCards.innerHTML = [
+      ['累计时长', fmtDuration(total)],
+      ['连续天数', `${streak} 天`],
+      ['听过', `${listened} 天`],
+      ['今天', fmtDuration(today)],
+    ]
+      .map(([label, value]) => `
+        <div class="stat-card">
+          <div class="sc-label">${esc(label)}</div>
+          <div class="sc-value">${esc(value)}</div>
+        </div>`)
+      .join('');
+
+    renderHeatmap(days);
+    renderLegend();
+    renderTop(stats.top || []);
+  }
+
+  function renderHeatmap(days) {
+    const grid = el.heatGrid;
+    grid.innerHTML = '';
+    const end = new Date();
+    const start = new Date(end);
+    start.setDate(start.getDate() - 364);
+    // 退到那一周的周一（GitHub 也是周一起）
+    start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+
+    const cursor = new Date(start);
+    const pad = (value) => String(value).padStart(2, '0');
+    let guard = 0;
+    while (cursor <= end && guard < 800) {
+      guard += 1;
+      const key = dayKey(cursor);
+      const seconds = days.get(key) || 0;
+      const cell = document.createElement('span');
+      cell.className = 'heat-cell';
+      cell.dataset.level = String(heatLevel(seconds));
+      const label = `${cursor.getFullYear()}-${pad(cursor.getMonth() + 1)}-${pad(cursor.getDate())}`;
+      cell.title = seconds > 0 ? `${label} · ${fmtDuration(seconds)}` : `${label} · 没听`;
+      grid.appendChild(cell);
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  function renderLegend() {
+    el.heatLegend.innerHTML = ['0', '6h', '12h', '18h', '24h']
+      .map((text, index) => `<span>${text}</span><i data-level="${index}"></i>`)
+      .join('');
+  }
+
+  function renderTop(top) {
+    el.topSub.textContent = top.length ? '按累计收听时长排' : '还没有数据：播几首歌，这里就会有排行';
+    el.topList.innerHTML = '';
+    if (!top.length) return;
+    const max = Math.max(...top.map((item) => Number(item.listen_seconds) || 0), 1);
+    top.forEach((song, index) => {
+      const seconds = Number(song.listen_seconds) || 0;
+      const row = document.createElement('div');
+      row.className = 'top-row';
+      row.title = '点一下就播';
+      row.innerHTML = `
+        <span class="top-rank">${index + 1}</span>
+        <span class="top-name">${esc(song.name || '未知歌曲')}</span>
+        <span class="top-singer">${esc(song.singers || '未知歌手')}</span>
+        <span class="top-bar"><i style="width:${Math.round((seconds / max) * 100)}%"></i></span>
+        <span class="top-time">${esc(fmtDuration(seconds))}</span>`;
+      row.addEventListener('click', () => playQueue(top, index));
+      el.topList.appendChild(row);
+    });
+  }
+
   async function loadProfile() {
     try {
       const [me, devices] = await Promise.all([api('/api/me'), api('/api/devices')]);
@@ -2724,7 +2877,24 @@
     });
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('error', () => {
-      if (!state.audioSongId) return;
+      const song = currentSong();
+      if (!state.audioSongId || !song) return;
+      // 直连 CDN 失败（链接过期 / 那台 CDN 不认浏览器）→ 这一首改走服务器中转。
+      // 只回退一次：relay 这条路再失败就是真的没辙了，不然会来回跳死循环。
+      if (!state.relayTried) {
+        state.relayTried = true;
+        const resumeAt = Number(audio.currentTime) || 0;
+        const wasPlaying = !audio.paused;
+        audio.addEventListener('loadedmetadata', () => {
+          if (resumeAt > 0) {
+            try { audio.currentTime = resumeAt; } catch { /* ignore */ }
+          }
+          if (wasPlaying) audio.play().catch(() => { /* 由 error 处理 */ });
+        }, { once: true });
+        audio.src = streamUrl(song.id, true);
+        try { audio.load(); } catch { /* ignore */ }
+        return;
+      }
       state.loading = false;
       state.playing = false;
       renderNow();

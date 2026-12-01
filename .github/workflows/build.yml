@@ -4,21 +4,16 @@ name: Build
 run-name: ${{ github.event.head_commit.message || github.ref_name }}
 
 on:
-  # 分支 push 也进这个 workflow，但只有「版本提交」或 tag/手动触发才构建；
-  # 普通提交只跑一个几秒钟的 gate，什么都不构建，不烧 runner。
+  # 普通提交只跑 gate，不构建；只有「版本提交」/ tag / 手动触发才出包。
   push:
     branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: 发布标签（留空则用 app/pubspec.yaml 里的版本号）
+        description: 发布标签（留空则用提交标题或 lab/win 里的版本号）
         required: false
         default: ""
-      intel:
-        description: 额外构建 Intel macOS (x64)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -28,30 +23,30 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # 固定 Flutter 版本：flutter-action 的缓存 key 才会稳定，避免每次重新保存缓存
-  FLUTTER_VERSION: 3.47.5
-
 jobs:
+  # ---------------------------------------------------------------- 0. 门禁
   gate:
     name: 判断是否完整构建
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       full: ${{ steps.check.outputs.full }}
-      macos_include: ${{ steps.check.outputs.macos_include }}
+      version: ${{ steps.check.outputs.version }}
     steps:
-      - name: 检查触发条件
+      - uses: actions/checkout@v5
+
+      - name: 检查触发条件与版本号
         id: check
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           MESSAGE: ${{ github.event.head_commit.message }}
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_INTEL: ${{ inputs.intel }}
         run: |
+          set -euo pipefail
+
           # 只认提交标题**最前面**的 vX.Y.Z / vX.Y.Zfix；
-          # 后面跟「修复 xxx」之类的文字完全不影响。
           # 手动触发 / tag 一律全平台。
           full=false
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ] || [ -n "$INPUT_TAG" ]; then
@@ -60,498 +55,285 @@ jobs:
             full=true
           fi
 
-          arm64='{"name":"Apple Silicon (arm64)","os":"macos-latest","arch":"arm64","asset":"tonicuisc-macos-arm64.dmg","artifact":"tonicuisc-macos-arm64","optional":false}'
-          intel='{"name":"Intel (x86_64)","os":"macos-13","arch":"x64","asset":"tonicuisc-macos-x64.dmg","artifact":"tonicuisc-macos-x64","optional":true}'
-          if [ "$INPUT_INTEL" = "true" ]; then
-            macos_include="[$arm64,$intel]"
-          else
-            macos_include="[$arm64]"
+          # 版本号优先级：tag > 手动输入 > 提交标题 > lab/win 的 tauri.conf.json
+          version=""
+          if [ "$REF_TYPE" = "tag" ]; then
+            version=$(printf '%s' "$REF_NAME" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV')
+          elif [ -n "$INPUT_TAG" ]; then
+            version=$(printf '%s' "$INPUT_TAG" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV')
+          elif [ -n "$MESSAGE" ]; then
+            version=$(printf '%s' "$MESSAGE" | grep -oiE 'v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | sed -E 's/^[vV]//; s/fix$//')
           fi
+          if [ -z "$version" ]; then
+            version=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' \
+              lab/win/src-tauri/tauri.conf.json | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
+          fi
+          [ -n "$version" ] || version="0.1.0"
 
           echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "macos_include=$macos_include" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "完整构建: $full"
-          echo "macOS 矩阵: $macos_include"
+          echo "版本号  : $version"
 
-  analyze:
-    name: 静态检查
+  # ---------------------------------------------------------------- 1. Apple
+  apple:
+    name: Apple（macOS / iOS / iPadOS）
     needs: gate
     if: needs.gate.outputs.full == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Package.swift 钉了 .macOS(.v15)，老 runner 连 swift test 都跑不起来。
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PROJECT: Tonicuisc.xcodeproj
+      VERSION: ${{ needs.gate.outputs.version }}
+    defaults:
+      run:
+        working-directory: lab/apple
     steps:
       - uses: actions/checkout@v5
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: 生成工程骨架
-        working-directory: app
-        run: flutter create --project-name tonicuisc --org com.tonicuisc --platforms=linux .
-
-      - name: 静态检查与单元测试
-        working-directory: app
+      - name: 确认工具链
         run: |
-          flutter pub get
-          flutter analyze --no-fatal-infos --no-fatal-warnings
-          flutter test
+          sw_vers
+          xcodebuild -version
+          swift --version
+          echo "runner 架构: $(uname -m)"
 
-  desktop:
-    name: ${{ matrix.name }}
-    # 静态检查 + 单元测试先过，再开始烧各平台的构建时间
-    # macOS 不在这里：它是同一个 workflow 的 macos job，默认 arm64，勾 intel 才加 x64
-    needs: [gate, analyze]
+      - name: 安装 XcodeGen
+        run: |
+          # .xcodeproj 是生成物，project.yml 才是源
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 单元测试（TonicCore）
+        run: swift test
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 构建 macOS（arm64 + x86_64 通用）
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme Tonicuisc-macOS \
+            -configuration Release \
+            -derivedDataPath build/macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet build
+
+      - name: 打包 DMG
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/Tonicuisc.app"
+
+          if [ ! -d "$APP" ]; then
+            echo "没找到 $APP"
+            find build/macos/Build/Products -maxdepth 2 -name '*.app' || true
+            exit 1
+          fi
+
+          archs=$(lipo -archs "$APP/Contents/MacOS/Tonicuisc")
+          echo "架构: $archs"
+          echo "体积: $(du -sh "$APP" | cut -f1)"
+          case "$archs" in
+            *arm64*x86_64*|*x86_64*arm64*) echo "通用二进制 OK" ;;
+            *) echo "期望 arm64 + x86_64，实际只有 $archs"; exit 1 ;;
+          esac
+
+          # CI 没有开发者证书：ad-hoc 签名，entitlements 必须跟着签进去
+          codesign --force --deep --sign - \
+            --entitlements Apps/macOS/Tonicuisc.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          stage=$(mktemp -d)
+          cp -R "$APP" "$stage/"
+          ln -s /Applications "$stage/Applications"
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          rm -f "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
+          hdiutil create -volname "Tonicuisc" -srcfolder "$stage" \
+            -ov -format UDZO "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
+          sync
+
+          # hdiutil verify 在 runner 上偶发失败，重试；仍不行就退到挂载冒烟测试
+          verified=0
+          for attempt in 1 2 3; do
+            if hdiutil verify "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"; then
+              verified=1
+              break
+            fi
+            echo "DMG 校验第 $attempt 次失败，2 秒后重试"
+            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
+            sleep 2
+          done
+          if [ "$verified" -ne 1 ]; then
+            echo "verify 连续失败，改用挂载冒烟测试"
+            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
+            hdiutil attach -nobrowse -readonly "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
+            test -d "/Volumes/Tonicuisc/Tonicuisc.app"
+            test -L "/Volumes/Tonicuisc/Applications"
+            hdiutil detach "/Volumes/Tonicuisc"
+          fi
+          rm -rf "$stage"
+
+      - name: 编译 iOS / iPadOS（模拟器，编译门禁）
+        run: |
+          set -euo pipefail
+          for scheme in Tonicuisc-iOS Tonicuisc-iPadOS; do
+            echo "== $scheme"
+            xcodebuild \
+              -project "$PROJECT" \
+              -scheme "$scheme" \
+              -configuration Debug \
+              -sdk iphonesimulator \
+              -derivedDataPath "build/$scheme" \
+              MARKETING_VERSION="$VERSION" \
+              CODE_SIGNING_ALLOWED=NO \
+              -quiet build
+          done
+
+      - name: 构建未签名 ipa（iOS + iPadOS，可选）
+        # 没有签名证书，ipa 装不上；只是给 Sideloadly / AltStore 这类工具备着。
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+
+          build_ipa() {
+            scheme="$1"
+            product="$2"
+            output="$3"
+            data="build/ipa-$scheme"
+            xcodebuild \
+              -project "$PROJECT" \
+              -scheme "$scheme" \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$data" \
+              MARKETING_VERSION="$VERSION" \
+              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+              -quiet build
+            rm -rf "build/payload-$scheme"
+            mkdir -p "build/payload-$scheme/Payload"
+            cp -R "$data/Build/Products/Release-iphoneos/$product.app" "build/payload-$scheme/Payload/"
+            (cd "build/payload-$scheme" && zip -qry "$GITHUB_WORKSPACE/dist/$output" Payload)
+          }
+
+          status=0
+          build_ipa Tonicuisc-iOS Tonicuisc tonicuisc-ios-unsigned.ipa || status=1
+          build_ipa Tonicuisc-iPadOS Tonicuisc-iPad tonicuisc-ipados-unsigned.ipa || status=1
+          exit $status
+
+      - name: 列出产物
+        run: ls -lh "$GITHUB_WORKSPACE/dist"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: apple-dist
+          path: dist/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 2. Windows
+  windows:
+    name: Windows x64
+    needs: gate
     if: needs.gate.outputs.full == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            platform: windows
-            bundle: build/windows/x64/runner/Release
-            artifact: tonicuisc-windows-x64
-          - name: Linux x64
-            os: ubuntu-latest
-            platform: linux
-            bundle: build/linux/x64/release/bundle
-            artifact: tonicuisc-linux-x64
+    runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: lab/win/package-lock.json
 
-      - name: Linux 构建依赖
-        if: matrix.platform == 'linux'
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: lab/win/src-tauri -> target
+
+      - name: 确认工具链
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libmpv-dev libsecret-1-dev libjsoncpp-dev
+          node --version
+          npm --version
+          rustc --version
+          cargo --version
 
-      - name: 生成平台工程
-        working-directory: app
-        run: flutter create --project-name tonicuisc --org com.tonicuisc --platforms=${{ matrix.platform }} .
-
-      - name: 应用原生补丁（Windows）
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./tool/apply_patches.ps1
-
-      - name: 应用原生补丁（Linux）
-        if: runner.os != 'Windows'
-        run: bash ./tool/apply_patches.sh
+      - name: 安装前端依赖
+        working-directory: lab/win
+        run: npm ci
 
       - name: 写入版本号
-        shell: bash
+        working-directory: lab/win
+        shell: pwsh
         env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          APP_VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          # 版本取推送的 tag（有的话）或提交信息里的 vX.Y.Z（可带 fix），写进 version.dart 和 pubspec
-          python tool/apply_version.py "${{ github.ref_name }}" --build=${{ github.run_number }}
+          $version = $env:APP_VERSION
 
-      - name: 安装依赖
-        working-directory: app
-        run: flutter pub get
+          $confPath = "src-tauri/tauri.conf.json"
+          $conf = Get-Content $confPath -Raw | ConvertFrom-Json
+          $conf.version = $version
+          $conf | ConvertTo-Json -Depth 32 | Set-Content $confPath -Encoding utf8
 
-      - name: 构建 (Linux)
-        if: matrix.platform == 'linux'
-        working-directory: app
-        env:
-          # flutter_secure_storage_linux 1.2.3 里打包的 nlohmann/json 3.11.2 写的是
-          # `operator"" _json`（标识符前带空格），clang 18+ 判成 deprecated；插件 CMake 里
-          # 又有 `-Wall -Werror`（Flutter 的 APPLY_STANDARD_SETTINGS），于是整条 Linux 构建直接挂。
-          # CXXFLAGS 排在 target_compile_options 之前，具体警告的 -Wno 不会被后面的 -Werror 翻回来。
-          CXXFLAGS: -Wno-unknown-warning-option -Wno-deprecated-literal-operator
-        run: flutter build linux --release
+          $pkgPath = "package.json"
+          $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+          $pkg.version = $version
+          $pkg | ConvertTo-Json -Depth 32 | Set-Content $pkgPath -Encoding utf8
 
-      - name: 构建 (Windows)
-        if: matrix.platform == 'windows'
-        working-directory: app
-        run: flutter build windows --release
+          Write-Host "版本号: $version"
 
-      - name: 打包 (Windows)
-        if: matrix.platform == 'windows'
+      - name: 构建（NSIS 安装包）
+        working-directory: lab/win
+        run: npm run tauri build
+
+      - name: 整理产物
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist -Force | Out-Null
 
-          # 免安装 zip 保留一份，方便不想装的人直接用
-          Compress-Archive -Path "app/${{ matrix.bundle }}" `
-            -DestinationPath "dist/tonicuisc-windows-x64-portable.zip" -Force
+          $nsis = Get-ChildItem "lab/win/src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $nsis) { throw "没有找到 NSIS 安装包" }
+          Copy-Item $nsis.FullName "dist/tonicuisc-windows-x64-setup.exe" -Force
 
-          # 版本号用 apply_version 刚写进 pubspec 的 x.y.z（Inno 只认数字三段）
-          $pubspec = Get-Content app/pubspec.yaml -Raw
-          if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)') {
-            throw "pubspec.yaml 里找不到合法的 x.y.z 版本号"
+          # 免安装版：不想装的人直接跑
+          $portable = "lab/win/src-tauri/target/release/tonicuisc-win.exe"
+          if (Test-Path $portable) {
+            Copy-Item $portable "dist/tonicuisc-windows-x64-portable.exe" -Force
+          } else {
+            Write-Warning "没有找到 portable exe：$portable"
           }
-          $version = $Matches[1]
-
-          # windows-latest 自带 Inno Setup 6；万一镜像变了就临时装一个
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup --no-progress -y
-            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          }
-          if (-not (Test-Path $iscc)) { throw "找不到 ISCC.exe" }
-
-          & $iscc `
-            "/DAppVersion=$version" `
-            "/DSourceDir=$PWD\app\build\windows\x64\runner\Release" `
-            "/DOutputDir=$PWD\dist" `
-            "tool\installer\windows\tonicuisc.iss"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Get-ChildItem dist | Select-Object Name, Length
 
-      - name: 打包 (Linux)
-        if: matrix.platform == 'linux'
-        run: |
-          mkdir -p dist
-          tar -C "app/$(dirname ${{ matrix.bundle }})" -czf dist/tonicuisc-linux-x64.tar.gz "$(basename ${{ matrix.bundle }})"
-
       - uses: actions/upload-artifact@v5
         with:
-          name: ${{ matrix.artifact }}
+          name: windows-dist
           path: dist/*
           if-no-files-found: error
 
-  macos:
-    name: macOS ${{ matrix.name }}
-    # 只有 gate 判定为版本提交 / tag / 手动触发时才构建；普通 push 直接跳过。
-    needs: [gate, analyze]
-    if: needs.gate.outputs.full == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    continue-on-error: ${{ matrix.optional }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.gate.outputs.macos_include) }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: 本次构建信息
-        run: |
-          echo "触发方式: ${{ github.event_name }}"
-          echo "提交     : ${{ github.sha }}"
-          echo "构建号   : ${{ github.run_number }}"
-
-      - name: 本地 Dart 自检
-        run: |
-          python3 tool/check_dart_balance.py
-          python3 tool/check_dart_imports.py
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: 确认 runner
-        run: |
-          echo "runner 架构: $(uname -m)"
-          echo "macOS 版本 : $(sw_vers -productVersion)"
-          echo "本次目标   : ${{ matrix.arch }}"
-
-      - name: 缓存 CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: pods-${{ matrix.os }}-${{ hashFiles('app/pubspec.yaml') }}
-          restore-keys: pods-${{ matrix.os }}-
-
-      - name: 生成 macOS 工程
-        working-directory: app
-        run: |
-          flutter config --enable-macos-desktop
-          flutter create --project-name tonicuisc --org com.tonicuisc --platforms=macos .
-
-      - name: 应用原生补丁
-        run: bash ./tool/apply_patches.sh
-
-      - name: 检查沙盒权限（少了就连不上后端）
-        run: |
-          for key in com.apple.security.network.client \
-                     com.apple.security.files.downloads.read-write \
-                     com.apple.security.files.user-selected.read-write; do
-            if grep -q "$key" app/macos/Runner/Release.entitlements; then
-              echo "OK   $key"
-            else
-              echo "缺失 $key —— 补丁没打上？"
-              exit 1
-            fi
-          done
-
-      - name: 写入版本号
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          python tool/apply_version.py "${{ github.ref_name }}" --build=${{ github.run_number }}
-
-      - name: 安装依赖
-        working-directory: app
-        run: flutter pub get
-
-      - name: 构建
-        working-directory: app
-        run: flutter build macos --release
-
-      - name: 校验产物
-        run: |
-          APP="app/build/macos/Build/Products/Release/tonicuisc.app"
-          BIN="$APP/Contents/MacOS/tonicuisc"
-          if [ ! -d "$APP" ]; then echo "没找到 $APP"; exit 1; fi
-          archs="$(lipo -archs "$BIN")"
-          echo "架构   : $archs"
-          echo "体积   : $(du -sh "$APP" | cut -f1)"
-          echo "签名   :"
-          codesign -dv --verbose=2 "$APP" 2>&1 | sed -n '1,6p' || true
-
-          case "${{ matrix.arch }}" in
-            arm64)
-              echo "$archs" | grep -q arm64 || { echo "期望 arm64，实际 $archs"; exit 1; } ;;
-            x64)
-              echo "$archs" | grep -q x86_64 || { echo "期望 x86_64，实际 $archs"; exit 1; } ;;
-          esac
-          echo "架构校验通过"
-
-      - name: 打包
-        run: |
-          APP="app/build/macos/Build/Products/Release/tonicuisc.app"
-
-          if ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
-            echo "未签名，执行 ad-hoc 签名"
-            codesign --force --deep --sign - \
-              --entitlements app/macos/Runner/Release.entitlements "$APP"
-          fi
-          codesign --verify --deep --strict "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | sed -n '1,6p'
-
-          bash tool/installer/macos/make_dmg.sh "$APP" "$GITHUB_WORKSPACE/${{ matrix.asset }}" "Tonicuisc"
-          hdiutil verify "$GITHUB_WORKSPACE/${{ matrix.asset }}"
-          ls -lh "$GITHUB_WORKSPACE/${{ matrix.asset }}"
-
-      - name: 写使用说明
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### 装到 Mac 上
-
-          1. 下载 `tonicuisc-macos-*.dmg`，双击打开；
-          2. 把里面的 `tonicuisc` 拖到「应用程序」；
-          3. 第一次打开会被 Gatekeeper 拦（未公证）。右键 App → 打开，或执行一次：
-
-          ```bash
-          xattr -dr com.apple.quarantine /Applications/tonicuisc.app
-          ```
-
-          Intel 机器下 `arm64` 包跑不起来，请选 `x64`。
-          EOF
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.asset }}
-          if-no-files-found: error
-
-  ios:
-    name: iOS (未签名)
-    needs: [gate, analyze]
-    if: needs.gate.outputs.full == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: 缓存 CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('app/pubspec.yaml') }}
-          restore-keys: pods-${{ runner.os }}-
-
-      - name: 生成 iOS 工程
-        working-directory: app
-        run: flutter create --project-name tonicuisc --org com.tonicuisc --platforms=ios .
-
-      - name: 应用原生补丁
-        run: bash ./tool/apply_patches.sh
-
-      - name: 写入版本号
-        shell: bash
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        run: python tool/apply_version.py "${{ github.ref_name }}" --build=${{ github.run_number }}
-
-      - name: 安装依赖
-        working-directory: app
-        run: flutter pub get
-
-      - name: 构建（不签名）
-        working-directory: app
-        run: flutter build ios --release --no-codesign
-
-      - name: 打包为 ipa
-        run: |
-          mkdir -p Payload
-          cp -R app/build/ios/iphoneos/Runner.app Payload/
-          zip -qry tonicuisc-ios-unsigned.ipa Payload
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: tonicuisc-ios-unsigned
-          path: tonicuisc-ios-unsigned.ipa
-          if-no-files-found: error
-
-  android:
-    name: Android (APK)
-    needs: [gate, analyze]
-    if: needs.gate.outputs.full == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-
-      # AGP 9 / Gradle 9 要求 JDK 17+；这里用 21，runner 自带，装一次几秒钟
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: 环境自检
-        run: |
-          java -version
-          flutter doctor -v || true
-          echo "ANDROID_HOME=$ANDROID_HOME"
-
-      # Gradle 缓存能省掉一大半时间（AGP / Kotlin / 依赖都在 ~/.gradle 里）
-      - name: 缓存 Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
-          restore-keys: gradle-${{ runner.os }}-
-
-      # 有 ANDROID_KEYSTORE_BASE64 这个 secret 才用正式签名；
-      # 没有就用 debug 签名（能装能跑，但每次 runner 的 debug key 不同，跨版本覆盖安装会报签名不一致）
-      - name: 准备签名
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "⚠ 没有 ANDROID_KEYSTORE_BASE64，本次用 debug 签名" >> "$GITHUB_STEP_SUMMARY"
-            echo "没有 keystore secret，本次用 debug 签名"
-            exit 0
-          fi
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/android/tonicuisc.jks
-          cat > app/android/key.properties <<EOF
-          storeFile=../tonicuisc.jks
-          storePassword=$STORE_PASSWORD
-          keyAlias=$KEY_ALIAS
-          keyPassword=$KEY_PASSWORD
-          EOF
-          echo "已配置正式签名（alias=$KEY_ALIAS）"
-
-      - name: 写入版本号
-        env:
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-        run: python3 tool/apply_version.py "${{ github.ref_name }}" --build=${{ github.run_number }}
-
-      - name: 安装依赖
-        working-directory: app
-        run: flutter pub get
-
-      # 按 ABI 拆包：arm64 给真机、v7a 给老机器、x86_64 给模拟器。
-      # 不拆的话一个包 ~100MB，拆完每个只有三分之一。
-      - name: 构建 APK
-        working-directory: app
-        run: |
-          flutter build apk --release --split-per-abi \
-            --target-platform android-arm,android-arm64,android-x64
-
-      - name: 改名 + 校验
-        run: |
-          src=app/build/app/outputs/flutter-apk
-          mkdir -p dist
-          declare -A names=(
-            [app-arm64-v8a-release.apk]=tonicuisc-android-arm64-v8a.apk
-            [app-armeabi-v7a-release.apk]=tonicuisc-android-armeabi-v7a.apk
-            [app-x86_64-release.apk]=tonicuisc-android-x86_64.apk
-          )
-          for from in "${!names[@]}"; do
-            if [ ! -f "$src/$from" ]; then
-              echo "缺少产物 $src/$from"
-              ls -l "$src" || true
-              exit 1
-            fi
-            cp "$src/$from" "dist/${names[$from]}"
-          done
-
-          # 打印签名证书指纹：换 keystore 后能一眼看出来（同一份证书才能覆盖安装）。
-          # apksigner 在 build-tools 里（路径随版本变，用 find 找）；找不到就退回 JDK 的 keytool。
-          # 两个都可能因为签名方案（只有 v2/v3 时 keytool 读不出）打不出来，所以全部 || true。
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          apksigner=$(find "$sdk/build-tools" -maxdepth 2 -name 'apksigner' -type f 2>/dev/null | sort -V | tail -1 || true)
-          echo "apksigner: ${apksigner:-（没找到，改用 keytool）}"
-          for apk in dist/*.apk; do
-            echo "== $apk  $(du -h "$apk" | cut -f1)"
-            if [ -n "$apksigner" ]; then
-              "$apksigner" verify --print-certs "$apk" 2>/dev/null | grep -E "Signer #1 certificate SHA-256" | head -1 || true
-            else
-              keytool -printcert -jarfile "$apk" 2>/dev/null | grep -E "^[[:space:]]*SHA256:" | head -1 || true
-            fi
-          done
-
-      - name: 写使用说明
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### 装到安卓手机上
-
-          1. 按手机 CPU 选包：绝大多数真机用 `arm64-v8a`，很老的机器用 `armeabi-v7a`，模拟器用 `x86_64`；
-          2. 手机上打开「允许安装未知来源应用」，点 APK 安装；
-          3. 首次启动在「我的」页长按版本号，填服务器地址（内网可以直接 `http://192.168.x.x:端口`）。
-
-          覆盖安装报「签名不一致」= 换了签名证书，先卸载旧版再装。
-          EOF
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: tonicuisc-android-apk
-          path: dist/*.apk
-          if-no-files-found: error
-
+  # ---------------------------------------------------------------- 3. 发布
   release:
     name: 发布 Release
-    needs: [gate, analyze, desktop, ios, macos, android]
-    # macOS 现在是 Build 里的一个 job，Release 会等它跑完，
-    # 所以三个平台（Windows / Linux / macOS）的安装包会一次性上传。
+    needs: [gate, apple, windows]
     if: >-
       needs.gate.outputs.full == 'true'
-      && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+      && (github.event_name == 'workflow_dispatch'
+          || github.ref_type == 'tag'
+          || github.ref == 'refs/heads/main'
+          || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -562,6 +344,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           path: dist
+          merge-multiple: true
 
       - name: 计算标签与标题
         id: version
@@ -570,11 +353,13 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
           COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          FALLBACK_VERSION: ${{ needs.gate.outputs.version }}
         run: |
+          set -euo pipefail
+
           # 提交标题的第一行，作为 Release 标题
           title=$(printf '%s' "$COMMIT_TITLE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 
-          # 提交标题里的 v0.0.x（可带 fix 后缀，如 v0.0.7fix），必须带 v
           tag=$(printf '%s' "$COMMIT_TITLE" | grep -oiE 'v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z')
           if [ -n "$tag" ]; then
             source="提交标题"
@@ -583,8 +368,7 @@ jobs:
           elif [ -n "$INPUT_TAG" ]; then
             tag="$INPUT_TAG"; source="手动输入"
           else
-            version=$(grep -E '^version:' app/pubspec.yaml | head -1 | sed -E 's/^version:[[:space:]]*//' | cut -d+ -f1)
-            tag="v${version:-0.0.0}"; source="pubspec 版本号"
+            tag="v${FALLBACK_VERSION}"; source="lab/win 的版本号"
           fi
 
           [ -n "$title" ] || title="Tonicuisc $tag"
@@ -602,10 +386,14 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           TITLE: ${{ steps.version.outputs.title }}
         run: |
+          set -euo pipefail
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE"
           else
             gh release create "$TAG" --title "$TITLE" --generate-notes
           fi
+
           mapfile -d '' assets < <(find dist -type f -print0)
           gh release upload "$TAG" "${assets[@]}" --clobber
+          echo "已发布：$TAG"

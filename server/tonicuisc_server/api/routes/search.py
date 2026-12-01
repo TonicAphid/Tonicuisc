@@ -92,6 +92,10 @@ class CoversRequest(BaseModel):
 
 @router.post("/api/covers")
 async def covers(payload: CoversRequest) -> dict:
-    """按需补封面：只返回查到 QQ 封面的那些 id，查不到的不返回（客户端保持原图）。"""
-    found = await asyncio.to_thread(get_service().covers, payload.ids)
+    """按需补封面：只返回查到 QQ 封面的那些 id，查不到的不返回（客户端保持原图）。
+
+    走异步版：等 QQ（最长 ``qq_cover_wait`` 秒）的时候**不占线程池的 worker**，
+    以前是一整个 ``to_thread(service.covers)`` 挂着，几个客户端同时刷列表就顶满了。
+    """
+    found = await get_service().covers_async(payload.ids)
     return {"covers": found}

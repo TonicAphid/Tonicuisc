@@ -37,9 +37,35 @@ def test_verify_skips_touch_within_cooldown() -> None:
         assert calls == [], "刚建好的设备（last_seen = 现在）不该再写一次 Redis"
 
         # 把 last_seen 推到很久以前 → 到点就该写了
+        # 先清掉「校验结果缓存」：不清的话这次 verify 根本不会回源（那是另一层优化，
+        # 见 test_verify_reuses_result_within_ttl），也就看不到 last_seen 变没变。
+        auth.forget(api_key)
         store.client.hset(store.key("device", device_id), "last_seen", repr(time.time() - 3600))
         assert auth.verify(api_key) is not None
         assert calls == [device_id], "过了冷却期要刷新 last_seen"
+    finally:
+        store.close()
+
+
+def test_verify_reuses_result_within_ttl() -> None:
+    """5 秒内重复校验不该再打 Redis：拖进度条时每段 Range 都是一个请求。"""
+    store = make_storage()
+    try:
+        auth = AuthManager(store, ttl=300)
+        api_key, _device_id = _login_device(auth)
+
+        reads: list[str] = []
+        original = store.find_device_by_hash
+        store.find_device_by_hash = lambda key_hash: (reads.append(key_hash), original(key_hash))[1]
+
+        assert auth.verify(api_key) is not None
+        assert auth.verify(api_key) is not None
+        assert len(reads) == 1, "第二次应该直接命中进程内缓存（T=5s）"
+
+        # 吊销必须立刻生效：清一次缓存后立刻查不到
+        auth.forget(api_key)
+        assert auth.verify(api_key) is not None
+        assert len(reads) == 2
     finally:
         store.close()
 

@@ -1,0 +1,145 @@
+import Foundation
+import Testing
+
+@testable import TonicCore
+
+@Suite("歌词时间轴")
+struct LyricsTimelineTests {
+    private func lyrics(offsetMS: Int = 0, _ lines: [LyricLine]) -> EnhancedLyrics {
+        EnhancedLyrics(ready: true, offsetMS: offsetMS, lines: lines)
+    }
+
+    private func word(_ text: String, _ start: Int, _ end: Int) -> LyricWord {
+        LyricWord(start: start, end: end, text: text)
+    }
+
+    @Test("offset 会加到播放时间上再找行")
+    func offsetIsApplied() {
+        let timeline = LyricsTimeline(lyrics: lyrics(offsetMS: 500, [
+            LyricLine(start: 1000, end: 3000, text: "A"),
+            LyricLine(start: 4000, end: 6000, text: "B")
+        ]))
+        #expect(timeline.index(at: 0.4) == nil, "0.4 + 0.5 = 0.9，还没到第一行")
+        #expect(timeline.index(at: 0.5) == 0, "0.5 + 0.5 = 1.0，正好第一行")
+        #expect(timeline.index(at: 3.5) == 1, "3.5 + 0.5 = 4.0，第二行")
+        #expect(timeline.playbackTime(forLyricTime: 4.0) == 3.5, "点歌词跳转要把 offset 减回去")
+    }
+
+    @Test("前奏和长间奏变成一行，短间隙不插")
+    func interludes() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 5000, end: 7000, text: "A"),
+            LyricLine(start: 20000, end: 22000, text: "B"),
+            LyricLine(start: 23000, end: 25000, text: "C")
+        ]))
+        #expect(timeline.rows.map { $0.isInterlude } == [true, false, true, false, false])
+        #expect(timeline.rows[0].start == 0)
+        #expect(timeline.rows[0].end == 5)
+        #expect(timeline.rows[2].start == 7)
+        #expect(timeline.rows[2].end == 20)
+        #expect(timeline.index(at: 6) == 1)
+        #expect(timeline.index(at: 8) == 2, "A 唱完到 B 之前是间奏")
+        #expect(timeline.index(at: 20) == 3)
+        #expect(timeline.hasLines)
+    }
+
+    @Test("同一个 start 的两行保持服务端顺序，不会被排乱")
+    func duplicateStartsKeepOrder() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 1000, end: 2000, text: "a"),
+            LyricLine(start: 1000, end: 2000, text: "b"),
+            LyricLine(start: 500, end: 900, text: "c")
+        ]))
+        #expect(timeline.rows.compactMap { $0.tokens.first?.text } == ["c", "a", "b"])
+        #expect(timeline.rows.map { $0.id } == [0, 1, 2])
+    }
+
+    @Test("逐字：空白折进 spaceAfter，音节不会被从中间换行")
+    func wordTokens() {
+        let line = LyricLine(start: 1000, end: 3000, text: "Hello world", words: [
+            word("Hel", 1000, 1500),
+            word("lo ", 1500, 2000),
+            word("world", 2000, 3000)
+        ])
+        let tokens = line.tokens()
+        #expect(tokens.map { $0.text } == ["Hel", "lo", "world"])
+        #expect(tokens.map { $0.spaceAfter } == [false, true, false])
+        #expect(tokens.map { $0.breakAfter } == [false, true, true], "Hel 和 lo 是同一个单词")
+        #expect(tokens[0].progress(at: 1.25) == 0.5, "每个字用自己的时长")
+        #expect(tokens[0].progress(at: 0.5) == 0)
+        #expect(tokens[0].progress(at: 9) == 1)
+    }
+
+    @Test("逐字：标点并进前一个字，不单独占一个单元")
+    func punctuationGlues() {
+        let line = LyricLine(start: 0, end: 2000, text: "好，吧", words: [
+            word("好", 0, 800),
+            word("，", 800, 1000),
+            word("吧", 1000, 2000)
+        ])
+        #expect(line.tokens().map { $0.text } == ["好，", "吧"])
+    }
+
+    @Test("没有逐字数据：中文一字一个单元，标点不占时长")
+    func synthesizedChinese() {
+        let line = LyricLine(start: 1000, end: 4000, text: "晴天，好")
+        let tokens = line.tokens()
+        #expect(tokens.map { $0.text } == ["晴", "天，", "好"])
+        #expect(tokens.allSatisfy { $0.breakAfter }, "中文每个字后面都能换行")
+        #expect(abs(tokens[0].start - 1.0) < 0.001)
+        #expect(abs(tokens[0].end - 2.0) < 0.001)
+        #expect(abs(tokens[2].end - 4.0) < 0.001)
+    }
+
+    @Test("没有逐字数据：英文按词摊时长")
+    func synthesizedEnglish() {
+        let line = LyricLine(start: 0, end: 3000, text: "Hello big world")
+        let tokens = line.tokens()
+        #expect(tokens.map { $0.text } == ["Hello", "big", "world"])
+        #expect(tokens.map { $0.spaceAfter } == [true, true, false])
+        #expect(abs((tokens.last?.end ?? 0) - 3.0) < 0.001)
+        // 字多的词分到的时间更长
+        #expect(tokens[0].end - tokens[0].start > tokens[1].end - tokens[1].start)
+    }
+
+    @Test("没有任何有效行：不算有歌词")
+    func emptyLyrics() {
+        let timeline = LyricsTimeline(lyrics: lyrics([LyricLine(start: 0, end: 1000, text: "  ")]))
+        #expect(!timeline.hasLines)
+        #expect(timeline.rows.isEmpty)
+        #expect(timeline.index(at: 5) == nil)
+    }
+
+    @Test("服务端整句只给了一个 word：细分成逐字，不能整句一起扫")
+    func coarseWordIsSubdivided() {
+        let line = LyricLine(start: 1000, end: 4000, text: "晴天好", words: [word("晴天好", 1000, 4000)])
+        let tokens = line.tokens()
+        #expect(tokens.map { $0.text } == ["晴", "天", "好"])
+        #expect(abs(tokens[1].start - 2.0) < 0.001)
+        #expect(abs(tokens[2].end - 4.0) < 0.001)
+    }
+
+    @Test("所有 word 的时间都等于整行时间：当成没有逐字数据，整行重新摊")
+    func degenerateWordTimingFallsBack() {
+        let line = LyricLine(start: 0, end: 3000, text: "Hello big world", words: [
+            word("Hello ", 0, 3000),
+            word("big ", 0, 3000),
+            word("world", 0, 3000)
+        ])
+        let tokens = line.tokens()
+        #expect(tokens.map { $0.text } == ["Hello", "big", "world"])
+        #expect(tokens[1].start > tokens[0].start, "不能再同时开始")
+        #expect(tokens[2].start >= tokens[1].end - 0.001)
+    }
+
+    @Test("只给了开始时间：每个字持续到下一个字开始")
+    func missingEndUsesNextStart() {
+        let line = LyricLine(start: 0, end: 3000, text: "ab", words: [
+            LyricWord(start: 0, end: 0, text: "a"),
+            LyricWord(start: 1500, end: 0, text: "b")
+        ])
+        let tokens = line.tokens()
+        #expect(abs(tokens[0].end - 1.5) < 0.001)
+        #expect(abs(tokens[1].end - 3.0) < 0.001)
+    }
+}

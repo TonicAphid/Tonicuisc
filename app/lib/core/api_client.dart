@@ -138,7 +138,12 @@ class ApiClient {
     return raw.map((key, value) => MapEntry('$key', '$value'));
   }
 
-  Uri streamUri(String id) => _uri('/api/stream/$id');
+  /// 服务端中转流。
+  ///
+  /// **必须带 `relay=1`**：不带的时候服务端会先 302 到音源 CDN——那条路正是
+  /// 我们**已经失败过**的直连（链接过期 / CDN 不认这个客户端），跳过去只会
+  /// 再失败一次，播放器最后报「音源暂时不可用」。带上它才是真的让服务器去拉流。
+  Uri streamUri(String id) => _uri('/api/stream/$id', const {'relay': '1'});
 
   Uri downloadUri(String id) => _uri('/api/download/$id');
 

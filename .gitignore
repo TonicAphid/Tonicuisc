@@ -58,3 +58,14 @@ Thumbs.db
 *.log
 .workbuddy/
 .workbuddy-ai/
+
+# ---- lab：原生客户端（Apple / Windows），源码入库，只忽略构建产物 ----
+/lab/win/node_modules/
+/lab/win/dist/
+/lab/win/src-tauri/target/
+/lab/win/src-tauri/gen/
+/lab/apple/.build/
+/lab/apple/.swiftpm/
+/lab/apple/build/
+/lab/apple/DerivedData/
+/lab/apple/Tonicuisc.xcodeproj/

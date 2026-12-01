@@ -152,3 +152,83 @@ def test_unknown_platform_raises() -> None:
     service = _service(_release())
     with pytest.raises(ValueError):
         service.check("plan9")
+
+
+_ATOM = """<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>v0.2.6</title>
+    <link rel="alternate" href="https://github.com/o/r/releases/tag/v0.2.6"/>
+    <updated>2026-10-24T02:12:46Z</updated>
+    <content type="html">&lt;p&gt;修复更新检查&lt;/p&gt;</content>
+  </entry>
+</feed>"""
+
+
+def _atom_service(asset_status: int):
+    """Atom 兜底 + 安装包探测结果可控（``asset_status``）。"""
+    probes: list[str] = []
+
+    def fake_get(url, **kwargs):
+        if "api.github.com" in url:
+            return _Response({}, status=403)
+        if "/releases/download/" in url:
+            probes.append(url)
+            return _Response({}, status=asset_status)
+        return _Response({}, text=_ATOM)
+
+    return UpdateService(repo="o/r", token="", ttl=600, http_get=fake_get), probes
+
+
+def test_atom_fallback_does_not_pretend_asset_is_uploaded() -> None:
+    """Atom 里没有 assets 列表，文件名是**拼**出来的——没传上来就不能说 ready。
+
+    以前这里不看文件存不存在，直接 ready: true，客户端会去下一个 404 的安装包
+    （正好撞上「Release 已建、资产还在上传」那个窗口）。
+    """
+    service, probes = _atom_service(asset_status=404)
+
+    result = service.check("windows", version="v0.2.5")
+
+    assert probes, "必须真的探一下安装包在不在"
+    assert result["ready"] is False
+    assert result["asset"] is None
+    assert "还没上传完" in result["message"]
+
+
+def test_atom_fallback_becomes_ready_after_upload() -> None:
+    """探测通过（文件已在）就是正常的 ready: true。"""
+    service, probes = _atom_service(asset_status=200)
+
+    result = service.check("windows", version="v0.2.5")
+
+    assert probes
+    assert result["ready"] is True
+    assert result["asset"]["name"] == "tonicuisc-windows-x64-setup.exe"
+
+
+def test_ready_becomes_true_without_waiting_for_full_cache_ttl() -> None:
+    """「还没上传完」不能一直缓存着：重试时应该能重新问 GitHub（最多 60 秒一次）。
+
+    上传完成的瞬间，用户刷新就该看到 ready——而不是等到 5 分钟缓存过期。
+    """
+    uploaded = {"done": False}
+
+    def fake_get(url, **kwargs):
+        if "api.github.com" in url:
+            assets = {}
+            if uploaded["done"]:
+                assets["tonicuisc-windows-x64-setup.exe"] = "https://github.com/o/r/setup.exe"
+            return _Response(_release(assets=assets))
+        return _Response({}, text=_ATOM)
+
+    service = UpdateService(repo="o/r", token="", ttl=600, http_get=fake_get)
+    assert service.check("windows", version="v0.2.4")["ready"] is False
+
+    # 把缓存「变旧」一点点（超过 _READY_RETRY_AFTER）再问一次
+    service._cached_at -= 120
+    uploaded["done"] = True
+
+    again = service.check("windows", version="v0.2.4")
+    assert again["ready"] is True
+    assert again["asset"]["name"] == "tonicuisc-windows-x64-setup.exe"

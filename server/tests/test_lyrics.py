@@ -374,6 +374,25 @@ def test_matcher_prefers_title_and_duration() -> None:
     assert unrelated < 0.6, "完全不同的歌不能过阈值"
 
 
+def test_matcher_prefers_same_version_over_other_language() -> None:
+    """韩语版不能配成中文版歌词（EXO《History》那次的事故）。
+
+    歌名带 ``(Korean Version)`` 括注、歌手是 ``EXO-K``；如果直接拿整串算相似度，
+    括注会把韩语版压到 ~0.5，而中文版《History》是 1.0，于是配成了 EXO-M 的中文歌词。
+    """
+    korean = score(
+        title="HISTORY", artists="EXO-K", duration_s=211,
+        cand_title="History (Korean Version)", cand_artists="EXO-K", cand_duration_s=211,
+    )
+    chinese = score(
+        title="HISTORY", artists="EXO-K", duration_s=211,
+        cand_title="History", cand_artists="EXO-M", cand_duration_s=209,
+    )
+
+    assert korean > chinese, "同一歌手的本版本要赢过另一个语言版本"
+    assert korean > 0.95
+
+
 class _FakeProvider:
     name = "fake"
 

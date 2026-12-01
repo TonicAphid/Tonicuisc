@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# XcodeGen 生成的工程：以 project.yml 为准，别提交生成物
+*.xcodeproj/
+*.xcworkspace/
+
+# SwiftPM
+.swiftpm/
+.build/
+Package.resolved

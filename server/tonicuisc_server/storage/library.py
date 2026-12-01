@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from ..core.config import SETTINGS
+from ..core.song_ids import resolve_song_id
 from .base import LIBRARY_KINDS, _integer, _json_dict, _number, _text
 
 class LibraryMixin:
@@ -20,7 +21,8 @@ class LibraryMixin:
         now = time.time()
         key = self._lib_key(user_id, kind)
         meta_key = self._lib_meta_key(user_id, kind)
-        with self._lib_lock:
+        # 只锁「这个账户的这个列表」：全局一把锁的时候，A 用户写历史会挡住 B 用户点喜欢
+        with self._lib_lock_for(user_id, kind):
             info = _json_dict(self.client.hget(meta_key, song_id))
             if kind == "history":
                 created = _number(info.get("created_at")) or now
@@ -62,10 +64,15 @@ class LibraryMixin:
         values = pipe.execute()
 
         items: list[dict[str, Any]] = []
+        seen: set[str] = set()
         for index, (song_id, updated_at) in enumerate(entries):
             song = values[3 * index]
             if not song:
                 continue  # 歌被裁掉了，条目留着但不显示
+            canonical = resolve_song_id(song_id)
+            if canonical in seen:
+                continue  # 老 id 和新 id 指向同一首：只留最近那条
+            seen.add(canonical)
             meta = _json_dict(values[3 * index + 1])
             qq_cover = values[3 * index + 2]
             cover_url = _text(song.get("cover_url"))
@@ -93,7 +100,15 @@ class LibraryMixin:
         return items
 
     def library_ids(self, user_id: str, kind: str, limit: int = 500) -> list[str]:
-        return self.client.zrevrange(self._lib_key(user_id, kind), 0, max(limit, 1) - 1)
+        out: list[str] = []
+        seen: set[str] = set()
+        for song_id in self.client.zrevrange(self._lib_key(user_id, kind), 0, max(limit, 1) - 1):
+            canonical = resolve_song_id(song_id)
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            out.append(song_id)
+        return out
 
     def library_counts(self, user_id: str) -> dict[str, int]:
         counts: dict[str, int] = {}
