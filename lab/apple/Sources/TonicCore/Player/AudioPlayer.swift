@@ -332,16 +332,33 @@ public final class AudioPlayer {
             }
             guard !Task.isCancelled else { return }
 
-            // ② 直链：CDN 是唯一能「拉一段放一段」的路径，起播也最快。
-            //    服务端缓存同样支持 Range，但出口带宽通常才是瓶颈，所以它只用来兜底。
+            // ② 服务端缓存：服务器是自己的（上传带宽够），直接放它存好的整首，
+            //    不用解析直链，也不受 CDN 链接过期影响。
+            let key = self.api.apiKey ?? ""
+            if !key.isEmpty {
+                let cached = await self.api.isServerCached(songID: song.id)
+                if cached {
+                    guard !Task.isCancelled else { return }
+                    let url = self.api.cachedStreamURL(for: song.id)
+                    let headers = ["X-API-Key": key]
+                    self.load(url, headers: headers)
+                    // 顺手也存一份本机，下次哪怕断网也不用走服务端
+                    self.store(song: song, url: url, headers: headers, ext: song.ext)
+                    return
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+
+            // ③ 直链：CDN 直连，服务端没存过这首歌时走这里
             var source: PlaybackSource?
             do {
                 source = try await self.api.playbackSource(for: song.id)
             } catch is CancellationError {
                 return
             } catch {
-                // 直链拿不到（音源过期 / CDN 403）就走服务端缓存 / 中转
-                Log.player.info("直链不可用，回退服务端缓存：\(error.localizedDescription, privacy: .public)")
+                // 直链拿不到（音源过期 / CDN 403）就退回中转
+                Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
             }
 
             guard !Task.isCancelled else { return }
@@ -351,28 +368,13 @@ public final class AudioPlayer {
                 // 播放照常流式，缓存只在旁边捡一份，不挡出声
                 self.store(song: song, url: source.url, headers: source.headers, ext: source.ext)
                 if self.cacheWritesEnabled {
-                    // 顺手让服务端也存一份：下次别的设备（或换机）直接走 /api/cache
+                    // 让服务端也存一份：下次（含别的设备）直接走 /api/cache
                     let api = self.api
                     Task.detached(priority: .utility) {
                         await api.warmServerCache(songID: song.id)
                     }
                 }
                 return
-            }
-
-            // ③ 服务端缓存：直链挂了，但服务器存过整首——比中转快，也不受 CDN 链接过期影响
-            let key = self.api.apiKey ?? ""
-            if !key.isEmpty {
-                let cached = await self.api.isServerCached(songID: song.id)
-                if cached {
-                    guard !Task.isCancelled else { return }
-                    let url = self.api.cachedStreamURL(for: song.id)
-                    let headers = ["X-API-Key": key]
-                    self.load(url, headers: headers)
-                    // 兜底路径也存一份本机，下次（哪怕断网）就不用再走服务端
-                    self.store(song: song, url: url, headers: headers, ext: song.ext)
-                    return
-                }
             }
 
             // ④ 中转
