@@ -1,4 +1,5 @@
 import CarPlay
+import TonicCore
 
 /// CarPlay 场景。
 ///
@@ -19,7 +20,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController
     ) {
         self.interfaceController = interfaceController
-        interfaceController.setRootTemplate(CPNowPlayingTemplate.shared, animated: false)
+        // 用带 completion 的版本：两个参数的写法从 iOS 14 起就弃用了。
+        // 车机上模板没立起来就是一块黑屏，所以失败要留下日志（Console.app 里筛 ui 分类）。
+        interfaceController.setRootTemplate(CPNowPlayingTemplate.shared, animated: false) { ok, error in
+            if !ok {
+                let reason = error.map { "\($0)" } ?? "未知原因"
+                Log.ui.error("CarPlay 根模板设置失败：\(reason, privacy: .public)")
+            }
+        }
     }
 
     func templateApplicationScene(
