@@ -43,6 +43,9 @@ public final class AudioPlayer {
     /// 已经缓冲到第几秒，进度条上的灰条用它。
     public private(set) var buffered: TimeInterval = 0
 
+    /// 由 AppSession 注入：当前这一句歌词。控制中心 / CarPlay 的第二行显示它。
+    public var lyricProvider: (@MainActor () -> String?)?
+
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -51,6 +54,8 @@ public final class AudioPlayer {
     @ObservationIgnored private var wasPlayingBeforeInterruption = false
     /// 上次回写控制中心的位置，用来做 3 秒一次的校正。
     @ObservationIgnored private var lastNowPlayingSync: TimeInterval = 0
+    /// 上次写进控制中心的歌词，变了才重写——不然每 0.25 秒刷一次太费。
+    @ObservationIgnored private var lastPushedLyric: String?
     private var loadTask: Task<Void, Never>?
     /// 本轮已经听了多少秒，切歌 / 暂停时上报给 `/api/listen`。
     private var listenedSeconds: TimeInterval = 0
@@ -466,12 +471,20 @@ public final class AudioPlayer {
             duration = itemDuration
         }
 
-        // 每 3 秒回写一次真实位置：缓冲卡住时系统会按 rate 自己插值把进度条往前推，
-        // 不校正就会「越走越远」。
-        if seconds - lastNowPlayingSync >= 3 {
+        // 歌词变了立刻回写（控制中心 / CarPlay 那行要跟得上），顺带每 3 秒
+        // 用真实位置校正一次——缓冲卡住时系统会按 rate 自己插值把进度条往前推。
+        let lyric = currentLyric()
+        if lyric != lastPushedLyric || seconds - lastNowPlayingSync >= 3 {
             lastNowPlayingSync = seconds
             updateNowPlaying()
         }
+    }
+
+    /// 只在「播放中 + 有歌词」时返回当前句。
+    private func currentLyric() -> String? {
+        guard isPlaying, let lyricProvider else { return nil }
+        let text = lyricProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text?.isEmpty ?? true) ? nil : text
     }
 
     /// 以 AVPlayer 的 `timeControlStatus` 为准校正 UI 状态。
@@ -519,10 +532,30 @@ public final class AudioPlayer {
     }
 
     private func updateNowPlaying() {
+        let song = queue.current
+        let lyric = currentLyric()
+        lastPushedLyric = lyric
+
+        // 有歌词：第一行「歌名 - 作者」，第二行是当前唱到的那句。
+        // 没歌词 / 暂停：就回到常规的歌名 + 作者。
+        let title: String?
+        let artist: String?
+        if let lyric {
+            let head = [song?.name, song?.singers]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " - ")
+            title = head.isEmpty ? song?.name : head
+            artist = lyric
+        } else {
+            title = song?.name
+            artist = song?.singers
+        }
+
         NowPlayingCenter.update(
-            title: queue.current?.name,
-            artist: queue.current?.singers,
-            album: queue.current?.album,
+            title: title,
+            artist: artist,
+            album: song?.album,
             elapsed: elapsed,
             duration: duration,
             isPlaying: isPlaying,

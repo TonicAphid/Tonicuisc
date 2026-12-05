@@ -64,6 +64,12 @@ public final class AppSession {
         // 所有存储属性都就位了，现在才动 player 的内部状态
         self.player.cache = self.cache
         self.player.cacheWritesEnabled = preferences.audioCacheEnabled
+
+        // 控制中心 / CarPlay 的第二行显示当前这句歌词
+        self.player.lyricProvider = { [weak self] in
+            guard let self else { return nil }
+            return self.lyrics.currentLine(at: self.player.elapsed)
+        }
     }
 
     // MARK: - 生命周期
