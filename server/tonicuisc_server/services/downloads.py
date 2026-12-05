@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,8 +20,9 @@ import requests
 
 from ..core.config import SETTINGS
 from ..core.constants import AUDIO_SUFFIXES, SEARCH_RESIDUE_MAX_AGE, USER_AGENT
-from ..core.errors import DownloadFailed
+from ..core.errors import DownloadFailed, SongNotFound
 from ..core.logging import download_log, timing_log
+from ..core.song_ids import public_song_id
 from ..core.text import clean
 from ..core.locks import bounded_lock
 
@@ -37,8 +39,9 @@ def _megabytes(value: float) -> str:
 
 
 class DownloadMixin:
-    """宿主需要提供：``files_dir``、``work_dir``、``_download_locks``、``_locks_guard``，
-    以及 ``get_song()`` / ``_refresh()`` / ``client``。"""
+    """宿主需要提供：``files_dir``、``work_dir``、``_download_locks``、``_locks_guard``、
+    ``_relay_lock`` / ``_relay_inflight`` / ``_enter_relay()`` / ``_exit_relay()``、
+    ``_cache_playback_pool``，以及 ``get_song()`` / ``_refresh()`` / ``client``。"""
 
     if TYPE_CHECKING:
         files_dir: Path
@@ -50,15 +53,46 @@ class DownloadMixin:
         return bounded_lock(self._download_locks, self._locks_guard, item_id)
 
     def cache_path(self, song: Any) -> Path:
-        """稳定的缓存文件名：<音源>_<id>.<格式>。
+        """稳定的缓存文件名：对外哈希 id + 后缀。
 
-        ``ext`` 是音源给的元数据，必须洗成纯后缀：``../../x`` 这种能把文件写出
-        ``files_dir`` 之外（写文件和读歌词都会跟着越界）。
+        对外 id 已经是哈希，缓存文件也按它命名，就不再跟着 musicdl 的内部
+        音源名 / 源内编号漂移。``ext`` 是音源给的元数据，必须洗成纯后缀：
+        ``../../x`` 这种能把文件写出 ``files_dir`` 之外（写文件和读歌词都会跟着越界）。
         """
         raw_ext = clean(getattr(song, "ext", "") or "").lstrip(".")
         ext = re.sub(r"[^A-Za-z0-9]", "", raw_ext).lower()[:8] or "mp3"
-        stem = re.sub(r'[\\/:*?"<>|]', "_", f"{song.source}_{song.identifier}")
+        stem = public_song_id(getattr(song, "source", ""), getattr(song, "identifier", ""))
         return self.files_dir / f"{stem}.{ext}"
+
+    def _legacy_cache_path(self, song: Any) -> Path:
+        """哈希改造前的缓存文件名，只用于懒迁移老文件。"""
+        raw_ext = clean(getattr(song, "ext", "") or "").lstrip(".")
+        ext = re.sub(r"[^A-Za-z0-9]", "", raw_ext).lower()[:8] or "mp3"
+        source = getattr(song, "source", "") or ""
+        identifier = getattr(song, "identifier", "") or ""
+        stem = re.sub(r'[\\/:*?"<>|]', "_", f"{source}_{identifier}")
+        return self.files_dir / f"{stem}.{ext}"
+
+    def _migrate_legacy(self, song: Any, target: Path) -> Path | None:
+        """新路径没有、老路径有整首歌时顺手搬过来；返回可用的文件路径。
+
+        不批量迁移：缓存目录里可能有几千个文件，一次性改名既慢又会在中途失败时
+        留下半新半旧的状态。读取时顺路搬，几次播放之后自然收敛。
+        """
+        try:
+            if target.exists() and target.stat().st_size > 0:
+                return target
+        except OSError:
+            pass
+        legacy = self._legacy_cache_path(song)
+        if legacy == target or not legacy.exists():
+            return None
+        try:
+            if legacy.stat().st_size <= 0:
+                return None
+            return self._promote(legacy, target)
+        except (OSError, DownloadFailed):
+            return None
 
     def _legacy_path(self, song: Any) -> Path | None:
         """musicdl 自己算出来的保存路径（没有就返回 None）。"""
@@ -224,11 +258,13 @@ class DownloadMixin:
         """下载这首歌并返回本地路径（线程安全）。"""
         song = self.get_song(item_id)
         target = self.cache_path(song)
-        if target.exists() and target.stat().st_size > 0:
-            return target
+        existing = self._migrate_legacy(song, target)
+        if existing is not None:
+            return existing
         with self._lock_for(item_id):
-            if target.exists() and target.stat().st_size > 0:
-                return target
+            existing = self._migrate_legacy(song, target)
+            if existing is not None:
+                return existing
             # 之前 musicdl 直接下到时间戳目录的情况，直接搬过来复用
             legacy = self._legacy_path(song)
             if legacy is not None and legacy.exists() and legacy.stat().st_size > 0:
@@ -280,12 +316,58 @@ class DownloadMixin:
         """已经下载好的文件就返回路径，否则返回 None（不会再触发下载）。"""
         song = self.get_song(item_id)
         target = self.cache_path(song)
-        if target.exists() and target.stat().st_size > 0:
-            return target
+        existing = self._migrate_legacy(song, target)
+        if existing is not None:
+            return existing
+        # musicdl 自己算出来的老保存路径（时间戳目录里）也照旧收编
         legacy = self._legacy_path(song)
         if legacy is not None and legacy.exists() and legacy.stat().st_size > 0:
             return self._promote(legacy, target)
         return None
+
+    def cached_info(self, item_id: str) -> tuple[Path, int] | None:
+        """缓存里的整首歌 + 字节数；没缓存返回 None，歌曲不认识则抛 ``SongNotFound``。
+
+        给 ``/api/cache`` 用：既要能区分「没缓存」和「这首歌不认识」，
+        又**绝不能**因为一次查询去联网下载。
+        """
+        path = self.cached_file(item_id)
+        if path is None:
+            return None
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return None
+        return (path, size) if size > 0 else None
+
+    def cache_stats(self) -> dict[str, Any]:
+        """缓存目录现状：整首数量、占用字节、上限。
+
+        全量 stat 一遍目录，和 ``prune_files`` 同量级；只给设置页/诊断用，
+        别放进播放热路径。
+        """
+        count = 0
+        total = 0
+        try:
+            entries = list(self.files_dir.iterdir())
+        except OSError:
+            entries = []
+        for path in entries:
+            try:
+                if not path.is_file() or path.suffix.lower() == ".part":
+                    continue
+                size = path.stat().st_size
+            except OSError:
+                continue
+            total += size
+            if path.suffix.lower() in AUDIO_SUFFIXES:
+                count += 1
+        return {
+            "count": count,
+            "bytes": total,
+            "limit_bytes": SETTINGS.cache_max_bytes,
+            "dir": str(self.files_dir),
+        }
 
     # ------------------------------------------------------- 边下边播（未缓存时用）
     def open_upstream(self, item_id: str, *, range_header: str | None = None) -> tuple[Any, Path, Path]:
@@ -319,6 +401,7 @@ class DownloadMixin:
         if response is None:
             raise DownloadFailed(str(last_error))
         target = self.cache_path(song)
+        self._migrate_legacy(song, target)
         target.parent.mkdir(parents=True, exist_ok=True)
         # 每次拉流用自己的临时文件：两个请求同时边下边播同一个文件时，
         # 共用一个 .part 会把字节交错写坏缓存
@@ -387,6 +470,8 @@ class DownloadMixin:
         """边吐给播放器边写缓存；中断就丢掉半截文件，不污染缓存。"""
         expected = int(response.headers.get("Content-Length") or 0)
         written, completed = 0, False
+        # 正在中转的流要占住出口，后台补缓存看见它就不插队（见 cache_played_async）
+        self._enter_relay()
         try:
             with temp_path.open("wb") as fp:
                 for chunk in response.iter_content(chunk_size=chunk_size):
@@ -402,6 +487,7 @@ class DownloadMixin:
             if not completed and written and expected == 0:
                 timing_log(f"上游没给长度，这次只转发不缓存：{target.name}")
         finally:
+            self._exit_relay()
             response.close()
             if completed:
                 try:
@@ -420,6 +506,82 @@ class DownloadMixin:
         if text:
             return text
         lrc = self.cache_path(song).with_suffix(".lrc")
+        if not lrc.exists():
+            old_lrc = self._legacy_cache_path(song).with_suffix(".lrc")
+            if old_lrc.exists():
+                lrc = old_lrc
         if lrc.exists():
             return lrc.read_text(encoding="utf-8", errors="ignore")
         return ""
+
+    # -------------------------------------------------- 听过后后台补缓存
+    def cache_played_async(self, item_id: str) -> None:
+        """302 播放后异步补一份本地缓存；不阻塞这次请求。
+
+        默认关（``TONICUISC_CACHE_PLAYED=0``）：3M 出口的机器上，后台下载一首歌
+        会顶掉正在播放的带宽。打开后也只在没有正在中转的流时才排队，并发受
+        ``TONICUISC_CACHE_PLAYBACK_WORKERS`` 限制；同一首歌由 ``ensure_file``
+        自己的锁去重，不会重复下载。
+        """
+        if not SETTINGS.cache_played:
+            return
+        self._queue_cache_fill(item_id)
+
+    def fill_cache_async(self, item_id: str) -> str:
+        """按客户端明确要求补缓存（``POST /api/cache/{id}`` 用）。
+
+        不受 ``TONICUISC_CACHE_PLAYED`` 约束——那是「服务端自作主张补」的开关，
+        这里是客户端点名要的。仍然守住两条底线：有流正在中转时不插队（3M 出口），
+        并发受同一个有界池限制。
+
+        返回 ``cached``（本地已经整首）/ ``queued`` / ``busy``（正在中转或池已关）
+        / ``unknown``（这首歌服务端不认识）。
+        """
+        try:
+            song = self.get_song(item_id)
+        except SongNotFound:
+            return "unknown"
+        if self._migrate_legacy(song, self.cache_path(song)) is not None:
+            return "cached"
+        return "queued" if self._queue_cache_fill(item_id) else "busy"
+
+    def _queue_cache_fill(self, item_id: str) -> bool:
+        """把补缓存任务丢进有界池；正在中转 / 池已关时返回 False。"""
+        with self._relay_lock:
+            if self._relay_inflight > 0:
+                return False
+        pool = self._ensure_cache_pool()
+        if pool is None:
+            return False
+        try:
+            pool.submit(self._cache_played_work, item_id)
+        except RuntimeError:  # 池已关闭（进程正在退出）
+            return False
+        return True
+
+    def _ensure_cache_pool(self) -> Any | None:
+        """懒建后台补缓存池：并发上限由 ``TONICUISC_CACHE_PLAYBACK_WORKERS`` 定。"""
+        pool = self._cache_playback_pool
+        if pool is not None:
+            return pool
+        with self._locks_guard:
+            if self._cache_playback_pool is None:
+                workers = max(SETTINGS.cache_playback_workers, 1)
+                self._cache_playback_pool = ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix="cacheplay"
+                )
+            return self._cache_playback_pool
+
+    def _cache_played_work(self, item_id: str) -> None:
+        try:
+            self.ensure_file(item_id)
+        except Exception as exc:
+            # 补缓存失败绝不能影响播放；下次再听会再试一次
+            timing_log(f"后台补缓存失败（忽略）{item_id}: {type(exc).__name__}: {exc}")
+
+    def close_cache_playback_pool(self) -> None:
+        """退出前收掉后台补缓存线程池。"""
+        with self._locks_guard:
+            pool, self._cache_playback_pool = self._cache_playback_pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)

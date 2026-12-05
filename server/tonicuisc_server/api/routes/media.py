@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import asyncio
+import ipaddress
 import time
 import re
 from pathlib import Path
@@ -21,24 +22,10 @@ from fastapi.responses import (
 
 from ...services import DownloadFailed, SongNotFound, song_to_item
 from ...core.config import SETTINGS
+from ...core.mime import mime_of as _mime_of
 from ..deps import get_service
 
 router = APIRouter()
-
-MIME_TYPES = {
-    "mp3": "audio/mpeg",
-    "flac": "audio/flac",
-    "m4a": "audio/mp4",
-    "aac": "audio/aac",
-    "wav": "audio/wav",
-    "ogg": "audio/ogg",
-    "ape": "audio/x-ape",
-    "wma": "audio/x-ms-wma",
-}
-
-
-def _mime_of(path: Path) -> str:
-    return MIME_TYPES.get(path.suffix.lstrip(".").lower(), "application/octet-stream")
 
 
 async def _prepare(item_id: str) -> Path:
@@ -227,6 +214,28 @@ async def _try_redirect(
     )
 
 
+def _prefers_cache(request: Request) -> bool:
+    """这次请求要不要优先发本地文件（而不是 302 到 CDN）。
+
+    默认否：3M 出口的机器上让 CDN 扛流量才是正解。只有服务端配了
+    ``TONICUISC_CACHE_FIRST=1``，或者反向代理明确传来私网 ``X-Forwarded-For``
+    （局域网浏览器），才改走本地文件。注意不能拿 ``request.client.host``
+    判断——Caddy 就在本机，所有公网请求看起来都是 127.0.0.1。
+    """
+    if SETTINGS.cache_first:
+        return True
+    if not SETTINGS.trust_proxy:
+        return False
+    forwarded = request.headers.get("x-forwarded-for")
+    if not forwarded:
+        return False
+    try:
+        addr = ipaddress.ip_address(forwarded.split(",")[0].strip())
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback
+
+
 def _range_start(header: str | None) -> int | None:
     """取 ``Range: bytes=N-`` 的起点；``N == 0`` 当没带。
 
@@ -244,7 +253,12 @@ def _range_start(header: str | None) -> int | None:
 
 
 @router.get("/api/stream/{item_id:path}")
-async def stream(item_id: str, request: Request, relay: bool = Query(False)):
+async def stream(
+    item_id: str,
+    request: Request,
+    relay: bool = Query(False),
+    cache: bool = Query(False, description="true = 本地有整首时优先发文件，不走 302"),
+):
     """播放流。三种情况，按优先级：
 
     1. **能直连**：``302`` 直接跳到音源 CDN——客户端（浏览器 / mpv）跟着跳过去
@@ -259,6 +273,9 @@ async def stream(item_id: str, request: Request, relay: bool = Query(False)):
     ``?relay=1``：**跳过 302，直接走 2/3**。网页播放器直连 CDN 失败（链接过期 /
     那台 CDN 不认浏览器）时带这个参数回来，避免「再跳一次还是同一个坏链接」的死循环。
 
+    ``?cache=1``：本地有整首时**跳过 302，直接发文件**。120Mbps / 局域网部署可用；
+    3M 出口别开（除非客户端显式要求），否则一个文件就能把出口占满。
+
     ⚠️ 用 302 不用 301：直链带过期时间，301 会被浏览器/代理无限缓存，
     到期后再也拿不到新链接（表现就是「能放几天然后永远放不了」）。
 
@@ -271,12 +288,16 @@ async def stream(item_id: str, request: Request, relay: bool = Query(False)):
         path = await asyncio.to_thread(service.cached_file, item_id)
 
         # 能 302 就 302（缓存命中也跳）：CDN 扛流量，3M 的口一个字节都不出。
-        # 唯一例外：本地已有整首、而内存里记着这条直链已经过期——此时跳过去
-        # 播放器必然先失败一次再回退，不如直接把文件发出去。
+        # 两个例外：① 直链已过期且本地有整首；② 客户端/部署环境明确要求缓存优先。
         stale = path is not None and await asyncio.to_thread(service.is_url_stale, item_id)
-        if not relay and not stale:
+        prefer_cache = path is not None and (cache or _prefers_cache(request))
+        if not relay and not stale and not prefer_cache:
             redirect = await _try_redirect(service, item_id, request)
             if redirect is not None:
+                # 302 不经过服务端，这一遍不会落缓存；配置允许时后台补一份，
+                # 下次点播就能直接命中。默认关，3M 出口不受影响。
+                if path is None:
+                    service.cache_played_async(item_id)
                 return redirect
 
         upstream = None

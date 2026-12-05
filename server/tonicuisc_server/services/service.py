@@ -70,6 +70,11 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         self._cover_lock = threading.RLock()
         self._cover_jobs: dict[str, Any] = {}
         self._cover_pool: Any | None = None
+        #: 听过后后台补缓存：独立的有界池，默认不启用（见 DownloadMixin.cache_played_async）
+        self._cache_playback_pool: Any | None = None
+        #: 正在中转的流数量；>0 时后台补缓存不插队，免得抢 3M 出口
+        self._relay_inflight = 0
+        self._relay_lock = threading.Lock()
         self.work_dir = SETTINGS.work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         #: musicdl 每次搜索都会新建 "<时间戳> <关键词>" 目录，所以下载完要把文件
@@ -99,6 +104,14 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
     def close_lyrics(self) -> None:
         """退出前收掉歌词线程池（别让后台抓取拖住解释器退出）。"""
         self.lyrics.close()
+
+    def _enter_relay(self) -> None:
+        with self._relay_lock:
+            self._relay_inflight += 1
+
+    def _exit_relay(self) -> None:
+        with self._relay_lock:
+            self._relay_inflight = max(0, self._relay_inflight - 1)
 
     def _remember(self, song: Any) -> None:
         item = song_to_item(song)

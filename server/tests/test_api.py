@@ -466,6 +466,54 @@ def test_stream_serves_local_copy_when_url_is_stale(app_env, monkeypatch, tmp_pa
     assert resp.content == b"0123456789"
 
 
+def test_stream_cache_param_skips_redirect(app_env, monkeypatch, tmp_path) -> None:
+    """显式 ?cache=1：本地有整首时直接发文件，不再 302。"""
+    blob = tmp_path / "cached.flac"
+    blob.write_bytes(b"0123456789")
+    service = app_env["service"]
+    monkeypatch.setattr(service, "cached_file", lambda item_id: blob)
+    monkeypatch.setattr(service, "is_url_stale", lambda item_id: False)
+    monkeypatch.setattr(
+        service,
+        "direct_url",
+        lambda item_id, check=True: (_ for _ in ()).throw(AssertionError("cache=1 不该再 302")),
+    )
+
+    _login_via_web()
+    key = _status()["api_key"]
+    resp = client.get(
+        "/api/stream/kw:cache",
+        params={"cache": "1"},
+        headers={"X-API-Key": key},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["x-tonicuisc-stream"] == "cache"
+    assert resp.content == b"0123456789"
+
+
+def test_stream_default_redirects_and_schedules_cache_fill(app_env, monkeypatch) -> None:
+    """默认仍走 302；首次播放没缓存时按配置安排后台补缓存。"""
+    filled: list[str] = []
+    service = app_env["service"]
+    monkeypatch.setattr(service, "cached_file", lambda item_id: None)
+    monkeypatch.setattr(service, "cache_played_async", filled.append)
+    monkeypatch.setattr(
+        service,
+        "direct_url",
+        lambda item_id, check=True: {"url": "https://cdn.test/x.mp3", "headers": {}, "ext": "mp3"},
+    )
+
+    _login_via_web()
+    key = _status()["api_key"]
+    resp = client.get(
+        "/api/stream/kw:new", headers={"X-API-Key": key}, follow_redirects=False
+    )
+    assert resp.status_code == 302, resp.text
+    assert resp.headers["x-tonicuisc-stream"] == "redirect"
+    assert filled == ["kw:new"]
+
+
 def test_listen_rejects_song_that_was_never_seen(app_env) -> None:
     """上报接口不能被当成「往榜单里塞任意 id」的入口（zset 会无限膨胀）。"""
     _login_via_web()

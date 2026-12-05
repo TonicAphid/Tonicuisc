@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import time
@@ -34,9 +35,33 @@ def service() -> MusicService:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_cache_path_is_stable(service: MusicService) -> None:
+def test_cache_path_uses_public_hash(service: MusicService) -> None:
+    """缓存文件名跟对外 id 走，不再暴露 musicdl 的音源内部编号。"""
+    from tonicuisc_server.core.song_ids import public_song_id
+
     song = SimpleNamespace(source="KuwoMusicClient", identifier="201182467", ext=".flac")
-    assert service.cache_path(song).name == "KuwoMusicClient_201182467.flac"
+    assert service.cache_path(song).name == public_song_id("KuwoMusicClient", "201182467") + ".flac"
+
+
+def test_cached_file_migrates_legacy_name(service: MusicService) -> None:
+    """哈希改造前的老文件要能被读到，并顺手搬到新名字。"""
+    from tonicuisc_server.core.song_ids import public_song_id
+
+    song = SimpleNamespace(
+        source="KuwoMusicClient", identifier="201182467", ext=".flac", save_path=""
+    )
+    service._songs["KuwoMusicClient:201182467"] = (song, time.time() + 60)
+    old = service._legacy_cache_path(song)
+    old.write_bytes(b"audio")
+    old.with_suffix(".lrc").write_text("[00:00.00] hi", encoding="utf-8")
+
+    found = service.cached_file("KuwoMusicClient:201182467")
+
+    new = service.files_dir / (public_song_id("KuwoMusicClient", "201182467") + ".flac")
+    assert found == new
+    assert new.read_bytes() == b"audio"
+    assert new.with_suffix(".lrc").exists()
+    assert not old.exists()
 
 
 def test_promote_moves_file_and_cleans_run_dir(service: MusicService) -> None:
@@ -190,6 +215,38 @@ def test_prune_files_keeps_everything_under_limit(service: MusicService) -> None
     assert service.prune_files(max_bytes=1024) == 0
     assert (service.files_dir / "keep.mp3").exists()
     assert service.prune_files(max_bytes=0) == 0, "0 = 不限制"
+
+
+def test_cache_played_async_is_off_by_default_and_yields_to_relay(service, monkeypatch) -> None:
+    """后台补缓存默认关；打开后也不能抢正在中转的流。"""
+    from tonicuisc_server.services import downloads as downloads_module
+
+    calls: list[str] = []
+    monkeypatch.setattr(service, "ensure_file", calls.append)
+
+    monkeypatch.setattr(
+        downloads_module, "SETTINGS", dataclasses.replace(downloads_module.SETTINGS, cache_played=False)
+    )
+    service.cache_played_async("x")
+    assert calls == [] and service._cache_playback_pool is None
+
+    monkeypatch.setattr(
+        downloads_module, "SETTINGS", dataclasses.replace(downloads_module.SETTINGS, cache_played=True)
+    )
+    service.cache_played_async("x")
+    deadline = time.time() + 2
+    while not calls and time.time() < deadline:
+        time.sleep(0.01)
+    assert calls == ["x"]
+
+    service._enter_relay()
+    try:
+        service.cache_played_async("y")
+        time.sleep(0.05)
+        assert calls == ["x"], "有正在中转的流时不补缓存"
+    finally:
+        service._exit_relay()
+    service.close_cache_playback_pool()
 
 
 def test_cached_file_returns_none_when_missing(service: MusicService) -> None:

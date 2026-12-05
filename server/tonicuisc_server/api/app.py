@@ -18,7 +18,7 @@ from ..storage import redis_runtime
 from ..web.sessions import SESSIONS
 from . import middleware as mw
 from .deps import get_auth, get_service
-from .routes import account, discover, health, library, login, media, search, site, update
+from .routes import account, cache, discover, health, library, login, media, search, site, update
 
 #: 网页会话多久清一次过期项（秒）。会话本身按 TTL 判过期，这里只是别让字典一直涨。
 SESSION_SWEEP_SECONDS = 10 * 60
@@ -77,6 +77,10 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
         try:
+            get_service().close_cache_playback_pool()
+        except Exception:
+            pass
+        try:
             get_service().close_lyrics()
         except Exception:
             pass
@@ -92,7 +96,14 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition"],
+        expose_headers=[
+            "Content-Range",
+            "Accept-Ranges",
+            "Content-Length",
+            "Content-Disposition",
+            "X-Tonicuisc-Stream",
+            "X-Tonicuisc-Cached",
+        ],
     )
     # 注册顺序决定嵌套顺序：后注册的在外层。
     # web_session 必须在 auth_guard 外层——它要把 Cookie 换成 X-API-Key，闸门才认；
@@ -100,7 +111,7 @@ def create_app() -> FastAPI:
     app.middleware("http")(mw.auth_guard)
     app.middleware("http")(mw.web_session)
     app.middleware("http")(mw.access_log)
-    for module in (health, account, library, media, search, update, login, discover):
+    for module in (health, account, library, media, cache, search, update, login, discover):
         app.include_router(module.router)
     # 内置网页：/、/music、/music/api/session、/download/*
     # 静态文件走 404 处理器（不是兜底路由），这样「路径对、方法不对」还能正常回 405

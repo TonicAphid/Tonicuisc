@@ -322,6 +322,10 @@ npm run tauri build       # 出 NSIS 安装包 + portable exe
 | GET | `/api/lyric/{id}` | 歌词（LRC 文本；`?format=enhanced` 为结构化逐字） |
 | GET | `/api/update?platform=&arch=&version=&build=` | 检查更新（返回 GitHub Release 信息 + gh-proxy 安装包地址；iOS 返回不支持；lab 客户端目前不自带更新器） |
 | GET | `/api/stream/{id}` | 音频流，支持 HTTP Range |
+| GET/HEAD | `/api/cache/{id}` | **本地有整首就直接发文件**（Range / 206；HEAD 只回头不传体）；未命中 404，`reason=not-cached` 或 `unknown` |
+| GET | `/api/cache?ids=a,b,c` | 批量问有没有缓存（纯本地，一次最多 200 个），返回 `cached` / `missing` / `unknown` |
+| POST | `/api/cache/{id}` | 按需补缓存：`202` 入队 / `200` 已有 / `409` 正在中转 / `404` 歌曲不认识 |
+| GET | `/api/cache/stats` | 缓存目录现状（整首数量 / 占用字节 / 上限） |
 | GET | `/api/download/{id}` | 附件下载 |
 
 除标注「免鉴权」的以外，所有 `/api` 接口都必须带请求头 `X-API-Key`。
@@ -817,11 +821,13 @@ python -m tonicuisc_server                        # 现在直接是 https://192.
 - **搜索缓存**：相同关键词 + 音源直接返回 Redis 里的结果，不再联网（默认 24 小时，`TONICUISC_SEARCH_TTL`）；并发相同请求只会真正搜一次。重启服务也不会重新搜；翻页时缓存不够才重新抓。
 - **软刷新（App 不用改）**：App 每次搜索都带 `refresh=true`，真按「强制刷新」办就是每搜一次联网 5 秒。所以缓存比 `TONICUISC_SEARCH_SOFT_TTL`（默认 10 分钟）新就直接返回（几十毫秒），同时在后台重新搜一遍更新缓存；超过这个窗口才阻塞着真去搜。`python -m tonicuisc_server clear-cache` 可以立刻清空。
 - **QQ 封面**：`(歌名, 歌手) → albummid` 的 LRU 记 2048 条，同一首歌重复查直接命中（实测 3 首 7.56s → 0.000s）；拿到 albummid 就直接拼 URL，不发第二次请求；网络失败不写缓存，下次还会重试。查过的结果同时写进 `tonicuisc:qcover:*`，重启也不丢。
-- **音频缓存**：下载后的文件统一放在 `.cache/files/<音源>_<id>.<ext>`，同一首歌不会重复下载。
+- **音频缓存**：下载后的文件统一放在 `.cache/files/<对外哈希 id>.<ext>`（对外 id 是 `t` + 20 位 sha1，和 musicdl 的 `<音源>_<id>` 脱钩；老文件在被读到时会顺手改名收编），同一首歌不会重复下载。
+- **缓存查询接口（`/api/cache`）**：让客户端自己决定要不要用服务端缓存。3M 出口的机器从服务端发文件远慢于客户端直连 CDN，局域网 / 大带宽部署则相反，所以这个选择留给部署方。`POST /api/cache/{id}` 补缓存走独立有界池（`TONICUISC_CACHE_PLAYBACK_WORKERS`），有流正在中转时直接回 409 不插队；`GET /api/cache/{id}` 命中时带 `X-Tonicuisc-Stream: cache`、`X-Tonicuisc-Cached: 1` 和 7 天 `Cache-Control`。
 - musicdl 每次搜索都会新建 `.cache/music/<音源>/<时间戳> <关键词>/`，服务端下载完会把文件搬走、顺手清掉 `search_results.pkl` 之类的记录文件（搜索前也会清理闲置 10 分钟以上的空壳目录）。
 
 ## 播放链路
 
+0. **可选**：点歌前先 `GET /api/cache/{id}`（列表页用 `GET /api/cache?ids=` 批量问）。命中就直接播这个地址——服务端不再解析直链、也不受 CDN 链接过期影响；未命中再走下面的 1。想让它顺便存一份就 `POST /api/cache/{id}`，它会立刻返回 202，下载在后台。
 1. 先请求 `/api/url/{id}` 拿音源直链，直接连 CDN 播放（最快出声，服务端不中转）；请求时带上返回的 headers（部分 CDN 需要 UA / Cookie）。
 2. 直链拿不到、或播放器报错，自动回退 `/api/stream/{id}`；**回退请求要带 `X-API-Key`**（Apple 端用 `AVURLAsset` 的 HTTP 头，Windows 端走本地网关；不带的话开着鉴权的服务端会回 401，整首歌放不出来）。
 3. `/api/stream/{id}` 未缓存时**边下边播**：从音源拉数据的同时写缓存并吐给播放器（实测首字节 ~0.5s）；中断会丢掉半截文件；缓存完成后转为按 Range 读本地文件。

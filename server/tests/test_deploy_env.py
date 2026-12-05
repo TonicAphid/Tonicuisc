@@ -44,6 +44,7 @@ def _fake_settings(
         caddy_config=root / "Caddyfile",
         caddy_download=False,
         caddy_autostart=True,
+        frp_mode=False,
         acme_dns01=acme_dns01,
         acme_email="",
         acme_ca="",

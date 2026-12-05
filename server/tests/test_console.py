@@ -223,7 +223,9 @@ def test_run_server_restarts_after_clean_shutdown(monkeypatch, capsys) -> None:
     from tonicuisc_server.core import config as config_module
 
     calls: list[object] = []
-    settings = SimpleNamespace(host="127.0.0.1", port=8000, reload=False, caddy_autostart=True)
+    settings = SimpleNamespace(
+        host="127.0.0.1", port=8000, reload=False, caddy_autostart=True, frp_mode=False
+    )
     env = SimpleNamespace(key="tuisc", label="测试", public_url="https://tuisc.tonicaphid.cn")
 
     class FakeServer:

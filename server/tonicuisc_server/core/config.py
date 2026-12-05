@@ -187,6 +187,15 @@ class Settings:
     #: 以前完全没有上限：一首 20~30MB，几千首就把小机器的盘写满了。
     #: 设 0 = 不限制（老行为）。
     cache_max_mb: int = int(os.getenv("TONICUISC_CACHE_MAX_MB", "4096"))
+    #: 听过后是否在后台把整首歌补进本地音频缓存。302 跳转不经过服务端，
+    #: 默认关：3M 出口的机器上，后台下载会抢正在播放的带宽。
+    #: 120Mbps / 局域网部署可以打开，让第二遍播放直接命中本地文件。
+    cache_played: bool = os.getenv("TONICUISC_CACHE_PLAYED", "0").lower() not in {"0", "false", "no", "off"}
+    #: 本地已有整首歌时是否优先直接发文件（默认关，仍按 302 优先）。
+    #: 客户端也可以对单次请求带 ``?cache=1`` 显式要求本地文件。
+    cache_first: bool = os.getenv("TONICUISC_CACHE_FIRST", "0").lower() not in {"0", "false", "no", "off"}
+    #: 后台补缓存的并发上限（别让它把 3M 出口占满）。
+    cache_playback_workers: int = int(os.getenv("TONICUISC_CACHE_PLAYBACK_WORKERS", "2"))
     #: ``/api/download`` 最多等多久（秒）。音源挂住时至少要有个上限，
     #: 不能让请求永久挂着（超时后下载线程仍会把文件补进缓存）。
     download_timeout: float = float(os.getenv("TONICUISC_DOWNLOAD_TIMEOUT", "1800"))
