@@ -60,3 +60,11 @@ export function parseDayKey(key: string): Date | null {
   const date = new Date(year, month - 1, day);
   return Number.isNaN(date.getTime()) ? null : date;
 }
+
+/// 缓存体积：小于 1 GB 用 MB，否则用 GB。
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / 1024 / 1024;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}

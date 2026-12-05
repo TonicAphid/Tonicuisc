@@ -84,18 +84,18 @@ struct PlayerBar: View {
         }
     }
 
-    /// 三截：底槽、已缓冲（灰）、已播放（品牌色）。
+    /// 三截：底槽、已缓冲（灰）、已播放（白）。
     private var progressLine: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .leading) {
                 Rectangle()
-                    .fill(TonicColor.separator.opacity(0.3))
+                    .fill(Color.primary.opacity(0.12))
                 Rectangle()
-                    .fill(Color.primary.opacity(0.18))
+                    .fill(Color.primary.opacity(0.3))
                     .frame(width: max(width * session.player.bufferedProgress, 0))
                 Rectangle()
-                    .fill(TonicColor.accent)
+                    .fill(Color.primary)
                     .frame(width: max(width * session.player.progress, 0))
             }
         }

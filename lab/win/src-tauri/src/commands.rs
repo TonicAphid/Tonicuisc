@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
-use crate::{config, AppState, GatewayInfo};
+use crate::{cache, config, AppState, GatewayInfo};
 
 #[tauri::command]
 pub fn gateway_info(state: State<'_, GatewayInfo>) -> GatewayInfo {
@@ -113,4 +113,72 @@ pub fn apply_window_theme(window: WebviewWindow, dark: bool) -> Result<(), Strin
         tauri::Theme::Light
     };
     window.set_theme(Some(theme)).map_err(|error| error.to_string())
+}
+
+// ------------------------------------------------------------------ 音频缓存
+
+#[derive(serde::Serialize)]
+pub struct CacheReport {
+    count: usize,
+    bytes: u64,
+    path: String,
+    enabled: bool,
+    limit_mb: u64,
+}
+
+#[tauri::command]
+pub async fn cache_report(state: State<'_, Arc<AppState>>) -> Result<CacheReport, String> {
+    let (enabled, limit_mb) = {
+        let config = state.config.read().await;
+        (config.cache_enabled, config.cache_limit_mb)
+    };
+    let (count, bytes) = cache::stats();
+    Ok(CacheReport {
+        count,
+        bytes,
+        path: cache::root().display().to_string(),
+        enabled,
+        limit_mb,
+    })
+}
+
+#[tauri::command]
+pub async fn set_cache_enabled(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    let limit_mb = {
+        let config = state.config.read().await;
+        config.cache_limit_mb
+    };
+    config::save_cache(&settings_path(&app)?, enabled, limit_mb)?;
+    state.config.write().await.cache_enabled = enabled;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_cache_limit(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    mb: u64,
+) -> Result<(), String> {
+    let limit = mb.max(1);
+    let enabled = {
+        let config = state.config.read().await;
+        config.cache_enabled
+    };
+    config::save_cache(&settings_path(&app)?, enabled, limit)?;
+    state.config.write().await.cache_limit_mb = limit;
+    // 上限调小了立刻清一轮
+    let _ = tokio::task::spawn_blocking(move || cache::prune(limit)).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_audio_cache() -> Result<(), String> {
+    match tokio::task::spawn_blocking(cache::clear).await {
+        Ok(result) => result,
+        Err(error) => Err(error.to_string()),
+    }
 }

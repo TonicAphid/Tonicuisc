@@ -158,6 +158,128 @@ async fn forward_buffered(response: reqwest::Response) -> Response {
     (status, headers, bytes).into_response()
 }
 
+// ------------------------------------------------------------------ 音频缓存
+
+const KNOWN_EXTS: [&str; 6] = ["mp3", "m4a", "flac", "aac", "wav", "ogg"];
+const MIN_CACHE_BYTES: u64 = 64 * 1024;
+
+/// 缓存文件名带扩展名（决定 Content-Type），但查的时候不知道是哪一种，挨个试。
+fn find_cached(id: &str) -> Option<(std::path::PathBuf, String)> {
+    for ext in KNOWN_EXTS {
+        let path = crate::cache::path_for(id, ext);
+        if crate::cache::lookup(&path).is_some() {
+            return Some((path, ext.to_string()));
+        }
+    }
+    None
+}
+
+fn content_type(ext: &str) -> &'static str {
+    match ext {
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+fn header_value(text: &str) -> HeaderValue {
+    HeaderValue::from_str(text).unwrap_or(HeaderValue::from_static("0"))
+}
+
+/// 只认单区间：`bytes=0-` 和 `bytes=a-b`，够 `<audio>` 拖动用了。
+fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
+    let spec = value.trim().strip_prefix("bytes=")?;
+    let (start, end) = spec.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = match end.trim() {
+        "" => total - 1,
+        text => text.parse::<u64>().ok()?.min(total - 1),
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+async fn serve_cached(path: &std::path::Path, ext: &str, range: Option<&str>) -> Response {
+    let owned = path.to_path_buf();
+    let data = match tokio::task::spawn_blocking(move || std::fs::read(owned)).await {
+        Ok(Ok(bytes)) => bytes,
+        _ => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取缓存失败"),
+    };
+    let total = data.len() as u64;
+    if total == 0 {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "缓存文件为空");
+    }
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(ext)));
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+
+    if let Some((start, end)) = range.and_then(|value| parse_range(value, total)) {
+        headers.insert(
+            header::CONTENT_RANGE,
+            header_value(&format!("bytes {}-{}/{}", start, end, total)),
+        );
+        headers.insert(
+            header::CONTENT_LENGTH,
+            header_value(&(end - start + 1).to_string()),
+        );
+        let body = Body::from(data[start as usize..=end as usize].to_vec());
+        return (StatusCode::PARTIAL_CONTENT, headers, body).into_response();
+    }
+
+    headers.insert(header::CONTENT_LENGTH, header_value(&total.to_string()));
+    (StatusCode::OK, headers, Body::from(data)).into_response()
+}
+
+fn spawn_prefetch(
+    client: reqwest::Client,
+    url: String,
+    headers: HeaderMap,
+    ext: String,
+    id: String,
+    limit_mb: u64,
+) {
+    tokio::spawn(async move {
+        let path = crate::cache::path_for(&id, &ext);
+        if crate::cache::lookup(&path).is_some() {
+            return;
+        }
+        let Ok(response) = send_follow(&client, &url, &headers, None).await else {
+            return;
+        };
+        if !response.status().is_success() {
+            return;
+        }
+        if let Some(mime) = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+        {
+            // 音源偶尔 200 返回一张错误页，别把它当音频存下来
+            if mime.starts_with("text/") {
+                return;
+            }
+        }
+        let Ok(bytes) = response.bytes().await else {
+            return;
+        };
+        if (bytes.len() as u64) < MIN_CACHE_BYTES {
+            return;
+        }
+        if crate::cache::write_atomic(&path, &bytes).is_ok() {
+            crate::cache::prune(limit_mb);
+        }
+    });
+}
+
 // ------------------------------------------------------------------ 音频代理
 async fn audio_proxy(
     State(shared): State<Shared>,
@@ -174,6 +296,18 @@ async fn audio_proxy(
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+
+    let (cache_enabled, cache_limit_mb) = {
+        let config = shared.state.config.read().await;
+        (config.cache_enabled, config.cache_limit_mb)
+    };
+
+    // 命中缓存就直接发本地文件：不用解析直链，断网也能听
+    if cache_enabled {
+        if let Some((path, ext)) = find_cached(&id) {
+            return serve_cached(&path, &ext, range.as_deref()).await;
+        }
+    }
 
     if let Some(info) = direct_info(&shared.state, &id).await {
         if !info.url.is_empty() {
@@ -196,8 +330,27 @@ async fn audio_proxy(
             if !headers.contains_key(header::ACCEPT) {
                 headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
             }
+            let ext = if info.ext.is_empty() {
+                "mp3".to_string()
+            } else {
+                info.ext.clone()
+            };
             match send_follow(&shared.state.http, &info.url, &headers, range.as_deref()).await {
-                Ok(response) if response.status().is_success() => return forward_audio(response),
+                Ok(response) if response.status().is_success() => {
+                    // 播放照常流式转发，缓存另开一个请求悄悄存——只对直链做，
+                    // 走中转的话是服务器那 3M 出口，再下一份纯属浪费
+                    if cache_enabled {
+                        spawn_prefetch(
+                            shared.state.http.clone(),
+                            info.url.clone(),
+                            headers.clone(),
+                            ext.clone(),
+                            id.clone(),
+                            cache_limit_mb,
+                        );
+                    }
+                    return forward_audio(response);
+                }
                 _ => {
                     // 直连失败（链接过期 / 那台 CDN 不认这台机器）→ 回退服务器中转
                 }

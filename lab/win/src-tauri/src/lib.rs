@@ -1,3 +1,4 @@
+mod cache;
 mod commands;
 mod config;
 mod gateway;
@@ -49,6 +50,7 @@ pub fn run() {
             let settings_path = config_dir.join("settings.json");
             let base_url = config::load_base_url(&settings_path);
             let api_key = config::load_api_key().unwrap_or_default();
+            let (cache_enabled, cache_limit_mb) = config::load_cache(&settings_path);
 
             // 不自动跟随重定向：音频链路上 3xx 必须自己跟，才能把 Referer / Cookie
             // 带到跳转后的地址（reqwest 默认会丢掉这些头）。
@@ -59,7 +61,12 @@ pub fn run() {
                 .map_err(|error| format!("创建 HTTP 客户端失败：{error}"))?;
 
             let state = Arc::new(AppState {
-                config: RwLock::new(config::ServerConfig { base_url, api_key }),
+                config: RwLock::new(config::ServerConfig {
+                    base_url,
+                    api_key,
+                    cache_enabled,
+                    cache_limit_mb,
+                }),
                 http,
                 direct_cache: Mutex::new(HashMap::new()),
             });
@@ -95,6 +102,10 @@ pub fn run() {
             commands::clear_api_key,
             commands::open_url,
             commands::apply_window_theme,
+            commands::cache_report,
+            commands::set_cache_enabled,
+            commands::set_cache_limit,
+            commands::clear_audio_cache,
         ])
         .run(tauri::generate_context!())
         .expect("Tonicuisc 启动失败");

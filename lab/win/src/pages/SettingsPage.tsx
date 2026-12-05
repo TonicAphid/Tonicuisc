@@ -7,7 +7,8 @@ import {
   SignOutRegular,
   Speaker2Regular,
 } from '@fluentui/react-icons';
-import { dateTime } from '../lib/format';
+import { invoke } from '@tauri-apps/api/core';
+import { dateTime, formatBytes } from '../lib/format';
 import type { PlaybackMode } from '../types';
 import { useLibraryStore } from '../stores/library';
 import { useSessionStore } from '../stores/session';
@@ -27,6 +28,16 @@ const THEMES: Array<{ value: ThemeMode; label: string }> = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
 ];
+
+const CACHE_LIMITS = [256, 512, 1024, 2048];
+
+interface CacheReport {
+  count: number;
+  bytes: number;
+  path: string;
+  enabled: boolean;
+  limit_mb: number;
+}
 
 const STATUS_TEXT: Record<string, string> = {
   online: '已连接',
@@ -62,6 +73,7 @@ export default function SettingsPage() {
   const [latency, setLatency] = useState<number | null>(null);
   const [key, setKey] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
+  const [cache, setCache] = useState<CacheReport | null>(null);
 
   useEffect(() => {
     setUrl(baseUrl);
@@ -70,6 +82,34 @@ export default function SettingsPage() {
   useEffect(() => {
     if (authenticated) void refreshDevices();
   }, [authenticated, refreshDevices]);
+
+  useEffect(() => {
+    void refreshCache();
+  }, []);
+
+  const refreshCache = async () => {
+    try {
+      setCache(await invoke<CacheReport>('cache_report'));
+    } catch {
+      // 网关还没起来的时候读不到，忽略即可
+    }
+  };
+
+  const toggleCache = async (enabled: boolean) => {
+    await invoke('set_cache_enabled', { enabled }).catch(() => {});
+    await refreshCache();
+  };
+
+  const changeCacheLimit = async (mb: number) => {
+    await invoke('set_cache_limit', { mb }).catch(() => {});
+    await refreshCache();
+  };
+
+  const clearCache = async () => {
+    await invoke('clear_audio_cache').catch(() => {});
+    toast('缓存已清空', 'success');
+    await refreshCache();
+  };
 
   const applyUrl = async () => {
     const trimmed = url.trim();
@@ -235,6 +275,54 @@ export default function SettingsPage() {
                   {item.label}
                 </button>
               ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-row">
+          <div className="settings-main">
+            <div className="settings-label">
+              <ArrowSyncRegular style={{ marginRight: 6, verticalAlign: -2 }} />
+              音频缓存
+            </div>
+            <div className="settings-desc">
+              边听边存，下次直接从本地起播，弱网或断网也能听；存放在安装目录下的 temp。
+              {cache ? ` 当前已缓存 ${cache.count} 首 · ${formatBytes(cache.bytes)}` : ''}
+            </div>
+            <div className="segmented" style={{ marginTop: 10 }}>
+              <button
+                className={`segment ${cache?.enabled ? 'active' : ''}`}
+                onClick={() => void toggleCache(true)}
+              >
+                开启
+              </button>
+              <button
+                className={cache && !cache.enabled ? 'segment active' : 'segment'}
+                onClick={() => void toggleCache(false)}
+              >
+                关闭
+              </button>
+            </div>
+            {cache?.enabled ? (
+              <div className="segmented" style={{ marginTop: 8 }}>
+                {CACHE_LIMITS.map((size) => (
+                  <button
+                    key={size}
+                    className={`segment ${cache.limit_mb === size ? 'active' : ''}`}
+                    onClick={() => void changeCacheLimit(size)}
+                  >
+                    {size} MB
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="inline-row" style={{ marginTop: 10, alignItems: 'center' }}>
+              <button className="btn" onClick={() => void clearCache()} disabled={!cache || cache.count === 0}>
+                清除缓存
+              </button>
+              <span className="settings-desc" style={{ margin: 0 }}>
+                {cache?.path ?? ''}
+              </span>
             </div>
           </div>
         </section>
