@@ -36,9 +36,21 @@ public final class AudioPlayer {
     /// 服务器地址 / API Key 变了以后由 `AppSession` 更新。
     public var api: TonicAPI
 
+    /// 磁盘缓存。由 `AppSession` 注入，关掉开关只是不再往下存，已存好的照样放本地。
+    public var cache: AudioCache?
+    public var cacheWritesEnabled = true
+
+    /// 已经缓冲到第几秒，进度条上的灰条用它。
+    public private(set) var buffered: TimeInterval = 0
+
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
+    /// 被打断前是不是在播：系统允许恢复时才自动接着放。
+    @ObservationIgnored private var wasPlayingBeforeInterruption = false
+    /// 上次回写控制中心的位置，用来做 3 秒一次的校正。
+    @ObservationIgnored private var lastNowPlayingSync: TimeInterval = 0
     private var loadTask: Task<Void, Never>?
     /// 本轮已经听了多少秒，切歌 / 暂停时上报给 `/api/listen`。
     private var listenedSeconds: TimeInterval = 0
@@ -115,6 +127,12 @@ public final class AudioPlayer {
         return min(max(elapsed / duration, 0), 1)
     }
 
+    /// 缓冲进度（灰条）。播本地文件时就是 100%。
+    public var bufferedProgress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(buffered / duration, 0), 1)
+    }
+
     public var modeSymbol: String {
         switch mode {
         case .sequential: return "arrow.right"
@@ -142,8 +160,23 @@ public final class AudioPlayer {
             play: { [weak self] in self?.resume() },
             pause: { [weak self] in self?.pause() },
             next: { [weak self] in self?.next() },
-            previous: { [weak self] in self?.previous() }
+            previous: { [weak self] in self?.previous() },
+            seek: { [weak self] position in self?.seek(to: position) }
         )
+
+        #if os(iOS)
+        // 来电 / 别的 App 抢走音频：系统会自己停掉播放，但我们的 state 不会跟着变，
+        // 界面就一直显示「正在播放」。这里把两边对上，并在系统允许时恢复。
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            MainActor.assumeIsolated {
+                self?.handleInterruption(note)
+            }
+        }
+        #endif
     }
 
     // MARK: - 播放入口
@@ -183,11 +216,8 @@ public final class AudioPlayer {
     }
 
     public func previous() {
-        // 播了一会儿再点「上一首」，直觉是先回到开头，而不是直接跳走。
-        if elapsed > 3, player.currentItem != nil {
-            seek(to: 0)
-            return
-        }
+        // 以前这里有个「播过 3 秒就先跳回开头」的常规做法，实际用起来很气人：
+        // 想切上一首，结果这首歌从头又来一遍。改成永远走上一首。
         flushListen()
         guard queue.retreat(force: true) != nil else { return }
         startCurrent()
@@ -227,6 +257,7 @@ public final class AudioPlayer {
         state = .idle
         elapsed = 0
         duration = 0
+        buffered = 0
         NowPlayingCenter.clear()
     }
 
@@ -244,6 +275,11 @@ public final class AudioPlayer {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
+        }
+        buffered = 0
         NowPlayingCenter.clear()
     }
 
@@ -279,7 +315,17 @@ public final class AudioPlayer {
         state = .preparing
 
         let api = self.api
+        let cache = self.cache
+        let writesEnabled = cacheWritesEnabled
+
         loadTask = Task { [weak self] in
+            // 先看本地：存过就直接放文件，弱网 / 断网都不怕
+            if let cache, let local = await cache.file(for: song.id, ext: song.ext) {
+                guard let self, !Task.isCancelled else { return }
+                self.load(local, headers: [:])
+                return
+            }
+
             var source: PlaybackSource?
             do {
                 source = try await api.playbackSource(for: song.id)
@@ -294,6 +340,17 @@ public final class AudioPlayer {
 
             if let source {
                 self.load(source.url, headers: source.headers)
+                // 播放是流式的，缓存只跟在后面捡一份，不挡播放
+                if let cache, writesEnabled {
+                    Task.detached(priority: .utility) {
+                        await cache.download(
+                            songID: song.id,
+                            ext: source.ext.isEmpty ? song.ext : source.ext,
+                            from: source.url,
+                            headers: source.headers
+                        )
+                    }
+                }
             } else if let fallback = api.streamURL(for: song.id) {
                 // 中转流也必须带 key：`/api/stream` 不在服务端的 PUBLIC_PATHS 里，
                 // 少了这个头就是 401，而 AVPlayer 对 401 的表现是「静默不出声」。
@@ -327,7 +384,11 @@ public final class AudioPlayer {
         player.replaceCurrentItem(with: item)
         activateAudioSession()
         player.play()
-        state = .playing
+        // 不要直接置 .playing：这时候还在缓冲，控制中心会以为已经在放，
+        // 进度条自己往前走一截，和真实声音对不上。等 timeControlStatus 变 playing 再说。
+        state = .preparing
+        buffered = 0
+        lastNowPlayingSync = 0
         updateNowPlaying()
         reportHistory()
         Log.player.info("开始播放 \(self.queue.current?.name ?? "", privacy: .public)")
@@ -375,6 +436,9 @@ public final class AudioPlayer {
     }
 
     private func handleTick(_ time: CMTime) {
+        syncTransportState()
+        updateBuffered()
+
         let seconds = time.seconds
         guard seconds.isFinite, seconds >= 0 else { return }
 
@@ -401,6 +465,45 @@ public final class AudioPlayer {
         if let itemDuration = player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
             duration = itemDuration
         }
+
+        // 每 3 秒回写一次真实位置：缓冲卡住时系统会按 rate 自己插值把进度条往前推，
+        // 不校正就会「越走越远」。
+        if seconds - lastNowPlayingSync >= 3 {
+            lastNowPlayingSync = seconds
+            updateNowPlaying()
+        }
+    }
+
+    /// 以 AVPlayer 的 `timeControlStatus` 为准校正 UI 状态。
+    ///
+    /// 这同时兜住了「系统把播放暂停了但 App 不知道」：来电、Siri、别的 App 抢音频时，
+    /// AVPlayer 自己会停，状态变成 .paused，这里把 state 跟上。
+    private func syncTransportState() {
+        switch player.timeControlStatus {
+        case .playing where state != .playing:
+            state = .playing
+            updateNowPlaying()
+        case .paused where state == .playing:
+            state = .paused
+            flushListen()
+            updateNowPlaying()
+        default:
+            break
+        }
+    }
+
+    private func updateBuffered() {
+        guard let item = player.currentItem else {
+            buffered = 0
+            return
+        }
+        let end = item.loadedTimeRanges
+            .map(\.timeRangeValue.end.seconds)
+            .filter { $0.isFinite }
+            .max() ?? 0
+        if end > buffered {
+            buffered = end
+        }
     }
 
     /// 上报听歌时长。服务端按设备限速，失败就算了——统计不该影响播放。
@@ -426,6 +529,32 @@ public final class AudioPlayer {
             artworkURL: queue.current?.coverURL
         )
     }
+
+    #if os(iOS)
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                pause()
+                Log.player.info("音频被打断，已暂停")
+            }
+        case .ended:
+            let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+                .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
+            if options.contains(.shouldResume), wasPlayingBeforeInterruption {
+                resume()
+            }
+            wasPlayingBeforeInterruption = false
+        @unknown default:
+            break
+        }
+    }
+    #endif
 
     private func activateAudioSession() {
         #if os(iOS)

@@ -15,6 +15,7 @@ struct SettingsView: View {
         Form {
             serverSection
             playbackSection
+            cacheSection
             if session.isAuthenticated {
                 devicesSection
             }
@@ -28,6 +29,51 @@ struct SettingsView: View {
             if session.isAuthenticated {
                 await session.refreshAccount()
             }
+            await session.refreshCacheStats()
+        }
+    }
+
+    // MARK: - 缓存
+
+    private var cacheSection: some View {
+        Section {
+            Toggle(
+                "边听边存",
+                isOn: Binding(
+                    get: { session.preferences.audioCacheEnabled },
+                    set: { session.setCacheEnabled($0) }
+                )
+            )
+
+            if session.preferences.audioCacheEnabled {
+                Picker(
+                    "上限",
+                    selection: Binding(
+                        get: { session.preferences.audioCacheLimitMB },
+                        set: { session.setCacheLimit($0) }
+                    )
+                ) {
+                    ForEach(Preferences.cacheLimitChoices, id: \.self) { size in
+                        Text("\(size) MB").tag(size)
+                    }
+                }
+            }
+
+            HStack {
+                Text("已缓存")
+                Spacer()
+                Text(session.cacheStatsText)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button("清除缓存", role: .destructive) {
+                session.clearCache()
+            }
+        } header: {
+            Text("缓存")
+        } footer: {
+            Text("播放仍是边下边听，缓存只是顺手存一份；下次直接从本地起播，弱网、断网也能接着听。")
+                .font(.caption)
         }
     }
 

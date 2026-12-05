@@ -1,0 +1,149 @@
+import Foundation
+
+/// 音频磁盘缓存。
+///
+/// 播放方式没变：仍然是 AVPlayer 直接播网络流，拉一段听一段（边下边播）。
+/// 缓存只在旁边捡一份——同一首歌拉完就落盘，下次直接从文件播，
+/// 弱网、断网、来回拖进度都稳。
+///
+/// 为什么不用 `AVAssetResourceLoaderDelegate` 自己接管 Range：那要手算字节区间、
+/// 还要跟 seek 抢顺序，写错一点拖动就废了。让系统照常流式播、缓存旁路写，
+/// 两边互不干扰，出错也不会把播放带崩。
+public actor AudioCache {
+    public struct Stats: Sendable, Equatable {
+        public var count: Int
+        public var bytes: Int64
+
+        public init(count: Int = 0, bytes: Int64 = 0) {
+            self.count = count
+            self.bytes = bytes
+        }
+
+        public var megabytes: Double {
+            Double(bytes) / 1024 / 1024
+        }
+    }
+
+    private let directory: URL
+    private var limitBytes: Int64
+    /// 正在下载的歌，避免同一首重复拉。
+    private var running: Set<String> = []
+
+    public init(directory: URL, limitBytes: Int64) {
+        self.directory = directory
+        self.limitBytes = max(limitBytes, 0)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    /// `Caches/AudioCache`：系统在存储紧张时会自己回收，正好符合缓存的定位。
+    public static func defaultDirectory() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appending(path: "AudioCache", directoryHint: .isDirectory)
+    }
+
+    public func setLimit(bytes: Int64) {
+        limitBytes = max(bytes, 0)
+        evictIfNeeded()
+    }
+
+    /// 命中就返回本地文件。顺手刷一下 mtime，淘汰时按最久没用过的先删。
+    public func file(for songID: String, ext: String) -> URL? {
+        let url = fileURL(songID: songID, ext: ext)
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size > 64 * 1024 else {
+            // 空文件 / 半截文件（下载中途被杀）直接扔掉，不然会「命中」却放不出声
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.removeItem(at: url)
+            }
+            return nil
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return url
+    }
+
+    /// 后台把整首拉下来。已经有文件 / 正在下载就跳过。
+    public func download(songID: String, ext: String, from url: URL, headers: [String: String]) async {
+        let target = fileURL(songID: songID, ext: ext)
+        guard !FileManager.default.fileExists(atPath: target.path), !running.contains(songID) else { return }
+
+        running.insert(songID)
+        defer { running.remove(songID) }
+
+        var request = URLRequest(url: url)
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+
+        do {
+            let (temp, response) = try await URLSessionProvider.shared.download(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+            // 音源偶尔会 200 返回一张错误页，别把它当音频存下来
+            if let mime = http.mimeType, mime.hasPrefix("text/") { return }
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.moveItem(at: temp, to: target)
+            evictIfNeeded()
+        } catch {
+            Log.network.info("缓存下载失败：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public func stats() -> Stats {
+        let files = contents()
+        var total: Int64 = 0
+        for url in files {
+            total += size(of: url)
+        }
+        return Stats(count: files.count, bytes: total)
+    }
+
+    public func clear() {
+        for url in contents() {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: - 内部
+
+    private func contents() -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+    }
+
+    private func size(of url: URL) -> Int64 {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        return Int64(bytes)
+    }
+
+    private func modifiedAt(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+    }
+
+    private func evictIfNeeded() {
+        guard limitBytes > 0 else { return }
+        var files = contents()
+        var total = files.reduce(Int64(0)) { $0 + size(of: $1) }
+        guard total > limitBytes else { return }
+
+        files.sort { modifiedAt($0) < modifiedAt($1) }
+        for url in files where total > limitBytes {
+            let bytes = size(of: url)
+            if (try? FileManager.default.removeItem(at: url)) != nil {
+                total -= bytes
+            }
+        }
+    }
+
+    private func fileURL(songID: String, ext: String) -> URL {
+        // song id 形如 `kuwo:1234`，冒号在文件系统里不安全，统一换成下划线
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let safe = songID
+            .components(separatedBy: allowed.inverted)
+            .joined(separator: "_")
+        let name = ext.isEmpty ? safe : "\(safe).\(ext)"
+        return directory.appending(path: name)
+    }
+}

@@ -6,17 +6,26 @@ public struct Preferences: Sendable, Equatable {
     public var serverAddress: String
     public var playbackMode: PlaybackMode
     public var recentSearches: [String]
+    /// 边听边存（弱网 / 断网时靠它）
+    public var audioCacheEnabled: Bool
+    /// 缓存上限，单位 MB
+    public var audioCacheLimitMB: Int
 
     public static let maximumRecentSearches = 10
+    public static let cacheLimitChoices = [256, 512, 1024, 2048]
 
     public init(
         serverAddress: String = ServerAddress.defaultAddress,
         playbackMode: PlaybackMode = .sequential,
-        recentSearches: [String] = []
+        recentSearches: [String] = [],
+        audioCacheEnabled: Bool = true,
+        audioCacheLimitMB: Int = 512
     ) {
         self.serverAddress = serverAddress
         self.playbackMode = playbackMode
         self.recentSearches = recentSearches
+        self.audioCacheEnabled = audioCacheEnabled
+        self.audioCacheLimitMB = audioCacheLimitMB
     }
 
     /// 把一个关键词插到历史最前面：去重、限长。
@@ -44,18 +53,31 @@ public enum PreferencesStorage {
         static let serverAddress = "tonic.preferences.serverAddress"
         static let playbackMode = "tonic.preferences.playbackMode"
         static let recentSearches = "tonic.preferences.recentSearches"
+        static let cacheEnabled = "tonic.preferences.cacheEnabled"
+        static let cacheLimit = "tonic.preferences.cacheLimitMB"
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> Preferences {
         let address = defaults.string(forKey: Key.serverAddress) ?? ServerAddress.defaultAddress
         let mode = PlaybackMode(rawValue: defaults.string(forKey: Key.playbackMode) ?? "") ?? .sequential
         let searches = defaults.stringArray(forKey: Key.recentSearches) ?? []
-        return Preferences(serverAddress: address, playbackMode: mode, recentSearches: searches)
+        // object(forKey:) 才能区分「没设过」和「设成 false」，不然默认值会被读成关
+        let cacheEnabled = defaults.object(forKey: Key.cacheEnabled) as? Bool ?? true
+        let cacheLimit = defaults.object(forKey: Key.cacheLimit) as? Int ?? 512
+        return Preferences(
+            serverAddress: address,
+            playbackMode: mode,
+            recentSearches: searches,
+            audioCacheEnabled: cacheEnabled,
+            audioCacheLimitMB: cacheLimit
+        )
     }
 
     public static func save(_ preferences: Preferences, to defaults: UserDefaults = .standard) {
         defaults.set(preferences.serverAddress, forKey: Key.serverAddress)
         defaults.set(preferences.playbackMode.rawValue, forKey: Key.playbackMode)
         defaults.set(preferences.recentSearches, forKey: Key.recentSearches)
+        defaults.set(preferences.audioCacheEnabled, forKey: Key.cacheEnabled)
+        defaults.set(preferences.audioCacheLimitMB, forKey: Key.cacheLimit)
     }
 }

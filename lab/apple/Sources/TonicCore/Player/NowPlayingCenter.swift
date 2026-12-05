@@ -23,7 +23,8 @@ enum NowPlayingCenter {
         play: @escaping @MainActor () -> Void,
         pause: @escaping @MainActor () -> Void,
         next: @escaping @MainActor () -> Void,
-        previous: @escaping @MainActor () -> Void
+        previous: @escaping @MainActor () -> Void,
+        seek: @escaping @MainActor (TimeInterval) -> Void
     ) {
         let center = MPRemoteCommandCenter.shared()
 
@@ -54,6 +55,18 @@ enum NowPlayingCenter {
             Task { @MainActor in previous() }
             return .success
         }
+
+        // 控制中心 / 锁屏上拖进度
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.addTarget { event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let position = event.positionTime
+            Task { @MainActor in seek(position) }
+            return .success
+        }
     }
 
     static func update(
@@ -74,7 +87,9 @@ enum NowPlayingCenter {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            // 默认速率要写，否则系统拿上一次的 rate 去插值，进度条会乱走
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
         if let artist, !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
         if let album, !album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = album }
@@ -134,7 +149,8 @@ enum NowPlayingCenter {
         play: @escaping @MainActor () -> Void,
         pause: @escaping @MainActor () -> Void,
         next: @escaping @MainActor () -> Void,
-        previous: @escaping @MainActor () -> Void
+        previous: @escaping @MainActor () -> Void,
+        seek: @escaping @MainActor (TimeInterval) -> Void
     ) {}
 
     static func update(

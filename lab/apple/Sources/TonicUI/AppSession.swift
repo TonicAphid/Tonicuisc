@@ -25,6 +25,9 @@ public final class AppSession {
     public let deviceLogin: DeviceLogin
     public let search: SearchModel
     public let library: LibraryModel
+    /// 音频磁盘缓存（边听边存）
+    public let cache: AudioCache
+    public private(set) var cacheStats: AudioCache.Stats = .init()
     /// 只在模块内用（播放页的歌词），不对外暴露。
     let lyrics: LyricsModel
 
@@ -48,11 +51,19 @@ public final class AppSession {
         self.preferences = preferences
         self.api = api
         self.isAuthenticated = !(credentials.load()?.apiKey ?? "").isEmpty
+        self.cache = AudioCache(
+            directory: AudioCache.defaultDirectory(),
+            limitBytes: Int64(preferences.audioCacheLimitMB) * 1024 * 1024
+        )
         self.player = AudioPlayer(api: api, mode: preferences.playbackMode)
         self.deviceLogin = DeviceLogin(api: api, credentials: credentials)
         self.search = SearchModel(api: api)
         self.library = LibraryModel(api: api)
         self.lyrics = LyricsModel(api: api)
+
+        // 所有存储属性都就位了，现在才动 player 的内部状态
+        self.player.cache = self.cache
+        self.player.cacheWritesEnabled = preferences.audioCacheEnabled
     }
 
     // MARK: - 生命周期
@@ -152,6 +163,40 @@ public final class AppSession {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    // MARK: - 缓存
+
+    public func setCacheEnabled(_ enabled: Bool) {
+        preferences.audioCacheEnabled = enabled
+        PreferencesStorage.save(preferences)
+        player.cacheWritesEnabled = enabled
+    }
+
+    public func setCacheLimit(_ megabytes: Int) {
+        preferences.audioCacheLimitMB = megabytes
+        PreferencesStorage.save(preferences)
+        Task {
+            await cache.setLimit(bytes: Int64(megabytes) * 1024 * 1024)
+            await refreshCacheStats()
+        }
+    }
+
+    public func refreshCacheStats() async {
+        cacheStats = await cache.stats()
+    }
+
+    public func clearCache() {
+        Task {
+            await cache.clear()
+            await refreshCacheStats()
+        }
+    }
+
+    public var cacheStatsText: String {
+        let megabytes = cacheStats.megabytes
+        let size = megabytes >= 100 ? String(format: "%.0f MB", megabytes) : String(format: "%.1f MB", megabytes)
+        return "\(cacheStats.count) 首 · \(size)"
     }
 
     // MARK: - 播放模式
