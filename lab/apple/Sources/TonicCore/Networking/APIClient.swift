@@ -22,6 +22,20 @@ public enum URLSessionProvider {
         configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
         return URLSession(configuration: configuration)
     }()
+
+    /// 整首缓存下载专用会话。
+    ///
+    /// 不能复用 `shared`：那个 `timeoutIntervalForResource = 120` 是给接口留的，
+    /// 慢网下一首 30MB 的歌根本下不完 120 秒，缓存就会「明明听了却没存上」。
+    public static let download: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30 * 60
+        configuration.waitsForConnectivity = true
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
+        return URLSession(configuration: configuration)
+    }()
 }
 
 /// 一层薄薄的 URLSession 封装：拼 URL、带 `X-API-Key`、把错误统一成 `APIError`。

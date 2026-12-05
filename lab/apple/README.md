@@ -123,12 +123,26 @@ git push -u origin main
 注意 `project.yml` 是工程文件的源、`.xcodeproj` 是生成物（已在 `.gitignore` 里），
 CI 上会 `xcodegen generate` 现生成。
 
+## 播放取址顺序
+
+一首歌的地址按这个顺序找，前一步成功就不走后面：
+
+1. **本机缓存**（`Caches/AudioCache`）——断网也能放，秒开
+2. **直链** `/api/url` → CDN——只有这条是纯 P2P 式的「拉一段放一段」，起播最快
+3. **服务端缓存** `/api/cache/{id}`——直链过期 / 403 时兜底，比中转快
+4. **中转** `/api/stream?relay=1`——都挂了才用，占服务器出口
+
+> 服务端缓存**故意排在直链之后**：它虽然也支持 Range，但瓶颈通常是服务器那点出口带宽，
+> 放在前面会让起播变慢、进度条也爬得慢。服务端自己的 README 也是这个建议。
+
+边听边存跟着 1、2、3 走（第 4 步不存，免得同一首歌走两遍出口带宽）。
+
 ## 还没做（按优先级）
 
 1. 歌单 / 推荐 / 听歌热力图（`/api/playlists`、`/api/recommend`、`/api/stats/*`）
-2. 下载与离线缓存（需要把 `AVURLAsset` 换成 `AVAssetDownloadTask`）
-3. 封面磁盘缓存（现在用 `AsyncImage`，只有内存缓存）
-4. macOS 菜单栏 Now Playing、App 图标、本地化资源（目前没有 asset catalog）
+2. 主动离线下载（现在只有「听过就存」的边听边存，没有「提前下载整张歌单」）
+3. 封面磁盘缓存（现在 `CoverImages` 只有 NSCache 内存缓存）
+4. macOS 菜单栏 Now Playing、本地化资源
 
 ## 几个刻意的取舍
 

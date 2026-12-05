@@ -56,6 +56,8 @@ public final class AudioPlayer {
     @ObservationIgnored private var lastNowPlayingSync: TimeInterval = 0
     /// 上次写进控制中心的歌词，变了才重写——不然每 0.25 秒刷一次太费。
     @ObservationIgnored private var lastPushedLyric: String?
+    /// 当前放的是本机文件：整首已在盘上，缓冲条直接给满。
+    @ObservationIgnored private var isLocalFile = false
     private var loadTask: Task<Void, Never>?
     /// 本轮已经听了多少秒，切歌 / 暂停时上报给 `/api/listen`。
     private var listenedSeconds: TimeInterval = 0
@@ -319,70 +321,86 @@ public final class AudioPlayer {
         duration = TimeInterval(max(song.durationSeconds, 0))
         state = .preparing
 
-        let api = self.api
-        let cache = self.cache
-        let writesEnabled = cacheWritesEnabled
-
         loadTask = Task { [weak self] in
-            // 先看本机：存过就直接放文件，弱网 / 断网都不怕
-            if let cache, let local = await cache.file(for: song.id, ext: song.ext) {
-                guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled else { return }
+
+            // ① 本机：存过就直接放文件，弱网 / 断网都不怕
+            if let cache = self.cache, let local = await cache.file(for: song.id, ext: song.ext) {
+                guard !Task.isCancelled else { return }
                 self.load(local, headers: [:])
                 return
             }
+            guard !Task.isCancelled else { return }
 
-            // 再看服务端：它本地已经有整首就不用解析直链，也不怕 CDN 链接过期
-            if let key = api.apiKey, !key.isEmpty {
-                let cached = await api.isServerCached(songID: song.id)
-                if cached {
-                    guard let self, !Task.isCancelled else { return }
-                    self.load(api.cachedStreamURL(for: song.id), headers: ["X-API-Key": key])
-                    return
-                }
-            }
-
+            // ② 直链：CDN 是唯一能「拉一段放一段」的路径，起播也最快。
+            //    服务端缓存同样支持 Range，但出口带宽通常才是瓶颈，所以它只用来兜底。
             var source: PlaybackSource?
             do {
-                source = try await api.playbackSource(for: song.id)
+                source = try await self.api.playbackSource(for: song.id)
             } catch is CancellationError {
                 return
             } catch {
-                // 直链拿不到（音源过期 / CDN 403）就走服务端中转，别让用户看到「播放失败」
-                Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
+                // 直链拿不到（音源过期 / CDN 403）就走服务端缓存 / 中转
+                Log.player.info("直链不可用，回退服务端缓存：\(error.localizedDescription, privacy: .public)")
             }
 
-            guard let self, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
 
             if let source {
                 self.load(source.url, headers: source.headers)
-                // 播放是流式的，缓存只跟在后面捡一份，不挡播放
-                if writesEnabled {
-                    if let cache {
-                        Task.detached(priority: .utility) {
-                            await cache.download(
-                                songID: song.id,
-                                ext: source.ext.isEmpty ? song.ext : source.ext,
-                                from: source.url,
-                                headers: source.headers
-                            )
-                        }
-                    }
+                // 播放照常流式，缓存只在旁边捡一份，不挡出声
+                self.store(song: song, url: source.url, headers: source.headers, ext: source.ext)
+                if self.cacheWritesEnabled {
                     // 顺手让服务端也存一份：下次别的设备（或换机）直接走 /api/cache
+                    let api = self.api
                     Task.detached(priority: .utility) {
                         await api.warmServerCache(songID: song.id)
                     }
                 }
-            } else if let fallback = api.streamURL(for: song.id) {
+                return
+            }
+
+            // ③ 服务端缓存：直链挂了，但服务器存过整首——比中转快，也不受 CDN 链接过期影响
+            let key = self.api.apiKey ?? ""
+            if !key.isEmpty {
+                let cached = await self.api.isServerCached(songID: song.id)
+                if cached {
+                    guard !Task.isCancelled else { return }
+                    let url = self.api.cachedStreamURL(for: song.id)
+                    let headers = ["X-API-Key": key]
+                    self.load(url, headers: headers)
+                    // 兜底路径也存一份本机，下次（哪怕断网）就不用再走服务端
+                    self.store(song: song, url: url, headers: headers, ext: song.ext)
+                    return
+                }
+            }
+
+            // ④ 中转
+            if let fallback = self.api.streamURL(for: song.id) {
                 // 中转流也必须带 key：`/api/stream` 不在服务端的 PUBLIC_PATHS 里，
                 // 少了这个头就是 401，而 AVPlayer 对 401 的表现是「静默不出声」。
+                // 这里不写本机缓存：中转已经是服务器出口的兜底，再拉一份就是双份上行。
                 var headers: [String: String] = [:]
-                if let key = api.apiKey, !key.isEmpty {
+                if !key.isEmpty {
                     headers["X-API-Key"] = key
                 }
                 self.load(fallback, headers: headers)
             } else {
                 self.state = .failed("无法获取播放地址")
             }
+        }
+    }
+
+    /// 边听边存：播放照常流式，这份只是旁边的副本，不参与出声。
+    ///
+    /// 直链和服务端缓存都存——用户要的是「听过的就能离线听」，
+    /// 所以不能因为这首歌是从哪儿来的就漏掉。
+    private func store(song: Song, url: URL, headers: [String: String], ext: String) {
+        guard cacheWritesEnabled, let cache else { return }
+        let songID = song.id
+        let resolvedExt = ext.isEmpty ? song.ext : ext
+        Task.detached(priority: .utility) {
+            await cache.download(songID: songID, ext: resolvedExt, from: url, headers: headers)
         }
     }
 
@@ -400,6 +418,7 @@ public final class AudioPlayer {
         }
         let asset = AVURLAsset(url: url, options: options)
 
+        isLocalFile = url.isFileURL
         let item = AVPlayerItem(asset: asset)
         observeEnd(of: item)
         player.replaceCurrentItem(with: item)
@@ -524,6 +543,11 @@ public final class AudioPlayer {
     private func updateBuffered() {
         guard let item = player.currentItem else {
             buffered = 0
+            return
+        }
+        // 本机文件整首都在盘上，`loadedTimeRanges` 有时报不全，别让灰条空着
+        if isLocalFile {
+            buffered = max(duration, buffered)
             return
         }
         let end = item.loadedTimeRanges

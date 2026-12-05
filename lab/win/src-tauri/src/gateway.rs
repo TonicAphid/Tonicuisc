@@ -399,24 +399,6 @@ async fn audio_proxy(
         }
     }
 
-    // 再看服务端：它本地已经有整首就不用解析直链，也不怕 CDN 链接过期。
-    // 这里不看缓存开关——读的是服务端已经存好的东西，不额外占带宽。
-    if server_cached(&shared.state, &id).await {
-        let (base, key) = snapshot(&shared.state).await;
-        if let Some(url) = endpoint(&base, "api/cache", &id) {
-            let headers = api_key_headers(&key);
-            if let Ok(response) =
-                send_follow(&shared.state.http, url.as_str(), &headers, range.as_deref()).await
-            {
-                if response.status().is_success() {
-                    // 服务端已经在发文件了，本机不再下一份，免得同一首歌走两遍出口
-                    return forward_audio(response);
-                }
-            }
-            // 刚好被淘汰 / 服务端暂时不可用 → 继续走直链
-        }
-    }
-
     if let Some(info) = direct_info(&shared.state, &id).await {
         if !info.url.is_empty() {
             let mut headers = HeaderMap::new();
@@ -463,6 +445,23 @@ async fn audio_proxy(
                 }
                 _ => {
                     // 直连失败（链接过期 / 那台 CDN 不认这台机器）→ 回退服务器中转
+                }
+            }
+        }
+    }
+
+    // 直链挂了（链接过期 / 那台 CDN 不认这台机器）→ 服务端缓存，最后才中转。
+    // 服务端缓存也支持 Range，但出口带宽通常才是瓶颈，所以只用来兜底。
+    if server_cached(&shared.state, &id).await {
+        let (base, key) = snapshot(&shared.state).await;
+        if let Some(url) = endpoint(&base, "api/cache", &id) {
+            let headers = api_key_headers(&key);
+            if let Ok(response) =
+                send_follow(&shared.state.http, url.as_str(), &headers, range.as_deref()).await
+            {
+                if response.status().is_success() {
+                    // 服务端已经在发文件了，本机不再下一份，免得同一首歌走两遍出口
+                    return forward_audio(response);
                 }
             }
         }
