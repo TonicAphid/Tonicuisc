@@ -56,6 +56,27 @@ final class LyricsModel {
         state = .idle
     }
 
+    /// 当前这一句的纯文本（控制中心 / CarPlay 第二行用）。
+    ///
+    /// 间奏返回 nil —— 那里本来就没字，控制中心显示三个点更奇怪。
+    /// token 之间的空格按 `spaceAfter` 补，和歌词页渲染保持一致
+    /// （英文逐词歌词不补空格会粘成一串）。
+    func currentLine(at time: TimeInterval) -> String? {
+        guard let index = timeline.index(at: time), timeline.rows.indices.contains(index) else {
+            return nil
+        }
+        let row = timeline.rows[index]
+        guard !row.isInterlude else { return nil }
+
+        var text = ""
+        for token in row.tokens {
+            text += token.text
+            if token.spaceAfter { text += " " }
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     private func fetch(songID: String) async {
         do {
             var lyrics = try await api.lyrics(for: songID)

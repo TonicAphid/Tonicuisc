@@ -66,7 +66,9 @@ public final class AppSession {
         self.player.cacheWritesEnabled = preferences.audioCacheEnabled
 
         // 控制中心 / CarPlay 的第二行显示当前这句歌词
-        self.player.lyricProvider = { [weak self] in
+        // 返回类型写死成 String?：闭包是可选类型，不标的话编译器会把 `return nil`
+        // 当成「返回 String」直接报错。
+        self.player.lyricProvider = { [weak self] () -> String? in
             guard let self else { return nil }
             return self.lyrics.currentLine(at: self.player.elapsed)
         }
