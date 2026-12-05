@@ -65,6 +65,25 @@ public struct APIClient: Sendable {
         _ = try await send(.post, path: path, query: [], body: try encode(body))
     }
 
+    /// 无请求体的 POST（比如 `/api/cache/{id}` 这种「触发一下」的接口）。
+    public func post(_ path: String) async throws {
+        _ = try await send(.post, path: path, query: [], body: nil)
+    }
+
+    /// HEAD，只拿状态码。404 / 409 在这里都是**正常答案**，所以不抛错，出错返回 nil。
+    public func headStatus(_ path: String) async -> Int? {
+        guard let url = try? makeURL(path: path, query: []) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.setValue(AppInfo.userAgent, forHTTPHeaderField: "User-Agent")
+        if let apiKey, !apiKey.isEmpty {
+            request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
+        }
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        return http.statusCode
+    }
+
     public func delete<T: Decodable>(_ path: String) async throws -> T {
         let data = try await send(.delete, path: path, query: [], body: nil)
         return try decode(data)

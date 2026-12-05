@@ -110,6 +110,24 @@ public struct TonicAPI: Sendable {
         return components.url ?? base
     }
 
+    /// 服务端本地是否已经有整首（HEAD，不拉数据）。
+    ///
+    /// 命中就可以直接播 `cachedStreamURL`：不用解析直链、也不怕 CDN 链接过期。
+    public func isServerCached(songID: String) async -> Bool {
+        await client.headStatus("/api/cache/\(songID)") == 200
+    }
+
+    /// 服务端缓存地址（命中时是个支持 Range 的普通文件响应）。
+    public func cachedStreamURL(for songID: String) -> URL {
+        client.baseURL.appending(path: "api/cache/\(songID)")
+    }
+
+    /// 让服务端顺手存一份。202 排队 / 200 已有 / 409 正在中转 / 404 不认识，
+    /// 都是正常答案，不该影响播放。
+    public func warmServerCache(songID: String) async {
+        try? await client.post("/api/cache/\(songID)")
+    }
+
     /// 增强歌词（逐字 + 翻译 + 罗马音）。`ready == false` 表示服务端还在抓，过两秒再问。
     public func lyrics(for songID: String) async throws -> EnhancedLyrics {
         try await client.get("/api/lyric/\(songID)", query: [URLQueryItem(name: "format", value: "enhanced")])

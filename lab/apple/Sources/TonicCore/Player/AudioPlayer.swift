@@ -324,11 +324,21 @@ public final class AudioPlayer {
         let writesEnabled = cacheWritesEnabled
 
         loadTask = Task { [weak self] in
-            // 先看本地：存过就直接放文件，弱网 / 断网都不怕
+            // 先看本机：存过就直接放文件，弱网 / 断网都不怕
             if let cache, let local = await cache.file(for: song.id, ext: song.ext) {
                 guard let self, !Task.isCancelled else { return }
                 self.load(local, headers: [:])
                 return
+            }
+
+            // 再看服务端：它本地已经有整首就不用解析直链，也不怕 CDN 链接过期
+            if let key = api.apiKey, !key.isEmpty {
+                let cached = await api.isServerCached(songID: song.id)
+                if cached {
+                    guard let self, !Task.isCancelled else { return }
+                    self.load(api.cachedStreamURL(for: song.id), headers: ["X-API-Key": key])
+                    return
+                }
             }
 
             var source: PlaybackSource?
@@ -346,14 +356,20 @@ public final class AudioPlayer {
             if let source {
                 self.load(source.url, headers: source.headers)
                 // 播放是流式的，缓存只跟在后面捡一份，不挡播放
-                if let cache, writesEnabled {
+                if writesEnabled {
+                    if let cache {
+                        Task.detached(priority: .utility) {
+                            await cache.download(
+                                songID: song.id,
+                                ext: source.ext.isEmpty ? song.ext : source.ext,
+                                from: source.url,
+                                headers: source.headers
+                            )
+                        }
+                    }
+                    // 顺手让服务端也存一份：下次别的设备（或换机）直接走 /api/cache
                     Task.detached(priority: .utility) {
-                        await cache.download(
-                            songID: song.id,
-                            ext: source.ext.isEmpty ? song.ext : source.ext,
-                            from: source.url,
-                            headers: source.headers
-                        )
+                        await api.warmServerCache(songID: song.id)
                     }
                 }
             } else if let fallback = api.streamURL(for: song.id) {
