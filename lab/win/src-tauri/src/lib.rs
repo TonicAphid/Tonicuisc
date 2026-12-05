@@ -21,6 +21,9 @@ pub struct AppState {
     pub config: RwLock<config::ServerConfig>,
     pub http: reqwest::Client,
     pub direct_cache: Mutex<HashMap<String, CachedDirect>>,
+    /// 服务端「本地有没有整首」的判定结果：(查询时刻, 是否命中)。
+    /// 命中记 5 分钟，未命中只记 30 秒——刚补过缓存就能尽快用上。
+    pub server_cache: Mutex<HashMap<String, (Instant, bool)>>,
 }
 
 /// 前端初始化时拿这个拼网关基址。
@@ -69,6 +72,7 @@ pub fn run() {
                 }),
                 http,
                 direct_cache: Mutex::new(HashMap::new()),
+                server_cache: Mutex::new(HashMap::new()),
             });
 
             let token = random_token();

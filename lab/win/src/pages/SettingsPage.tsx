@@ -286,7 +286,8 @@ export default function SettingsPage() {
               音频缓存
             </div>
             <div className="settings-desc">
-              边听边存，下次直接从本地起播，弱网或断网也能听；存放在安装目录下的 temp。
+              边听边存：本机存一份（弱网 / 断网也能听），同时让服务端也存一份，换设备直接走服务端缓存。
+              本机文件在安装目录下的 temp/audio。
               {cache ? ` 当前已缓存 ${cache.count} 首 · ${formatBytes(cache.bytes)}` : ''}
             </div>
             <div className="segmented" style={{ marginTop: 10 }}>

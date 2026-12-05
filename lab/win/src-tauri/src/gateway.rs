@@ -14,6 +14,9 @@ use tower_http::cors::CorsLayer;
 use crate::{AppState, CachedDirect};
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
+/// 服务端「有整首」的判定结果缓存：命中久一点，未命中短一点。
+const SERVER_HIT_TTL: Duration = Duration::from_secs(300);
+const SERVER_MISS_TTL: Duration = Duration::from_secs(30);
 const MAX_API_BODY: usize = 16 * 1024 * 1024;
 const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -59,6 +62,93 @@ fn authorized(shared: &Shared, token: &str) -> bool {
 async fn snapshot(state: &AppState) -> (String, String) {
     let config = state.config.read().await;
     (config.base_url.clone(), config.api_key.clone())
+}
+
+/// 拼 `{base}/{kind}/{id}`。基地址以 `/` 结尾时 `push` 会多留一个空段，
+/// 所以先 `pop_if_empty`，否则上游收到的是 `/api/url//...`。
+fn endpoint(base: &str, kind: &str, id: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(&format!("{}/{kind}/", base.trim_end_matches('/'))).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push(id.trim_start_matches('/'));
+    Some(url)
+}
+
+fn api_key_headers(key: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if !key.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(key) {
+            headers.insert(HeaderName::from_static("x-api-key"), value);
+        }
+    }
+    headers.insert(header::USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+    headers
+}
+
+/// 服务端本地有没有整首（`HEAD /api/cache/{id}`，只拿状态码，不拉数据）。
+///
+/// 结果记在内存里，避免 `<audio>` 每次 Range 请求都打一次 HEAD；
+/// 命中 5 分钟、未命中 30 秒——刚 POST 补过就能很快用上。
+async fn server_cached(state: &AppState, id: &str) -> bool {
+    if let Ok(cache) = state.server_cache.lock() {
+        if let Some((at, hit)) = cache.get(id) {
+            let ttl = if *hit { SERVER_HIT_TTL } else { SERVER_MISS_TTL };
+            if at.elapsed() < ttl {
+                return *hit;
+            }
+        }
+    }
+
+    let (base, key) = snapshot(state).await;
+    if base.is_empty() {
+        return false;
+    }
+    let Some(url) = endpoint(&base, "api/cache", id) else {
+        return false;
+    };
+    let mut builder = state.http.head(url).timeout(Duration::from_secs(8));
+    if !key.is_empty() {
+        builder = builder.header("X-API-Key", key);
+    }
+    let hit = matches!(
+        builder.send().await,
+        Ok(response) if response.status() == StatusCode::OK
+    );
+
+    if let Ok(mut cache) = state.server_cache.lock() {
+        cache.insert(id.to_string(), (Instant::now(), hit));
+    }
+    hit
+}
+
+/// 让服务端也存一份（后台跑，不挡播放）。
+///
+/// 202 排队 / 200 已有 / 409 正在中转 / 404 不认识，都算正常答案，
+/// 所以只对 200 记成「已命中」，其余不写缓存表。
+fn spawn_warm_server_cache(state: &Arc<AppState>, id: &str) {
+    let state = state.clone();
+    let id = id.to_string();
+    tokio::spawn(async move {
+        let (base, key) = snapshot(&state).await;
+        if base.is_empty() {
+            return;
+        }
+        let Some(url) = endpoint(&base, "api/cache", &id) else {
+            return;
+        };
+        let mut builder = state.http.post(url).timeout(Duration::from_secs(10));
+        if !key.is_empty() {
+            builder = builder.header("X-API-Key", key);
+        }
+        if let Ok(response) = builder.send().await {
+            if response.status() == StatusCode::OK {
+                if let Ok(mut cache) = state.server_cache.lock() {
+                    cache.insert(id, (Instant::now(), true));
+                }
+            }
+        }
+    });
 }
 
 // ------------------------------------------------------------------ 健康检查
@@ -302,10 +392,28 @@ async fn audio_proxy(
         (config.cache_enabled, config.cache_limit_mb)
     };
 
-    // 命中缓存就直接发本地文件：不用解析直链，断网也能听
+    // 命中本机缓存就直接发文件：不用解析直链，断网也能听
     if cache_enabled {
         if let Some((path, ext)) = find_cached(&id) {
             return serve_cached(&path, &ext, range.as_deref()).await;
+        }
+    }
+
+    // 再看服务端：它本地已经有整首就不用解析直链，也不怕 CDN 链接过期。
+    // 这里不看缓存开关——读的是服务端已经存好的东西，不额外占带宽。
+    if server_cached(&shared.state, &id).await {
+        let (base, key) = snapshot(&shared.state).await;
+        if let Some(url) = endpoint(&base, "api/cache", &id) {
+            let headers = api_key_headers(&key);
+            if let Ok(response) =
+                send_follow(&shared.state.http, url.as_str(), &headers, range.as_deref()).await
+            {
+                if response.status().is_success() {
+                    // 服务端已经在发文件了，本机不再下一份，免得同一首歌走两遍出口
+                    return forward_audio(response);
+                }
+            }
+            // 刚好被淘汰 / 服务端暂时不可用 → 继续走直链
         }
     }
 
@@ -348,6 +456,8 @@ async fn audio_proxy(
                             id.clone(),
                             cache_limit_mb,
                         );
+                        // 顺手让服务端也存一份：换设备（手机端 / 另一台电脑）下次直接走 /api/cache
+                        spawn_warm_server_cache(&shared.state, &id);
                     }
                     return forward_audio(response);
                 }
@@ -376,13 +486,7 @@ async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
     if base.is_empty() {
         return None;
     }
-    let mut url = reqwest::Url::parse(&format!("{}/api/url/", base.trim_end_matches('/'))).ok()?;
-    // 基地址以 `/` 结尾时，url 的 push 会保留这个空段并再补一个斜杠，
-    // 必须先 pop_if_empty，否则上游收到的是 `/api/url//...`。
-    url.path_segments_mut()
-        .ok()?
-        .pop_if_empty()
-        .push(id.trim_start_matches('/'));
+    let url = endpoint(&base, "api/url", id)?;
 
     let mut builder = state.http.get(url).timeout(Duration::from_secs(25));
     if !key.is_empty() {
@@ -415,27 +519,12 @@ async fn relay(state: &AppState, id: &str, range: Option<&str>) -> Response {
     if base.is_empty() {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "还没有配置服务器地址");
     }
-    let Ok(mut url) = reqwest::Url::parse(&format!(
-        "{}/api/stream/",
-        base.trim_end_matches('/')
-    )) else {
+    let Some(mut url) = endpoint(&base, "api/stream", id) else {
         return json_error(StatusCode::BAD_GATEWAY, "地址拼接失败");
     };
-    {
-        let Ok(mut segments) = url.path_segments_mut() else {
-            return json_error(StatusCode::BAD_GATEWAY, "地址拼接失败");
-        };
-        segments.pop_if_empty().push(id.trim_start_matches('/'));
-    }
     url.query_pairs_mut().append_pair("relay", "1");
 
-    let mut headers = HeaderMap::new();
-    if !key.is_empty() {
-        if let Ok(value) = HeaderValue::from_str(&key) {
-            headers.insert(HeaderName::from_static("x-api-key"), value);
-        }
-    }
-    headers.insert(header::USER_AGENT, HeaderValue::from_static(DEFAULT_UA));
+    let headers = api_key_headers(&key);
 
     match send_follow(&state.http, url.as_str(), &headers, range).await {
         Ok(response) => forward_audio(response),
