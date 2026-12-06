@@ -23,14 +23,19 @@ private enum LyricsLayout {
 
 /// 动态歌词，照着 Apple Music 做。
 ///
-/// **滚动与逐行级联波浪（独立物理引擎，不与手势打架）**
-/// 不用 `ScrollView` + `scrollTo`，也不用 SwiftUI 的 `.animation(.delay(...))`——后者把状态藏在黑盒动画里，
-/// 用户在波浪中途伸手滑歌词时会和隐式延迟动画「打架」（卡顿或瞬移）。
-/// 这里把每一行的位置拆成两层：`screenY(i) = anchorY + tops[i] - scrollPosition + waveOffset(i)`，
-/// 由 `LyricsMotionEngine` 在显示帧回调里统一驱动：
-/// - 播放换行 / 点选近处歌词时，可见行按顺序延迟启动各自独立的弹簧，形成「一行接一行往上涌」的 Apple Music 波浪；
-/// - 用户一旦触碰或拖动，`scrollPosition` 立刻 1:1 跟手，未走完的波浪延迟清零并平滑收敛，绝不跳变、绝不打架；
-/// - 静止时显示链路自动暂停，零 CPU 开销。
+/// **滚动模型：纯时间插值（没有弹簧积分、没有偏移累加）**
+/// 不用 `ScrollView` + `scrollTo`，也不用 SwiftUI 的 `.animation(.delay(...))`（状态藏在黑盒里，
+/// 用户中途伸手会和隐式动画打架）。每一行的屏幕位置是：
+///
+///     screenY(i) = anchorY + tops[i] - (目标滚动位置 + 拖动偏移 + lag(i))
+///     lag(i)     = 换行那一刻「它离目标还差多少」× (1 - ease(进度))
+///
+/// - 换行 / 点选时给每个可见行拍一张快照，动画**从当前实际位置**出发；
+/// - 进度只由「距这次换行过了多久」算出来，不积分、不累加，所以永远不会漂；
+/// - 每行按 rank 加一点延迟 → 「上面一行先走、下面一行接一行」；
+/// - 上一段动画没走完、或这一句唱不到 1 秒（快歌 / 说唱）时 `stepped = false`，
+///   所有行同时走，退化成整块平滑滚动，绝不叠浪；
+/// - 静止时帧循环自动停，零后台开销。
 ///
 /// **时间从哪来**
 /// 不用 `AudioPlayer.elapsed`（0.25 秒才跳一次）。当前行由 ~60Hz 的循环直接问 `AVPlayer`
@@ -41,7 +46,7 @@ private enum LyricsLayout {
 /// - 屏幕外的行不渲染（只留一个占位）；
 /// - 只有当前行和相邻一行的字才有「扫光」那一层，其余行是纯文字；
 /// - 整页不读 `elapsed`，只有当前行订阅它，所以不会每 0.25 秒整页重绘；
-/// - `LyricRowView` 实现了 `Equatable`，物理帧只更新 `.offset`，不重算文字排版。
+/// - `LyricRowView` 实现了 `Equatable`，动画帧只更新 `.offset`，不重算文字排版。
 struct LyricsScroller: View {
     let timeline: LyricsTimeline
     let player: AudioPlayer
@@ -237,14 +242,15 @@ struct LyricsScroller: View {
         return best
     }
 
-    /// 计算一次跳转前后会出现在屏幕（含上下缓冲区）里的行 id，只给它们挂物理波浪。
-    private func visibleRowIDs(tops: [CGFloat], fromPos: CGFloat, toPos: CGFloat) -> [Int] {
+    /// 计算一次跳转前后会出现在屏幕（含上下缓冲区）里的行 id，只给它们挂动画。
+    private func visibleRowIDs(tops: [CGFloat], toPos: CGFloat) -> [Int] {
         let anchorY = viewportHeight * Self.anchorRatio
-        let margin: CGFloat = 340
+        let margin: CGFloat = 320
         var ids: [Int] = []
         for row in timeline.rows {
             let rowHeight = estimatedHeight(of: row)
-            let y1 = anchorY + tops[row.id] - fromPos + motion.waveOffset(for: row.id)
+            // 现在的位置（含还没走完的滞后）和跳转后的位置，任意一边在屏幕附近都算可见
+            let y1 = anchorY + tops[row.id] - motion.scroll(for: row.id)
             let y2 = anchorY + tops[row.id] - toPos
             let vis1 = y1 + rowHeight > -margin && y1 < viewportHeight + margin
             let vis2 = y2 + rowHeight > -margin && y2 < viewportHeight + margin
@@ -258,7 +264,8 @@ struct LyricsScroller: View {
     @ViewBuilder
     private func rowView(_ row: LyricRow, tops: [CGFloat], width: CGFloat, height: CGFloat) -> some View {
         let anchorY = height * Self.anchorRatio
-        let screenY = anchorY + tops[row.id] - motion.scrollPosition + motion.waveOffset(for: row.id)
+        // 位置全部由引擎按时间算出来（目标 + 拖动偏移 + 这一行的滞后）
+        let screenY = anchorY + tops[row.id] - motion.scroll(for: row.id)
         let rowHeight = estimatedHeight(of: row)
         let isVisible = screenY + rowHeight > -300 && screenY < height + 300
         let relative = row.id - (currentIndex ?? -1)
@@ -403,35 +410,27 @@ struct LyricsScroller: View {
             return
         }
 
-        // 波浪负责「一行接一行」的结构感：即使系统开了「减弱动态效果」也要保留，
-        // 只走克制版（步进 ×0.65、临界阻尼不弹，见 `transitionTo` 的 `quiet` 参数）。
-        //
-        // 但波浪要么走得完才有意义：上一波浪还没落地、或者这一句本身只唱不到 1 秒
-        // （快歌 / 说唱），再叠一层级联会让下面几行被延迟反复「重新武装」、偏移累加，
-        // 最后被顶出屏幕消失、等慢下来又冒回来。这两种情况退回整块平滑弹簧，先跟上播放。
+        // 波浪要么走得完才有意义：上一段动画还没落地、或者这一句本身唱不到 1 秒
+        // （快歌 / 说唱），就让所有行同时走（整块平滑滚动），先跟上播放，绝不叠浪。
         let rows = timeline.rows
         let untilNextLine: TimeInterval = {
-            guard rows.indices.contains(new) else { return .infinity }
-            guard new + 1 < rows.count else { return .infinity }
+            guard rows.indices.contains(new), new + 1 < rows.count else { return .infinity }
             return rows[new + 1].start - rows[new].start
         }()
         let hasRoomForWave = untilNextLine >= 1.0
-        let shouldCascade = !motion.isWaving && hasRoomForWave && new != old && abs(new - old) <= 4
-        staggered = shouldCascade
+        let stepped = hasRoomForWave && !motion.isAnimating && new != old && abs(new - old) <= 4
+        staggered = stepped && !reduceMotion
         armStaggerReset()
         currentIndex = index
 
         let targetPos = tops[new]
-        let visible = visibleRowIDs(tops: tops, fromPos: motion.scrollPosition, toPos: targetPos)
-        motion.transitionTo(
-            targetPos: targetPos,
+        let visible = visibleRowIDs(tops: tops, toPos: targetPos)
+        motion.transition(
+            to: targetPos,
             oldIndex: old,
             newIndex: new,
             visibleRowIDs: visible,
-            cascade: shouldCascade,
-            response: 0.52,
-            dampingFraction: 0.80,
-            quiet: reduceMotion
+            stepped: stepped
         )
     }
 
@@ -572,10 +571,12 @@ struct LyricsScroller: View {
             let tops = rowTops()
             guard !tops.isEmpty else { return }
             let cur = min(currentIndex ?? 0, tops.count - 1)
+            let target = tops[cur]
+            let visible = visibleRowIDs(tops: tops, toPos: target)
             withAnimation(.easeOut(duration: 0.25)) {
                 isBrowsing = false
             }
-            motion.springScroll(to: tops[cur], response: 0.68, dampingFraction: 0.9)
+            motion.springScroll(to: target, visibleRowIDs: visible)
         }
     }
 
@@ -594,12 +595,11 @@ struct LyricsScroller: View {
             ? nearestRowIndex(to: motion.scrollPosition, tops: tops)
             : (currentIndex ?? row.id)
 
-        // 离得近的跳转带「一行接一行」的波浪；跳太远就整块弹簧平滑到位。
-        // 点选是用户主动操作，减弱动态效果时也保留级联（走克制版 `quiet`）；
-        // 但上一波浪还在飞的时候不级联，免得偏移叠起来。
+        // 离得近的跳转带「一行接一行」的波浪；跳太远就整块平滑到位。
+        // 上一段动画还在走时也整块走，保证绝不再叠。
         let distance = abs(row.id - oldRef)
-        let shouldCascade = !motion.isWaving && distance > 0 && distance <= 6
-        staggered = shouldCascade
+        let stepped = !motion.isAnimating && distance > 0 && distance <= 6
+        staggered = stepped && !reduceMotion
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
         seekLock = SeekLock(index: row.id, at: Date())
@@ -610,16 +610,14 @@ struct LyricsScroller: View {
         currentIndex = row.id
 
         let targetPos = tops[row.id]
-        let visible = visibleRowIDs(tops: tops, fromPos: motion.scrollPosition, toPos: targetPos)
-        motion.transitionTo(
-            targetPos: targetPos,
+        let visible = visibleRowIDs(tops: tops, toPos: targetPos)
+        motion.transition(
+            to: targetPos,
             oldIndex: oldRef,
             newIndex: row.id,
             visibleRowIDs: visible,
-            cascade: shouldCascade,
-            response: 0.50,
-            dampingFraction: 0.82,
-            quiet: reduceMotion
+            stepped: stepped,
+            duration: 0.40
         )
         // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
         // 那样高亮会先落回上一行、过一会儿再跳回来。
@@ -654,284 +652,248 @@ struct LyricsScroller: View {
     }
 }
 
-// MARK: - 滚动与逐行波浪物理引擎
+// MARK: - 滚动动画引擎（纯时间插值）
 
-/// 把「整体滚动位置」和「每一行的级联波浪偏移」拆开独立模拟：
-/// - `scrollPosition`：单调、唯一、随时可读的真实滚动位置（手拖、惯性、回位只改它）；
-/// - `rowWaves[rowID]`：每行自己的弹簧偏移 + 级联延迟（播放换行 / 近距点选时驱动「一行接一行」波浪）。
+/// 歌词滚动动画。
 ///
-/// 静止时自动停止显示链路，零后台开销；任何时刻用户伸手都能在精确像素位置无缝接管，绝不和动画打架。
+/// 上一版是「弹簧积分 + 每行偏移累加」：快歌里换行比动画还密时，下面几行会被
+/// 越推越远、掉出屏幕，等慢下来再弹回来。那套状态太多、不好控。这一版重写成
+/// **纯时间插值**，只有一份简单状态：
+///
+/// - 每行只存一个 `lag`（换行那一刻离目标还差多少像素）+ 延迟 + 时长；
+/// - 每帧位置 = `目标滚动位置 + 拖动偏移 + lag × (1 - ease(进度))`，
+///   进度只由「距这次换行过了多久」算出来，**不积分、不累加**，所以永远不会漂；
+/// - 换行时给每个可见行拍快照：`lag = 它现在显示在哪 - 新的目标`。
+///   动画从**当前实际位置**出发，任何时候再来一次换行都不会跳；
+/// - 每行带 `rank × waveStep` 的延迟 → 「上面一行先走、下面一行接一行」；
+///   `stepped = false` 时所有行同时走 → 快歌就是整块平滑滚动；
+/// - 手指拖动 / 惯性只是叠在目标位置上的 `browseOffset`，和动画完全解耦。
+///
+/// 想调手感只动「手感参数」那几个常量或 `ease`，不用碰状态机。
 @MainActor
 @Observable
 private final class LyricsMotionEngine {
-    struct RowWave {
-        var offset: CGFloat
-        var velocity: CGFloat
+    /// 一行在换行那一刻「还差多少像素没追上」。
+    private struct RowLag {
+        var lag: CGFloat
         var delay: Double
-        var response: Double
-        var dampingFraction: Double
+        var duration: Double
     }
 
-    private enum ScrollMode {
-        case idle
-        case dragging
-        case momentum(velocity: CGFloat, minPos: CGFloat, maxPos: CGFloat)
-        case springTo(target: CGFloat, velocity: CGFloat, response: Double, dampingFraction: Double)
-    }
+    /// 每帧更新的时间戳：body 调 `scroll(for:)` 会连带读它，SwiftUI 因此每帧重绘。
+    private(set) var now: TimeInterval = 0
+    /// 停稳后该停在哪（内容坐标）。
+    private(set) var targetScroll: CGFloat = 0
+    /// 手指拖动 / 惯性造成的临时偏移，叠在 `targetScroll` 上。
+    private(set) var browseOffset: CGFloat = 0
 
-    private(set) var scrollPosition: CGFloat = 0
-    private var rowWaves: [Int: RowWave] = [:]
+    @ObservationIgnored private var lags: [Int: RowLag] = [:]
+    @ObservationIgnored private var animationStartedAt: TimeInterval = 0
 
-    @ObservationIgnored private var scrollMode: ScrollMode = .idle
-    @ObservationIgnored private var dragStartPosition: CGFloat = 0
-    @ObservationIgnored private var lastFrameTime: TimeInterval?
+    // MARK: 拖动 / 惯性
+
+    @ObservationIgnored private var dragging = false
+    @ObservationIgnored private var coasting = false
+    @ObservationIgnored private var browseVelocity: CGFloat = 0
+    @ObservationIgnored private var dragStartOffset: CGFloat = 0
+    @ObservationIgnored private var browseMin: CGFloat = 0
+    @ObservationIgnored private var browseMax: CGFloat = .infinity
     @ObservationIgnored private var onMomentumFinished: (() -> Void)?
 
+    // MARK: 帧循环
+
+    @ObservationIgnored private var lastFrameAt: TimeInterval?
     #if os(iOS)
     @ObservationIgnored private var displayLink: CADisplayLink?
     #else
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     #endif
 
-    /// Apple Music 级联波浪节奏：
-    /// 第 1 步（刚唱完的行 → 新当前行）隔 100ms，之后下面每一行依次再顺延 120ms
-    /// 形成「上面一行先拉上去，剩下的一行接一行跟上来」的弹性波浪。
-    ///
-    /// 步进必须**明显小于**弹簧走完一行要用掉的时间（响应约 0.5s），每一行的位移才会被眼睛
-    /// 单独看见。旧值 75ms / 85ms 太密，相邻几行的弹簧几乎叠在一起，整块看上去就是一次平移，
-    /// 这正是「没有一行一行上来」的观感来源。
-    static let leadStepDelay: Double = 0.10
-    static let waveStepDelay: Double = 0.12
-    static let maxCascadeRank: Int = 7
+    // MARK: 手感参数（只改这里）
 
-    /// 减弱动态效果开启时仍然保留「一行接一行」的结构（它属于结构，不是装饰），
-    /// 只把步进和回弹收起来：节奏还在，但没有弹跳、也不拖尾巴。
-    static let reducedStepScale: Double = 0.65
+    /// 一次换行，单行从旧位置走到新位置要多久（秒）。
+    static let moveDuration: Double = 0.34
+    /// 波浪：相邻两行启动的时间差（秒）。
+    static let waveStep: Double = 0.09
+    /// 波浪最多排到第几行；再往下的行一起走，免得尾巴拖太长。
+    static let waveMaxRank: Int = 6
+    /// 每往后一行，动画时长再长一点，做出手风琴式的层次。
+    static let waveRankDuration: Double = 0.012
+    /// 过冲强度：0 = 纯缓出（不回弹），1.1 ≈ 轻微回弹。
+    static let overshoot: Double = 1.1
 
-    static func cascadeDelay(forRank rank: Int, reduced: Bool = false) -> Double {
-        let clamped = min(max(rank, 0), maxCascadeRank)
-        if clamped == 0 { return 0 }
-        let full = leadStepDelay + Double(clamped - 1) * waveStepDelay
-        return reduced ? full * reducedStepScale : full
+    init() {
+        now = Self.clock
+        animationStartedAt = now
     }
 
-    var isDragging: Bool {
-        if case .dragging = scrollMode { return true }
-        return false
+    private static var clock: TimeInterval {
+        #if os(iOS)
+        CACurrentMediaTime()
+        #else
+        Date.timeIntervalSinceReferenceDate
+        #endif
     }
 
-    var isCoasting: Bool {
-        if case .momentum = scrollMode { return true }
-        return false
+    // MARK: - 对外状态
+
+    /// 还有行没追上目标（正在动画）。快歌判断「上一段动画走没走完」用。
+    var isAnimating: Bool { !lags.isEmpty }
+    var isDragging: Bool { dragging }
+    var isCoasting: Bool { coasting }
+
+    /// 逻辑滚动位置（不含逐行滞后），用来算可见行、找最近行。
+    var scrollPosition: CGFloat { targetScroll + browseOffset }
+
+    /// 某一行此刻应该用的滚动位置：目标 + 拖动偏移 + 这一行自己的滞后。
+    func scroll(for rowID: Int) -> CGFloat {
+        let base = targetScroll + browseOffset
+        guard let row = lags[rowID] else { return base }
+        let elapsed = now - animationStartedAt - row.delay
+        let progress = min(max(elapsed / max(row.duration, 0.01), 0), 1)
+        return base + row.lag * CGFloat(1 - Self.ease(progress))
     }
 
-    /// 上一次的逐行波浪还没走完（还有延迟 / 回弹）。
-    ///
-    /// 快歌里换行可能比波浪还密：这时再叠一层级联，下面几行的延迟会被反复重新武装、
-    /// 偏移不断累加，表现就是「下面的歌词跟不上 → 被顶出屏幕消失 → 等慢下来又冒回来」。
-    /// 有波浪在飞时不要再级联，退回整块平滑弹簧。
-    var isWaving: Bool { !rowWaves.isEmpty }
+    /// 外观（缩放 / 透明度 / 模糊）的级联延迟：和位置波浪同一套节拍。
+    static func cascadeDelay(forRank rank: Int) -> Double {
+        Double(min(max(rank, 0), waveMaxRank)) * waveStep
+    }
 
-    func waveOffset(for rowID: Int) -> CGFloat {
-        rowWaves[rowID]?.offset ?? 0
+    /// 换行 / 点选：拍一张「从当前位置到新目标」的快照。
+    func transition(
+        to target: CGFloat,
+        oldIndex: Int,
+        newIndex: Int,
+        visibleRowIDs: [Int],
+        stepped: Bool,
+        duration: Double = LyricsMotionEngine.moveDuration,
+        resetBrowse: Bool = false
+    ) {
+        let startedAt = now
+        var next: [Int: RowLag] = [:]
+        next.reserveCapacity(visibleRowIDs.count)
+
+        let movingForward = newIndex >= oldIndex
+        // 「目标行自己先走，下面的行再一行接一行跟上来」；往回跳时反过来。
+        let origin = max(newIndex, 0)
+        for rowID in visibleRowIDs {
+            // 关键：从「现在实际显示的位置」出发。上一次动画走到哪都行，
+            // 这里只拍快照，不会跳、也不会把偏差累加进去。
+            let current = scroll(for: rowID)
+            let lag = current - target
+            let rank = movingForward ? max(rowID - origin, 0) : max(origin - rowID, 0)
+            let clampedRank = min(rank, Self.waveMaxRank)
+            next[rowID] = RowLag(
+                lag: lag,
+                delay: stepped ? Double(clampedRank) * Self.waveStep : 0,
+                duration: stepped ? duration + Double(clampedRank) * Self.waveRankDuration : duration
+            )
+        }
+
+        if resetBrowse { browseOffset = 0 }
+        targetScroll = target
+        lags = next
+        animationStartedAt = startedAt
+        startLoopIfNeeded()
+    }
+
+    /// 3 秒回位之类：整块淡到目标，没有逐行波浪。
+    func springScroll(to target: CGFloat, visibleRowIDs: [Int], duration: Double = 0.45) {
+        transition(
+            to: target,
+            oldIndex: 0,
+            newIndex: 0,
+            visibleRowIDs: visibleRowIDs,
+            stepped: false,
+            duration: duration,
+            resetBrowse: true
+        )
     }
 
     func reset(to position: CGFloat) {
         stopLoop()
-        scrollPosition = position
-        rowWaves.removeAll()
-        scrollMode = .idle
+        now = Self.clock
+        animationStartedAt = now
+        targetScroll = position
+        browseOffset = 0
+        lags.removeAll()
+        dragging = false
+        coasting = false
+        browseVelocity = 0
         onMomentumFinished = nil
     }
 
-    /// 锚点上方有行更新了实测高度时，平移坐标原点保持画面不动。
+    /// 锚点上方有行更新了实测高度：坐标系整体平移，画面不动。
     func shiftCoordinateOrigin(by delta: CGFloat) {
         guard abs(delta) > 0.01 else { return }
-        scrollPosition += delta
-        dragStartPosition += delta
-        if case .springTo(let target, let v, let response, let damping) = scrollMode {
-            scrollMode = .springTo(target: target + delta, velocity: v, response: response, dampingFraction: damping)
+        targetScroll += delta
+        for id in Array(lags.keys) {
+            lags[id]?.lag += delta
         }
     }
 
-    /// 播放换行或点选歌词的目标切换。
-    func transitionTo(
-        targetPos: CGFloat,
-        oldIndex: Int,
-        newIndex: Int,
-        visibleRowIDs: [Int],
-        cascade: Bool,
-        response: Double = 0.54,
-        dampingFraction: Double = 0.83,
-        /// 系统开了「减弱动态效果」：级联照旧保留，但步进 ×0.65、临界阻尼不走回弹。
-        quiet: Bool = false
-    ) {
-        onMomentumFinished = nil
-        let delta = targetPos - scrollPosition
-        guard abs(delta) > 0.25 else {
-            scrollPosition = targetPos
-            return
-        }
-
-        if !cascade {
-            let currentVelocity: CGFloat
-            if case .springTo(_, let v, _, _) = scrollMode {
-                currentVelocity = v
-            } else {
-                currentVelocity = 0
-            }
-            flattenWavesFast()
-            scrollMode = .springTo(
-                target: targetPos,
-                velocity: currentVelocity,
-                response: response,
-                dampingFraction: dampingFraction
-            )
-            startLoopIfNeeded()
-            return
-        }
-
-        let movingForward = newIndex >= oldIndex
-        let stepOrigin = max(oldIndex, 0)
-
-        let inheritedVelocity: CGFloat
-        if case .springTo(_, let v, _, _) = scrollMode {
-            inheritedVelocity = -v
-        } else {
-            inheritedVelocity = 0
-        }
-        scrollMode = .idle
-        scrollPosition = targetPos
-
-        let visibleSet = Set(visibleRowIDs)
-        for key in rowWaves.keys where !visibleSet.contains(key) {
-            rowWaves.removeValue(forKey: key)
-        }
-
-        for id in visibleRowIDs {
-            let rank = movingForward ? max(id - stepOrigin, 0) : max(stepOrigin - id, 0)
-            let clampedRank = min(rank, Self.maxCascadeRank)
-            let computedDelay = Self.cascadeDelay(forRank: clampedRank, reduced: quiet)
-            // 领头行更干脆（先拉出一点呼吸间隙），后面每一行响应再略柔一点、回弹再多一点，
-            // 形成 Apple Music 的手风琴弹性感；减弱动态效果时统一走临界阻尼，不要回弹。
-            let rowResponse: Double = quiet ? 0.38 : max(0.40, response - 0.05 + Double(clampedRank) * 0.022)
-            let rowDamping: Double = quiet ? 1.0 : min(0.84, max(0.72, dampingFraction - (clampedRank == 1 ? 0.06 : 0.03)))
-
-            if var existing = rowWaves[id] {
-                // 理论上不会叠出超过一行的偏移（上面的 `isWaving` 已经挡掉了），
-                // 这里再兜一道底：偏移最多到一行半的距离，绝不无限往下漂。
-                let limit = delta * 1.5
-                existing.offset = delta >= 0 ? min(existing.offset + delta, limit) : max(existing.offset + delta, limit)
-                existing.response = rowResponse
-                existing.dampingFraction = rowDamping
-                // 已经在高速运动的行（快节奏连切）保持连贯，不重新冻在半空
-                if existing.delay <= 0 && abs(existing.velocity) > 35 {
-                    existing.delay = 0
-                } else {
-                    existing.delay = computedDelay
-                }
-                rowWaves[id] = existing
-            } else {
-                rowWaves[id] = RowWave(
-                    offset: delta,
-                    velocity: inheritedVelocity,
-                    delay: computedDelay,
-                    response: rowResponse,
-                    dampingFraction: rowDamping
-                )
-            }
-        }
-
-        startLoopIfNeeded()
-    }
-
-    /// 3 秒回位等整块平滑弹簧滚动。
-    func springScroll(to targetPos: CGFloat, response: Double, dampingFraction: Double) {
-        onMomentumFinished = nil
-        flattenWavesFast()
-        let currentVelocity: CGFloat
-        if case .springTo(_, let v, _, _) = scrollMode {
-            currentVelocity = v
-        } else {
-            currentVelocity = 0
-        }
-        scrollMode = .springTo(
-            target: targetPos,
-            velocity: currentVelocity,
-            response: response,
-            dampingFraction: dampingFraction
-        )
-        startLoopIfNeeded()
-    }
-
-    /// 落指按停惯性；返回原本是否正在滑行（用于屏蔽这一次抬手的误点）。
-    func stopMomentumIfRunning() -> Bool {
-        if case .momentum = scrollMode {
-            scrollMode = .idle
-            onMomentumFinished = nil
-            if rowWaves.isEmpty { stopLoop() }
-            return true
-        }
-        return false
-    }
+    // MARK: - 拖动 / 惯性
 
     func beginDrag() {
-        onMomentumFinished = nil
-        dragStartPosition = scrollPosition
-        scrollMode = .dragging
-        // 如果刚好在波浪中途伸手，立刻清掉延迟并平滑收拢残余波浪，不瞬移也不和手指打架
-        flattenWavesFast()
-        if !rowWaves.isEmpty {
-            startLoopIfNeeded()
-        } else {
-            stopLoop()
-        }
+        dragging = true
+        coasting = false
+        browseVelocity = 0
+        dragStartOffset = browseOffset
     }
 
     func updateDrag(translationY: CGFloat, minPos: CGFloat, maxPos: CGFloat) {
-        scrollMode = .dragging
-        scrollPosition = min(max(dragStartPosition - translationY, minPos), maxPos)
+        let lower = minPos - targetScroll
+        let upper = maxPos - targetScroll
+        browseMin = lower
+        browseMax = upper
+        browseOffset = min(max(dragStartOffset - translationY, lower), upper)
     }
 
     func endDrag(velocityY: CGFloat, minPos: CGFloat, maxPos: CGFloat, onFinished: @escaping () -> Void) {
+        dragging = false
+        browseMin = minPos - targetScroll
+        browseMax = maxPos - targetScroll
         if abs(velocityY) > 60 {
-            scrollMode = .momentum(velocity: -velocityY, minPos: minPos, maxPos: maxPos)
+            coasting = true
+            browseVelocity = -velocityY
             onMomentumFinished = onFinished
             startLoopIfNeeded()
         } else {
-            scrollMode = .idle
-            onMomentumFinished = nil
-            if rowWaves.isEmpty { stopLoop() }
+            coasting = false
             onFinished()
         }
     }
 
     func cancelDrag() {
-        scrollMode = .idle
+        dragging = false
+        coasting = false
+        browseVelocity = 0
         onMomentumFinished = nil
-        if rowWaves.isEmpty { stopLoop() }
     }
 
     func wheelScroll(by deltaY: CGFloat, minPos: CGFloat, maxPos: CGFloat) {
-        onMomentumFinished = nil
-        scrollMode = .idle
-        flattenWavesFast()
-        scrollPosition = min(max(scrollPosition - deltaY, minPos), maxPos)
-        if !rowWaves.isEmpty {
-            startLoopIfNeeded()
-        } else {
-            stopLoop()
-        }
+        browseMin = minPos - targetScroll
+        browseMax = maxPos - targetScroll
+        browseOffset = min(max(browseOffset - deltaY, browseMin), browseMax)
     }
 
-    /// 把正在等待或走了一半的波浪切为临界阻尼快速收拢（不瞬移）。
-    private func flattenWavesFast() {
-        guard !rowWaves.isEmpty else { return }
-        for key in rowWaves.keys {
-            rowWaves[key]?.delay = 0
-            rowWaves[key]?.response = 0.22
-            rowWaves[key]?.dampingFraction = 1.0
-        }
+    /// 落指瞬间按停惯性（返回原本是否在滑行）。
+    func stopMomentumIfRunning() -> Bool {
+        guard coasting else { return false }
+        coasting = false
+        browseVelocity = 0
+        onMomentumFinished = nil
+        return true
+    }
+
+    // MARK: - 缓动
+
+    /// easeOutBack：末尾轻微过冲再回到 1，位移有弹性又不会超出目标太多。
+    private static func ease(_ progress: Double) -> Double {
+        let c1 = overshoot
+        let c3 = c1 + 1
+        let q = progress - 1
+        return 1 + c3 * q * q * q + c1 * q * q
     }
 
     // MARK: - 帧循环
@@ -939,7 +901,7 @@ private final class LyricsMotionEngine {
     private func startLoopIfNeeded() {
         #if os(iOS)
         guard displayLink == nil else { return }
-        lastFrameTime = CACurrentMediaTime()
+        lastFrameAt = Self.clock
         let proxy = DisplayLinkProxy(engine: self)
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -947,7 +909,7 @@ private final class LyricsMotionEngine {
         displayLink = link
         #else
         guard frameTask == nil else { return }
-        lastFrameTime = Date.timeIntervalSinceReferenceDate
+        lastFrameAt = Self.clock
         frameTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(8))
@@ -959,7 +921,7 @@ private final class LyricsMotionEngine {
     }
 
     private func stopLoop() {
-        lastFrameTime = nil
+        lastFrameAt = nil
         #if os(iOS)
         displayLink?.invalidate()
         displayLink = nil
@@ -970,115 +932,41 @@ private final class LyricsMotionEngine {
     }
 
     fileprivate func tick() {
-        #if os(iOS)
-        let now = CACurrentMediaTime()
-        #else
-        let now = Date.timeIntervalSinceReferenceDate
-        #endif
-        let rawDt = lastFrameTime.map { now - $0 } ?? (1.0 / 60.0)
-        lastFrameTime = now
-        let dt = min(max(rawDt, 0.001), 1.0 / 20.0)
+        let time = Self.clock
+        let dt = min(max(time - (lastFrameAt ?? time), 0.001), 0.1)
+        lastFrameAt = time
+        now = time
 
-        var stillActive = false
+        if coasting { advanceMomentum(dt: dt) }
 
-        switch scrollMode {
-        case .idle, .dragging:
-            break
-
-        case .momentum(var v, let minPos, let maxPos):
-            v *= CGFloat(exp(-dt * 3.2))
-            let target = scrollPosition + v * CGFloat(dt)
-            let clamped = min(max(target, minPos), maxPos)
-            scrollPosition = clamped
-            if clamped != target || abs(v) < 20 {
-                scrollMode = .idle
-                let completion = onMomentumFinished
-                onMomentumFinished = nil
-                completion?()
-            } else {
-                scrollMode = .momentum(velocity: v, minPos: minPos, maxPos: maxPos)
-                stillActive = true
+        if !lags.isEmpty {
+            var remaining: [Int: RowLag] = [:]
+            remaining.reserveCapacity(lags.count)
+            for (id, lag) in lags where time - animationStartedAt < lag.delay + lag.duration {
+                remaining[id] = lag
             }
-
-        case .springTo(let target, var v, let response, let dampingFraction):
-            var pos = scrollPosition
-            integrateSpring(
-                value: &pos,
-                target: target,
-                velocity: &v,
-                dt: dt,
-                response: response,
-                dampingFraction: dampingFraction
-            )
-            if abs(pos - target) < 0.25 && abs(v) < 2.0 {
-                scrollPosition = target
-                scrollMode = .idle
-            } else {
-                scrollPosition = pos
-                scrollMode = .springTo(
-                    target: target,
-                    velocity: v,
-                    response: response,
-                    dampingFraction: dampingFraction
-                )
-                stillActive = true
-            }
+            lags = remaining
         }
 
-        if !rowWaves.isEmpty {
-            var nextWaves: [Int: RowWave] = [:]
-            nextWaves.reserveCapacity(rowWaves.count)
-            for (id, var wave) in rowWaves {
-                if wave.delay > 0 {
-                    wave.delay = max(wave.delay - dt, 0)
-                    nextWaves[id] = wave
-                    stillActive = true
-                } else {
-                    integrateSpring(
-                        value: &wave.offset,
-                        target: 0,
-                        velocity: &wave.velocity,
-                        dt: dt,
-                        response: wave.response,
-                        dampingFraction: wave.dampingFraction
-                    )
-                    if abs(wave.offset) >= 0.2 || abs(wave.velocity) >= 2.0 {
-                        nextWaves[id] = wave
-                        stillActive = true
-                    }
-                }
-            }
-            rowWaves = nextWaves
-        }
-
-        if !stillActive {
+        if lags.isEmpty && !coasting {
             stopLoop()
         }
     }
 
-    /// 子步长半隐式欧拉弹簧积分：60Hz / 120Hz 下均无条件稳定。
-    private func integrateSpring(
-        value: inout CGFloat,
-        target: CGFloat,
-        velocity: inout CGFloat,
-        dt: Double,
-        response: Double,
-        dampingFraction: Double
-    ) {
-        let omega = 2.0 * .pi / max(response, 0.05)
-        let stiffness = omega * omega
-        let damping = 2.0 * dampingFraction * omega
-
-        let maxSubstep = 1.0 / 240.0
-        let steps = max(1, Int(ceil(dt / maxSubstep)))
-        let subDt = CGFloat(dt / Double(steps))
-        let k = CGFloat(stiffness)
-        let c = CGFloat(damping)
-
-        for _ in 0..<steps {
-            let accel = -k * (value - target) - c * velocity
-            velocity += accel * subDt
-            value += velocity * subDt
+    private func advanceMomentum(dt: Double) {
+        var velocity = browseVelocity
+        velocity *= CGFloat(exp(-dt * 3.2))
+        let proposed = browseOffset + velocity * CGFloat(dt)
+        let clamped = min(max(proposed, browseMin), browseMax)
+        browseOffset = clamped
+        if clamped != proposed || abs(velocity) < 20 {
+            coasting = false
+            browseVelocity = 0
+            let finished = onMomentumFinished
+            onMomentumFinished = nil
+            finished?()
+        } else {
+            browseVelocity = velocity
         }
     }
 }
@@ -1346,7 +1234,7 @@ private struct LyricRowView: View {
 
     private var cascadeDelay: Double {
         (staggered && !reduceMotion && relative >= 0)
-            ? LyricsMotionEngine.cascadeDelay(forRank: relative + 1)
+            ? LyricsMotionEngine.cascadeDelay(forRank: relative)
             : 0
     }
 }
