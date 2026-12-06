@@ -46,27 +46,30 @@ jobs:
         run: |
           set -euo pipefail
 
+          # 取提交标题第一行与去掉首尾空白后的手动输入
+          title=$(printf '%s' "$MESSAGE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          input_tag=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          title_tag=$(printf '%s' "$title" | grep -oiE '^v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z' || true)
+
           # 只认提交标题**最前面**的 vX.Y.Z / vX.Y.Zfix；
           # 手动触发 / tag 一律全平台。
           full=false
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ] || [ -n "$INPUT_TAG" ]; then
-            full=true
-          elif printf '%s' "$MESSAGE" | head -n 1 | grep -qiE '^[[:space:]]*v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?'; then
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ] || [ -n "$input_tag" ] || [ -n "$title_tag" ]; then
             full=true
           fi
 
           # 版本号优先级：tag > 手动输入 > 提交标题 > lab/win 的 tauri.conf.json
           version=""
           if [ "$REF_TYPE" = "tag" ]; then
-            version=$(printf '%s' "$REF_NAME" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV')
-          elif [ -n "$INPUT_TAG" ]; then
-            version=$(printf '%s' "$INPUT_TAG" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV')
-          elif [ -n "$MESSAGE" ]; then
-            version=$(printf '%s' "$MESSAGE" | grep -oiE 'v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | sed -E 's/^[vV]//; s/fix$//')
+            version=$(printf '%s' "$REF_NAME" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV' || true)
+          elif [ -n "$input_tag" ]; then
+            version=$(printf '%s' "$input_tag" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV' || true)
+          elif [ -n "$title_tag" ]; then
+            version=$(printf '%s' "$title_tag" | sed -E 's/^v//; s/fix$//')
           fi
           if [ -z "$version" ]; then
             version=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' \
-              lab/win/src-tauri/tauri.conf.json | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
+              lab/win/src-tauri/tauri.conf.json | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/' || true)
           fi
           [ -n "$version" ] || version="0.1.0"
 
@@ -211,6 +214,8 @@ jobs:
             product="$2"
             output="$3"
             data="build/ipa-$scheme"
+            app="$data/Build/Products/Release-iphoneos/$product.app"
+
             xcodebuild \
               -project "$PROJECT" \
               -scheme "$scheme" \
@@ -220,11 +225,20 @@ jobs:
               MARKETING_VERSION="$VERSION" \
               CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              -quiet build
-            rm -rf "build/payload-$scheme"
-            mkdir -p "build/payload-$scheme/Payload"
-            cp -R "$data/Build/Products/Release-iphoneos/$product.app" "build/payload-$scheme/Payload/"
-            (cd "build/payload-$scheme" && zip -qry "$GITHUB_WORKSPACE/dist/$output" Payload)
+              -quiet build || return 1
+
+            if [ ! -d "$app" ]; then
+              echo "没找到 $app" >&2
+              return 1
+            fi
+
+            rm -rf "build/payload-$scheme" "$GITHUB_WORKSPACE/dist/$output"
+            mkdir -p "build/payload-$scheme/Payload" || return 1
+            cp -R "$app" "build/payload-$scheme/Payload/" || return 1
+            (cd "build/payload-$scheme" && zip -qry "$GITHUB_WORKSPACE/dist/$output" Payload) || {
+              rm -f "$GITHUB_WORKSPACE/dist/$output"
+              return 1
+            }
           }
 
           status=0
@@ -264,7 +278,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: lab/win/package-lock.json
 
@@ -374,21 +388,23 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
-          COMMIT_TITLE: ${{ github.event.head_commit.message }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           FALLBACK_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           set -euo pipefail
 
           # 提交标题的第一行，作为 Release 标题
-          title=$(printf '%s' "$COMMIT_TITLE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          title=$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          input_tag=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+          title_tag=$(printf '%s' "$title" | grep -oiE '^v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z' || true)
 
-          tag=$(printf '%s' "$COMMIT_TITLE" | grep -oiE 'v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z')
-          if [ -n "$tag" ]; then
-            source="提交标题"
-          elif [ "$REF_TYPE" = "tag" ]; then
+          # 与 gate 保持一致的优先级：tag > 手动输入 > 提交标题 > lab/win 的版本号
+          if [ "$REF_TYPE" = "tag" ]; then
             tag="$REF_NAME"; source="推送的 tag"
-          elif [ -n "$INPUT_TAG" ]; then
-            tag="$INPUT_TAG"; source="手动输入"
+          elif [ -n "$input_tag" ]; then
+            tag="$input_tag"; source="手动输入"
+          elif [ -n "$title_tag" ]; then
+            tag="$title_tag"; source="提交标题"
           else
             tag="v${FALLBACK_VERSION}"; source="lab/win 的版本号"
           fi
@@ -421,7 +437,7 @@ jobs:
           echo "已发布：$TAG"
 
       - name: 清理旧版本与工作流运行记录
-        uses: ophub/delete-releases-workflows@main
+        uses: ophub/delete-releases-workflows@f5873e66feb0a85460d7fbc073de6c89470e94d3 # main (2026-10-03)
         with:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           delete_releases: true

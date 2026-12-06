@@ -14,7 +14,7 @@ router = APIRouter()
 @router.get("/api/update")
 async def check_update(
     platform: str = Query(..., description="windows / macos / linux"),
-    arch: str = Query("", description="macOS 用来区分 arm64 / x64"),
+    arch: str = Query("", description="区分架构，如 x64 / arm64"),
     version: str = Query("", description="客户端当前版本，如 v0.2.4"),
     build: str = Query("", description="客户端 build number"),
 ) -> dict:

@@ -38,12 +38,28 @@ _READY_RETRY_AFTER = 60.0
 #: 资产存在性探测的结果缓存多久（秒）。**给得短**：上传完成的瞬间就该变 ready。
 _PRESENCE_TTL = 60.0
 
-#: 每个平台优先找的安装包文件名（按顺序回退）
-_WINDOWS_ASSETS = ("tonicuisc-windows-x64-setup.exe", "tonicuisc-windows-x64-portable.zip")
+#: 每个平台优先找的安装包文件名（按顺序回退，兼顾新版统一命名与历史文件名）
+_WINDOWS_X64_ASSETS = (
+    "tonicuisc-windows-x64-setup.exe",
+    "tonicuisc-windows-x64-portable.exe",
+    "tonicuisc-windows-x64-portable.zip",
+)
+_WINDOWS_ARM64_ASSETS = (
+    "tonicuisc-windows-arm64-setup.exe",
+    "tonicuisc-windows-arm64-portable.exe",
+)
 _LINUX_ASSETS = ("tonicuisc-linux-x64.tar.gz",)
-_ALL_ASSETS = _WINDOWS_ASSETS + _LINUX_ASSETS + (
+_MACOS_COMMON_ASSETS = ("tonicuisc-macos-universal.dmg",)
+_MACOS_LEGACY_ASSETS = (
     "tonicuisc-macos-arm64.dmg",
     "tonicuisc-macos-x64.dmg",
+)
+_ALL_ASSETS = (
+    _WINDOWS_X64_ASSETS
+    + _WINDOWS_ARM64_ASSETS
+    + _LINUX_ASSETS
+    + _MACOS_COMMON_ASSETS
+    + _MACOS_LEGACY_ASSETS
 )
 
 #: 探测资产是否存在时用的 UA
@@ -77,14 +93,17 @@ def _strip_html(text: str) -> str:
 
 
 def _asset_names(platform: str, arch: str | None) -> tuple[str, ...]:
+    normalized_arch = (arch or "").strip().lower()
     if platform == "windows":
-        return _WINDOWS_ASSETS
+        if normalized_arch in {"arm64", "aarch64"}:
+            return _WINDOWS_ARM64_ASSETS
+        return _WINDOWS_X64_ASSETS
     if platform == "linux":
         return _LINUX_ASSETS
     if platform == "macos":
-        if (arch or "").lower() in {"x64", "x86_64", "intel"}:
-            return ("tonicuisc-macos-x64.dmg",)
-        return ("tonicuisc-macos-arm64.dmg",)
+        if normalized_arch in {"x64", "x86_64", "intel"}:
+            return ("tonicuisc-macos-universal.dmg", "tonicuisc-macos-x64.dmg")
+        return ("tonicuisc-macos-universal.dmg", "tonicuisc-macos-arm64.dmg")
     return ()
 
 
@@ -196,7 +215,7 @@ class UpdateService:
 
     @staticmethod
     def _pick_asset(release: dict[str, Any], platform: str, arch: str | None) -> dict[str, Any] | None:
-        """按平台（+ macOS 架构）挑一个安装包。"""
+        """按平台与架构挑一个安装包。"""
         assets = {
             str(asset.get("name")): asset
             for asset in (release.get("assets") or [])

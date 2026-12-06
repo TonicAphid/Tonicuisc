@@ -24,11 +24,12 @@ class _Response:
 
 def _release(tag: str = "v0.2.5", assets: dict[str, str] | None = None) -> dict:
     assets = assets if assets is not None else {
-        "tonicuisc-windows-x64-setup.exe": "https://github.com/o/r/releases/download/v0.2.5/setup.exe",
-        "tonicuisc-windows-x64-portable.zip": "https://github.com/o/r/releases/download/v0.2.5/portable.zip",
+        "tonicuisc-windows-x64-setup.exe": "https://github.com/o/r/releases/download/v0.2.5/x64-setup.exe",
+        "tonicuisc-windows-x64-portable.exe": "https://github.com/o/r/releases/download/v0.2.5/x64-portable.exe",
+        "tonicuisc-windows-arm64-setup.exe": "https://github.com/o/r/releases/download/v0.2.5/arm64-setup.exe",
+        "tonicuisc-windows-arm64-portable.exe": "https://github.com/o/r/releases/download/v0.2.5/arm64-portable.exe",
         "tonicuisc-linux-x64.tar.gz": "https://github.com/o/r/releases/download/v0.2.5/linux.tar.gz",
-        "tonicuisc-macos-arm64.dmg": "https://github.com/o/r/releases/download/v0.2.5/arm64.dmg",
-        "tonicuisc-macos-x64.dmg": "https://github.com/o/r/releases/download/v0.2.5/x64.dmg",
+        "tonicuisc-macos-universal.dmg": "https://github.com/o/r/releases/download/v0.2.5/universal.dmg",
     }
     return {
         "tag_name": tag,
@@ -65,15 +66,47 @@ def test_windows_prefers_installer_and_uses_gh_proxy() -> None:
     assert result["asset"]["direct_url"].startswith("https://github.com/")
 
 
-def test_macos_arch_selects_matching_dmg() -> None:
+def test_windows_arm64_and_portable_fallbacks() -> None:
+    service = _service(_release())
+    arm_setup = service.check("windows", arch="arm64", version="0.2.4")
+    assert arm_setup["asset"]["name"] == "tonicuisc-windows-arm64-setup.exe"
+
+    portable_only = _service(
+        _release(
+            assets={
+                "tonicuisc-windows-x64-portable.exe": "https://github.com/o/r/x64-portable.exe",
+                "tonicuisc-windows-x64-portable.zip": "https://github.com/o/r/x64-portable.zip",
+                "tonicuisc-windows-arm64-portable.exe": "https://github.com/o/r/arm64-portable.exe",
+            }
+        )
+    )
+    assert portable_only.check("windows", arch="x64")["asset"]["name"] == "tonicuisc-windows-x64-portable.exe"
+    assert portable_only.check("windows", arch="aarch64")["asset"]["name"] == "tonicuisc-windows-arm64-portable.exe"
+
+    legacy_zip = _service(_release(assets={"tonicuisc-windows-x64-portable.zip": "https://github.com/o/r/x64-portable.zip"}))
+    assert legacy_zip.check("windows")["asset"]["name"] == "tonicuisc-windows-x64-portable.zip"
+
+
+def test_macos_prefers_universal_dmg_and_keeps_legacy_fallback() -> None:
     service = _service(_release())
 
     arm = service.check("macos", arch="arm64", version="0.2.5")
     intel = service.check("macos", arch="x64", version="0.2.5")
 
-    assert arm["asset"]["name"] == "tonicuisc-macos-arm64.dmg"
-    assert intel["asset"]["name"] == "tonicuisc-macos-x64.dmg"
+    assert arm["asset"]["name"] == "tonicuisc-macos-universal.dmg"
+    assert intel["asset"]["name"] == "tonicuisc-macos-universal.dmg"
     assert arm["has_update"] is False
+
+    legacy = _service(
+        _release(
+            assets={
+                "tonicuisc-macos-arm64.dmg": "https://github.com/o/r/arm64.dmg",
+                "tonicuisc-macos-x64.dmg": "https://github.com/o/r/x64.dmg",
+            }
+        )
+    )
+    assert legacy.check("macos", arch="arm64")["asset"]["name"] == "tonicuisc-macos-arm64.dmg"
+    assert legacy.check("macos", arch="x64")["asset"]["name"] == "tonicuisc-macos-x64.dmg"
 
 
 def test_missing_asset_is_not_ready() -> None:
