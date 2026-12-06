@@ -661,9 +661,18 @@ private final class LyricsMotionEngine {
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     #endif
 
-    /// 相邻两行波浪启动的时间差（68ms，清晰呈现 Apple Music 循序渐进的波浪感）。
-    static let waveStepDelay: Double = 0.068
-    static let maxCascadeRank: Int = 9
+    /// Apple Music 级联波浪节奏：
+    /// 第 1 步（刚唱完的行 → 新当前行）隔 75ms，之后下面每一行依次顺延 85ms，
+    /// 形成「上面一行先拉上去，剩下的一行接一行跟上来」的弹性波浪。
+    static let leadStepDelay: Double = 0.075
+    static let waveStepDelay: Double = 0.085
+    static let maxCascadeRank: Int = 10
+
+    static func cascadeDelay(forRank rank: Int) -> Double {
+        let clamped = min(max(rank, 0), maxCascadeRank)
+        if clamped == 0 { return 0 }
+        return leadStepDelay + Double(clamped - 1) * waveStepDelay
+    }
 
     var isDragging: Bool {
         if case .dragging = scrollMode { return true }
@@ -751,12 +760,16 @@ private final class LyricsMotionEngine {
 
         for id in visibleRowIDs {
             let rank = movingForward ? max(id - stepOrigin, 0) : max(stepOrigin - id, 0)
-            let computedDelay = Double(min(rank, Self.maxCascadeRank)) * Self.waveStepDelay
+            let clampedRank = min(rank, Self.maxCascadeRank)
+            let computedDelay = Self.cascadeDelay(forRank: clampedRank)
+            // 领头行更干脆（先拉出一点呼吸间隙），后续行响应逐级略微柔和，形成 Apple Music 的手风琴弹性感
+            let rowResponse = max(0.42, response - 0.06 + Double(clampedRank) * 0.026)
+            let rowDamping = min(0.86, max(0.76, dampingFraction - (clampedRank == 1 ? 0.04 : 0.02)))
 
             if var existing = rowWaves[id] {
                 existing.offset += delta
-                existing.response = response
-                existing.dampingFraction = dampingFraction
+                existing.response = rowResponse
+                existing.dampingFraction = rowDamping
                 // 已经在高速运动的行（快节奏连切）保持连贯，不重新冻在半空
                 if existing.delay <= 0 && abs(existing.velocity) > 35 {
                     existing.delay = 0
@@ -769,8 +782,8 @@ private final class LyricsMotionEngine {
                     offset: delta,
                     velocity: inheritedVelocity,
                     delay: computedDelay,
-                    response: response,
-                    dampingFraction: dampingFraction
+                    response: rowResponse,
+                    dampingFraction: rowDamping
                 )
             }
         }
@@ -1173,15 +1186,18 @@ private struct LyricRowView: View {
             .scaleEffect(scale, anchor: .leading)
             .opacity(rowOpacity)
             .blur(radius: blurRadius)
-            // 一条弹簧管住缩放 / 透明度 / 模糊；下面的行延迟一点点，和位置的级联波浪同步
-            .animation(.spring(response: 0.5, dampingFraction: 0.82).delay(cascadeDelay), value: relative)
-            .animation(.easeOut(duration: 0.25), value: isBrowsing)
+            // 缩放 / 透明度 / 模糊使用带轻微弹性的弹簧，并与每行位置的级联波浪保持同一节拍
+            .animation(.spring(response: 0.54, dampingFraction: 0.78).delay(cascadeDelay), value: relative)
+            .animation(.easeOut(duration: 0.28), value: isBrowsing)
             // 底色画在模糊 / 淡出之外：远处的行被压得很淡，按下去的反馈却要清清楚楚
             .background {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(isPressed ? 0.13 : 0))
-                    .animation(.easeOut(duration: 0.18), value: isPressed)
+                    .fill(Color.white.opacity(isPressed ? 0.14 : 0))
+                    .animation(.easeOut(duration: 0.16), value: isPressed)
             }
+            // Apple Music 风格的轻按回弹手感
+            .scaleEffect(isPressed ? 0.97 : 1, anchor: .leading)
+            .animation(.spring(response: 0.24, dampingFraction: 0.7), value: isPressed)
             .onTapGesture(perform: onTap)
             // 只用来拿「按下 / 抬起」：时长设得很长，`perform` 永远不会触发；手指挪开 12pt（开始滑歌词）就算取消
             .onLongPressGesture(
@@ -1215,8 +1231,10 @@ private struct LyricRowView: View {
                             LyricWordView(
                                 text: token.text,
                                 progress: progress(of: token, at: time),
+                                duration: max(token.end - token.start, 0),
                                 active: isCurrent,
-                                withFill: withFill
+                                withFill: withFill,
+                                reduceMotion: reduceMotion
                             )
                             .layoutValue(
                                 key: LyricFlowItem.self,
@@ -1230,7 +1248,8 @@ private struct LyricRowView: View {
                 if !row.translation.isEmpty {
                     Text(row.translation)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.72 : 0.4))
+                        .animation(.easeOut(duration: 0.35), value: isCurrent)
                 }
             }
         }
@@ -1240,23 +1259,34 @@ private struct LyricRowView: View {
 
     private var scale: CGFloat {
         if row.isInterlude { return isCurrent ? 1 : 0.5 }
-        return (isCurrent || isBrowsing) ? 1 : 0.92
+        if isCurrent { return 1.0 }
+        if isBrowsing { return 0.96 }
+        return 0.90
     }
 
     private var rowOpacity: Double {
         if row.isInterlude { return isCurrent ? 1 : 0 }
-        if isCurrent || isBrowsing { return 1 }
-        return max(0.22, 1 - 0.18 * Double(abs(relative)))
+        if isCurrent { return 1 }
+        if isBrowsing { return 0.88 }
+        // Apple Music：已唱过的行更快淡出让位，下面待唱的行保持柔和渐隐层次
+        if relative < 0 {
+            return relative == -1 ? 0.38 : 0.18
+        }
+        return max(0.22, 0.76 - 0.14 * Double(relative - 1))
     }
 
     private var blurRadius: CGFloat {
         if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
-        return min(1.2 + 0.9 * CGFloat(abs(relative) - 1), 5.5)
+        let dist = abs(relative)
+        if relative < 0 {
+            return min(1.8 + 1.1 * CGFloat(dist - 1), 5.5)
+        }
+        return min(1.3 + 1.0 * CGFloat(dist - 1), 5.5)
     }
 
     private var cascadeDelay: Double {
         (staggered && !reduceMotion && relative >= 0)
-            ? min(Double(relative + 1), Double(LyricsMotionEngine.maxCascadeRank)) * LyricsMotionEngine.waveStepDelay
+            ? LyricsMotionEngine.cascadeDelay(forRank: relative + 1)
             : 0
     }
 }
@@ -1315,29 +1345,47 @@ private struct LyricRowMetrics: View {
 private struct LyricWordView: View {
     let text: String
     let progress: Double
+    /// 这个字 / 音节的持续时长（秒），长音会有更明显的 Apple Music 发光与微放大绽放感。
+    let duration: TimeInterval
     let active: Bool
     /// false：纯文字，不带扫光那一层。
     let withFill: Bool
+    let reduceMotion: Bool
 
     var body: some View {
-        // smoothstep：起步和收尾都柔和一点，字抬起来不会显得生硬
-        let eased = progress * progress * (3 - 2 * progress)
+        let p = min(max(progress, 0), 1)
+        // smoothstep：起步和收尾都柔和
+        let eased = p * p * (3 - 2 * p)
+        // 长音权重（0...1）：超过 0.55 秒的拖腔字会获得更明显的微放大与柔光绽放
+        let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
+        // 正在扫过该字时的峰值包络（sin(π·p)），唱到中段最亮，唱完略微收光保持温润
+        let singingPulse = sin(p * .pi)
+        let glowOpacity = (active && withFill && !reduceMotion && p > 0)
+            ? (0.18 + 0.28 * sustain) * singingPulse + 0.10 * eased
+            : 0
+        let glowRadius: CGFloat = 6 + CGFloat(sustain) * 7
+        // 唱到的字顺滑上浮（长音浮得更舒展），换行后柔和回落
+        let liftY: CGFloat = (active && !reduceMotion) ? -CGFloat(3.0 + 1.8 * sustain) * eased : 0
+        // 长音微放大（1.0 → 最多 1.055），模仿 Apple Music Sing 的呼吸张力
+        let wordScale: CGFloat = (active && !reduceMotion) ? (1 + CGFloat(0.015 + 0.04 * sustain) * singingPulse) : 1
 
         Text(text)
-            .foregroundStyle(Color.primary.opacity(0.36))
+            .foregroundStyle(Color.white.opacity(0.32))
             .overlay(alignment: .leading) {
                 if withFill {
                     Text(text)
-                        .foregroundStyle(Color.primary)
-                        .mask { SoftEdgeMask(progress: progress) }
+                        .foregroundStyle(Color.white)
+                        .mask { SoftEdgeMask(progress: p) }
+                        // 正在唱的字带柔和白光晕，长音更通透
+                        .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
                         // 离开当前行时亮色整体淡出（而不是遮罩瞬间收回去）
                         .opacity(active ? 1 : 0)
-                        .animation(.easeOut(duration: 0.4), value: active)
+                        .animation(.easeOut(duration: 0.45), value: active)
                 }
             }
-            // 唱到的字轻轻上浮；换行后回落
-            .offset(y: active ? -2.5 * eased : 0)
-            .animation(.easeOut(duration: 0.4), value: active)
+            .scaleEffect(wordScale, anchor: .bottom)
+            .offset(y: liftY)
+            .animation(.easeOut(duration: 0.45), value: active)
     }
 }
 
@@ -1347,7 +1395,7 @@ private struct LyricWordView: View {
 /// progress = 1 时已经整个移出右边，所以两端都不会残留半透明。
 private struct SoftEdgeMask: View {
     let progress: Double
-    var feather: Double = 0.35
+    var feather: Double = 0.42
 
     var body: some View {
         let p = min(max(progress, 0), 1)
@@ -1410,11 +1458,13 @@ private struct InterludeDots: View {
                     let phase = time * 2 * .pi / 2.4 - Double(index) * 0.7
                     let breathe = 1 + 0.12 * lit * sin(phase)
                     Circle()
-                        .fill(Color.primary)
-                        .opacity(0.3 + 0.7 * lit)
+                        .fill(Color.white)
+                        .opacity(0.28 + 0.72 * lit)
                         .frame(width: 11, height: 11)
-                        // 亮起时略微变大，和呼吸叠加
-                        .scaleEffect((0.9 + 0.1 * lit) * breathe)
+                        .shadow(color: .white.opacity(0.42 * lit), radius: 6 * lit, x: 0, y: 0)
+                        // 亮起时略微变大、轻浮，和呼吸叠加
+                        .scaleEffect((0.88 + 0.14 * lit) * breathe)
+                        .offset(y: -1.5 * lit * sin(phase))
                 }
             }
             .scaleEffect(0.4 + 0.6 * envelope, anchor: .leading)

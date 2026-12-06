@@ -63,7 +63,7 @@ jobs:
       tag: ${{ steps.bump.outputs.tag }}
       skip: ${{ steps.guard.outputs.skip }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v5
         with:
           # 要读全量 tag 才能算出「最大的 v0.0.x」；浅克隆只有当前 ref
           fetch-depth: 0
@@ -121,7 +121,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v5
 
       - name: 确认 runner 与工具链
         run: |
@@ -262,7 +262,7 @@ jobs:
       - name: 列出产物
         run: ls -lh dist
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v5
         with:
           name: apple-dist
           path: dist/*
@@ -283,11 +283,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v5
         with:
           name: apple-dist
           path: dist
