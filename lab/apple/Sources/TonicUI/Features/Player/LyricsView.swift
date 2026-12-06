@@ -390,7 +390,9 @@ struct LyricsScroller: View {
             return
         }
 
-        let shouldCascade = !reduceMotion && new != old && abs(new - old) <= 4
+        // 波浪负责「一行接一行」的结构感：即使系统开了「减弱动态效果」也要保留，
+        // 只走克制版（步进 ×0.65、临界阻尼不弹，见 `transitionTo` 的 `quiet` 参数）。
+        let shouldCascade = new != old && abs(new - old) <= 4
         staggered = shouldCascade
         armStaggerReset()
         currentIndex = index
@@ -403,8 +405,9 @@ struct LyricsScroller: View {
             newIndex: new,
             visibleRowIDs: visible,
             cascade: shouldCascade,
-            response: 0.54,
-            dampingFraction: 0.83
+            response: 0.52,
+            dampingFraction: 0.80,
+            quiet: reduceMotion
         )
     }
 
@@ -567,9 +570,10 @@ struct LyricsScroller: View {
             ? nearestRowIndex(to: motion.scrollPosition, tops: tops)
             : (currentIndex ?? row.id)
 
-        // 离得近的跳转带「一行接一行」的波浪；跳太远就整块弹簧平滑到位
+        // 离得近的跳转带「一行接一行」的波浪；跳太远就整块弹簧平滑到位。
+        // 点选是用户主动操作，减弱动态效果时也保留级联（走克制版 `quiet`）。
         let distance = abs(row.id - oldRef)
-        let shouldCascade = !reduceMotion && distance > 0 && distance <= 6
+        let shouldCascade = distance > 0 && distance <= 6
         staggered = shouldCascade
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
@@ -589,7 +593,8 @@ struct LyricsScroller: View {
             visibleRowIDs: visible,
             cascade: shouldCascade,
             response: 0.50,
-            dampingFraction: 0.84
+            dampingFraction: 0.82,
+            quiet: reduceMotion
         )
         // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
         // 那样高亮会先落回上一行、过一会儿再跳回来。
@@ -662,16 +667,25 @@ private final class LyricsMotionEngine {
     #endif
 
     /// Apple Music 级联波浪节奏：
-    /// 第 1 步（刚唱完的行 → 新当前行）隔 75ms，之后下面每一行依次顺延 85ms，
+    /// 第 1 步（刚唱完的行 → 新当前行）隔 100ms，之后下面每一行依次再顺延 120ms
     /// 形成「上面一行先拉上去，剩下的一行接一行跟上来」的弹性波浪。
-    static let leadStepDelay: Double = 0.075
-    static let waveStepDelay: Double = 0.085
-    static let maxCascadeRank: Int = 10
+    ///
+    /// 步进必须**明显小于**弹簧走完一行要用掉的时间（响应约 0.5s），每一行的位移才会被眼睛
+    /// 单独看见。旧值 75ms / 85ms 太密，相邻几行的弹簧几乎叠在一起，整块看上去就是一次平移，
+    /// 这正是「没有一行一行上来」的观感来源。
+    static let leadStepDelay: Double = 0.10
+    static let waveStepDelay: Double = 0.12
+    static let maxCascadeRank: Int = 7
 
-    static func cascadeDelay(forRank rank: Int) -> Double {
+    /// 减弱动态效果开启时仍然保留「一行接一行」的结构（它属于结构，不是装饰），
+    /// 只把步进和回弹收起来：节奏还在，但没有弹跳、也不拖尾巴。
+    static let reducedStepScale: Double = 0.65
+
+    static func cascadeDelay(forRank rank: Int, reduced: Bool = false) -> Double {
         let clamped = min(max(rank, 0), maxCascadeRank)
         if clamped == 0 { return 0 }
-        return leadStepDelay + Double(clamped - 1) * waveStepDelay
+        let full = leadStepDelay + Double(clamped - 1) * waveStepDelay
+        return reduced ? full * reducedStepScale : full
     }
 
     var isDragging: Bool {
@@ -714,7 +728,9 @@ private final class LyricsMotionEngine {
         visibleRowIDs: [Int],
         cascade: Bool,
         response: Double = 0.54,
-        dampingFraction: Double = 0.83
+        dampingFraction: Double = 0.83,
+        /// 系统开了「减弱动态效果」：级联照旧保留，但步进 ×0.65、临界阻尼不走回弹。
+        quiet: Bool = false
     ) {
         onMomentumFinished = nil
         let delta = targetPos - scrollPosition
@@ -761,10 +777,11 @@ private final class LyricsMotionEngine {
         for id in visibleRowIDs {
             let rank = movingForward ? max(id - stepOrigin, 0) : max(stepOrigin - id, 0)
             let clampedRank = min(rank, Self.maxCascadeRank)
-            let computedDelay = Self.cascadeDelay(forRank: clampedRank)
-            // 领头行更干脆（先拉出一点呼吸间隙），后续行响应逐级略微柔和，形成 Apple Music 的手风琴弹性感
-            let rowResponse = max(0.42, response - 0.06 + Double(clampedRank) * 0.026)
-            let rowDamping = min(0.86, max(0.76, dampingFraction - (clampedRank == 1 ? 0.04 : 0.02)))
+            let computedDelay = Self.cascadeDelay(forRank: clampedRank, reduced: quiet)
+            // 领头行更干脆（先拉出一点呼吸间隙），后面每一行响应再略柔一点、回弹再多一点，
+            // 形成 Apple Music 的手风琴弹性感；减弱动态效果时统一走临界阻尼，不要回弹。
+            let rowResponse: Double = quiet ? 0.38 : max(0.40, response - 0.05 + Double(clampedRank) * 0.022)
+            let rowDamping: Double = quiet ? 1.0 : min(0.84, max(0.72, dampingFraction - (clampedRank == 1 ? 0.06 : 0.03)))
 
             if var existing = rowWaves[id] {
                 existing.offset += delta
