@@ -12,6 +12,13 @@ struct NowPlayingView: View {
     /// 播放列表（队列）弹层。
     @State private var showQueue = false
 
+    /// 横向翻页现在停在哪一页。
+    private enum Page: Hashable {
+        case controls
+        case lyrics
+    }
+    @State private var page: Page? = .controls
+
     var body: some View {
         VStack(spacing: 0) {
             topBar
@@ -26,6 +33,10 @@ struct NowPlayingView: View {
         }
         .background(TonicColor.canvas)
         .frame(minWidth: 340, minHeight: 520)
+        // 歌词页上竖着滑是在翻歌词，不能同时把整个播放页下拉关掉：
+        // 歌词是自己做的拖拽，不是 ScrollView，sheet 的下滑手势会一起响应。
+        // 歌词页仍然可以用左上角的 ⌄ 关闭，或者翻回控制页再下滑。
+        .interactiveDismissDisabled(page == .lyrics)
         .sheet(isPresented: $showQueue) {
             QueueSheet()
         }
@@ -64,11 +75,14 @@ struct NowPlayingView: View {
                 HStack(spacing: 0) {
                     controls(song, width: size.width)
                         .frame(width: size.width, height: size.height)
+                        .id(Page.controls)
                     LyricsPane()
                         .frame(width: size.width, height: size.height)
+                        .id(Page.lyrics)
                 }
                 .scrollTargetLayout()
             }
+            .scrollPosition(id: $page)
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
         }

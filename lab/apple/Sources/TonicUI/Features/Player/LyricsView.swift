@@ -39,9 +39,13 @@ struct LyricsScroller: View {
     /// 起始值 + 总位移重算 offset，两边各算各的，拖动时会突然回跳一截（就是「打架」）。
     /// 钉住锚点后，浏览期间只有手指能改变位置，播放只更新高亮，两股力不再同时写位置。
     @State private var anchorIndex: Int?
+    /// 手指落下时的 `browseOffset`；之后内容位置 = 它 + 手指位移，1:1 跟手。
     @State private var dragBase: CGFloat?
-    /// 上一次 onChanged 的总位移，用来取本次增量。
-    @State private var lastTranslation: CGFloat = 0
+    /// 手指这一次按下之后，是否已经确定在「竖着滑歌词」（而不是点按 / 横向翻页）。
+    @State private var didEngage = false
+    /// 松手后的惯性。自己逐帧写 `browseOffset`，而不是交给 `withAnimation`：
+    /// 这样任何时候 `browseOffset` 都等于画面上看到的位置，手指再按下去能精确接住。
+    @State private var momentumTask: Task<Void, Never>?
     @State private var isBrowsing = false
     /// 手指按着（或刚松手在做惯性）时为 true：位置变化一律不加动画，1:1 跟手。
     @State private var isDragging = false
@@ -50,10 +54,17 @@ struct LyricsScroller: View {
     @State private var wheelIdle: Task<Void, Never>?
     /// 这次换行要不要做级联延迟（跳得太远时关掉，不然整屏慢慢「放波浪」）。
     @State private var staggered = true
+    @State private var staggerReset: Task<Void, Never>?
+    /// 已经为哪一份歌词重置过状态。重置放在 `follow()` 开头而不是 `onChange(of: identity)`：
+    /// 后者和 `.task(id:)` 谁先谁后没有保证，晚了会把 `follow` 刚设好的 `currentIndex` 又清成 nil。
+    @State private var preparedIdentity: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let anchorRatio: CGFloat = 0.22
     private static let sidePadding: CGFloat = 30
     private static let rowSpacing: CGFloat = 26
+    /// 换行时下面的行是否一行一行跟上来。关掉就是整块一起平移。
+    private static let cascadePositions = true
     private static let moveSpring = Animation.spring(response: 0.55, dampingFraction: 0.86)
     private static let resumeSpring = Animation.spring(response: 0.7, dampingFraction: 0.9)
 
@@ -70,6 +81,7 @@ struct LyricsScroller: View {
                     rowView(row, tops: tops, cur: cur, width: width, height: geo.size.height)
                 }
             }
+            .background(alignment: .topLeading) { measurementLayer(width: width) }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
             .mask(edgeFade)
@@ -77,20 +89,11 @@ struct LyricsScroller: View {
             .simultaneousGesture(dragGesture)
             .background { scrollCatcher }
             .task(id: timeline.identity) { await follow() }
-            .onChange(of: timeline.identity) {
-                heights = [:]
-                browseOffset = 0
-                anchorIndex = nil
-                isBrowsing = false
-                dragBase = nil
-                lastTranslation = 0
-                isDragging = false
-                currentIndex = nil
-            }
             .onChange(of: geo.size.width) { heights = [:] }
             .onDisappear {
                 resumeTask?.cancel()
                 wheelIdle?.cancel()
+                momentumTask?.cancel()
             }
         }
     }
@@ -120,6 +123,11 @@ struct LyricsScroller: View {
         let rowHeight = estimatedHeight(of: row)
         let isVisible = screenY + rowHeight > -300 && screenY < height + 300
         let relative = row.id - (currentIndex ?? -1)
+        // 换行时下面的行一行一行跟上来（Apple Music 的波浪）。只对「当前行变了」这一种位移生效：
+        // 行高校正、回位都不带延迟，否则它们看起来会是迟钝的抖动。
+        let delay = (Self.cascadePositions && staggered && !isBrowsing && !reduceMotion && row.id > cur)
+            ? min(Double(row.id - cur), 8) * 0.04
+            : 0
 
         Group {
             if isVisible {
@@ -132,6 +140,7 @@ struct LyricsScroller: View {
                     offset: timeline.offset,
                     onTap: { select(row) }
                 )
+                .equatable()
                 .frame(width: width, alignment: .topLeading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                     if abs((heights[row.id] ?? 0) - newHeight) > 0.5 {
@@ -144,15 +153,69 @@ struct LyricsScroller: View {
         }
         .offset(x: Self.sidePadding, y: screenY)
         // 动画跟着 `screenY` 本身走，而不是只跟 `currentIndex`：
-        // 行高从估算值换成实测值时 `screenY` 也会变，只认 `currentIndex` 的话那几段位移
-        // 是瞬移——长音里盯着看就是一卡一卡地往上跳。手指按着时关掉动画，1:1 跟手。
-        .animation(isDragging ? nil : Self.moveSpring, value: screenY)
+        // 行高从估算值换成实测值时 `screenY` 也会变，只认 `currentIndex` 的话那几段位移是瞬移。
+        //
+        // 用 `.transaction` 而不是 `.animation(_, value:)`：后者会盖掉外面 `withAnimation` 给的曲线，
+        // 惯性的 easeOut、回位的 resumeSpring 就成了死代码，全被统一成 moveSpring。
+        // 这里只在「事务里还没有动画」时才补默认弹簧，显式动画原样保留。
+        .transaction(value: screenY) { transaction in
+            if isDragging {
+                transaction.animation = nil  // 手指按着：1:1 跟手
+                return
+            }
+            if transaction.disablesAnimations { return }
+            if transaction.animation == nil {
+                transaction.animation = reduceMotion
+                    ? .easeInOut(duration: 0.2)
+                    : Self.moveSpring.delay(delay)
+            }
+        }
+    }
+
+    /// 一次性把所有行的高度量出来。
+    ///
+    /// 以前只有进了屏幕的行才会被量，没量过的按估算值摆。于是边播边有新行进屏幕、被量到真实高度，
+    /// 它下面所有行的位置就跟着变一下——长音里盯着看是一卡一卡的；快速翻到底时更明显。
+    /// 量完（每行都有了高度）这一层就整个拆掉，之后不占任何开销。
+    @ViewBuilder
+    private func measurementLayer(width: CGFloat) -> some View {
+        let unmeasured = timeline.rows.filter { heights[$0.id] == nil }
+        if !unmeasured.isEmpty {
+            ZStack(alignment: .topLeading) {
+                ForEach(unmeasured) { row in
+                    LyricRowMetrics(row: row)
+                        .frame(width: width, alignment: .topLeading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            if abs((heights[row.id] ?? 0) - newHeight) > 0.5 {
+                                heights[row.id] = newHeight
+                            }
+                        }
+                }
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     // MARK: - 跟随播放
 
     /// 逐帧问播放器要时间，算出当前行；变了才写 state，所以不会让整页每帧重绘。
     private func follow() async {
+        if preparedIdentity != timeline.identity {
+            preparedIdentity = timeline.identity
+            heights = [:]
+            browseOffset = 0
+            anchorIndex = nil
+            isBrowsing = false
+            dragBase = nil
+            didEngage = false
+            momentumTask?.cancel()
+            momentumTask = nil
+            isDragging = false
+            currentIndex = nil
+        }
+
         var isFirst = true
         while !Task.isCancelled {
             let index = timeline.index(at: player.playbackTime())
@@ -183,6 +246,15 @@ struct LyricsScroller: View {
         }
 
         staggered = animated && abs(new - old) <= 3
+        staggerReset?.cancel()
+        if staggered {
+            // 波浪只属于「换行」这一下，过一会儿关掉，免得之后的行高校正也带上延迟
+            staggerReset = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                staggered = false
+            }
+        }
 
         if animated {
             currentIndex = index
@@ -206,48 +278,104 @@ struct LyricsScroller: View {
     }
 
     private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
+        // minimumDistance 设成 0：手指一落下就要知道，而不是等滑出 8pt 才知道。
+        DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if dragBase == nil {
-                    // 横向拖动是左右翻页（歌词页在分页 ScrollView 里），
-                    // 不能顺手把歌词当成在滚动，否则翻页时整页歌词会先淡一下
-                    guard abs(value.translation.height) >= abs(value.translation.width) else { return }
-                    // 真的开始翻看歌词了，才取消之前的回位倒计时
+                    // 手指落下：立刻接管。取消回位倒计时（不然手指按着不动的几秒里倒计时到了，
+                    // 歌词会在手指下面自己弹回去），也停掉惯性——惯性是逐帧写 browseOffset 的，
+                    // 所以这里读到的就是此刻画面上的位置，不会跳。
                     resumeTask?.cancel()
+                    stopMomentum()
                     dragBase = browseOffset
-                    lastTranslation = 0
+                }
+
+                if !didEngage {
+                    // 还没滑起来：可能只是点一下。横向拖动是左右翻页（歌词页在分页 ScrollView 里），
+                    // 不能顺手把歌词当成在滚动。
+                    guard abs(value.translation.height) >= 8,
+                          abs(value.translation.height) >= abs(value.translation.width) else { return }
+                    didEngage = true
                     isDragging = true
                     withAnimation(.easeOut(duration: 0.25)) {
                         isBrowsing = true
-                        // 钉住当前行：从这里开始，播放换行不再移动画面
-                        anchorIndex = currentIndex ?? 0
+                        // 只在还没钉住的时候钉。已经在翻看（上一次松手后 3 秒内再次拖动）时必须沿用旧的：
+                        // 重新钉到「现在的当前行」会让参照行变了而 browseOffset 没变，整页跳一截。
+                        if anchorIndex == nil {
+                            anchorIndex = currentIndex ?? 0
+                        }
                     }
                 }
+
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) {
                     browseOffset = clampBrowse((dragBase ?? 0) + value.translation.height)
                 }
-                lastTranslation = value.translation.height
             }
             .onEnded { value in
-                // 横向翻页没有开始过歌词浏览，别做惯性 / 回位
-                guard dragBase != nil else { return }
+                let engaged = didEngage
                 dragBase = nil
-                isDragging = false
-                // 惯性只看「松手之后还会多滑多少」，不能拿总位移重算——
-                // 否则会把按下以来已经跟手走过的距离再算一遍，松手瞬间跳一下。
-                let extra = (value.predictedEndTranslation.height - lastTranslation) * 0.8
-                lastTranslation = 0
-                let target = clampBrowse(browseOffset + extra)
-                withAnimation(.easeOut(duration: 0.7)) { browseOffset = target }
-                scheduleResume()
+                didEngage = false
+
+                guard engaged else {
+                    // 只是点了一下 / 横向翻页。如果之前正处在翻看状态，倒计时在手指落下时被取消了，补回来。
+                    if isBrowsing { scheduleResume() }
+                    return
+                }
+                startMomentum(velocity: value.velocity.height)
             }
+    }
+
+    /// 松手后顺着手指的速度滑一段，指数衰减。
+    private func startMomentum(velocity: CGFloat) {
+        momentumTask?.cancel()
+        guard abs(velocity) > 60 else {
+            isDragging = false
+            scheduleResume()
+            return
+        }
+
+        momentumTask = Task { @MainActor in
+            var v = velocity  // pt/s，正数 = 内容往下
+            var last = Date.timeIntervalSinceReferenceDate
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return }
+
+                let now = Date.timeIntervalSinceReferenceDate
+                let dt = min(now - last, 0.05)
+                last = now
+
+                v *= CGFloat(exp(-dt * 3.2))
+                let target = browseOffset + v * CGFloat(dt)
+                let next = clampBrowse(target)
+
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) { browseOffset = next }
+
+                // 滑到头 / 速度衰减到几乎停下
+                if next != target || abs(v) < 20 { break }
+            }
+            guard !Task.isCancelled else { return }
+            momentumTask = nil
+            isDragging = false
+            scheduleResume()
+        }
+    }
+
+    private func stopMomentum() {
+        momentumTask?.cancel()
+        momentumTask = nil
+        isDragging = false
     }
 
     /// macOS 滚轮 / 触控板。滚的时候也要 1:1，滚完一小会儿再交还给弹簧。
     private func browse(by delta: CGFloat) {
         resumeTask?.cancel()
+        momentumTask?.cancel()
+        momentumTask = nil
         isDragging = true
         if !isBrowsing {
             withAnimation(.easeOut(duration: 0.25)) {
@@ -283,12 +411,19 @@ struct LyricsScroller: View {
     private func select(_ row: LyricRow) {
         guard !row.isInterlude else { return }
         resumeTask?.cancel()
+        stopMomentum()
+        staggered = false
+        // 直接把当前行设成点的这一行，位移立刻朝它走；不等 follow 循环下一轮才发现
+        // （那样会先朝旧的当前行动一下，再被拽过去）。
         withAnimation(Self.resumeSpring) {
             isBrowsing = false
             anchorIndex = nil
             browseOffset = 0
+            currentIndex = row.id
         }
-        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start), 0))
+        // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
+        // 那样高亮会先落回上一行、过一会儿再跳回来。
+        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) + 0.05, 0))
     }
 
     @ViewBuilder
@@ -328,6 +463,8 @@ private struct LyricRowView: View {
     let offset: TimeInterval
     let onTap: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var isCurrent: Bool { relative == 0 }
 
     /// 一行里每个字的「已唱比例」：唱过的整行写死 1，没唱的写死 0，只有当前行才跟着时间走。
@@ -352,6 +489,12 @@ private struct LyricRowView: View {
             .animation(.spring(response: 0.5, dampingFraction: 0.82).delay(cascadeDelay), value: relative)
             .animation(.easeOut(duration: 0.25), value: isBrowsing)
             .onTapGesture(perform: onTap)
+            // 每个字都是独立的视图，不合并的话 VoiceOver 会一个字一个字地读
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.isInterlude ? "间奏" : row.plainText)
+            .accessibilityValue(isCurrent ? "正在播放" : "")
+            .accessibilityAddTraits(row.isInterlude ? [] : .isButton)
+            .accessibilityHint(row.isInterlude ? "" : "跳到这一句")
     }
 
     @ViewBuilder
@@ -406,12 +549,56 @@ private struct LyricRowView: View {
     }
 
     private var blurRadius: CGFloat {
-        if row.isInterlude || isCurrent || isBrowsing { return 0 }
+        if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
         return min(0.8 + 0.7 * CGFloat(abs(relative) - 1), 4)
     }
 
     private var cascadeDelay: Double {
-        (staggered && relative > 0) ? min(Double(relative), 8) * 0.04 : 0
+        (staggered && !reduceMotion && relative > 0) ? min(Double(relative), 8) * 0.04 : 0
+    }
+}
+
+/// 比较时忽略 `onTap`：闭包没法比较，带着它 SwiftUI 就认为每一行的输入「每次都变了」，
+/// 手指每动一下，屏幕上所有行（包括当前行的换行布局）都会重新求值。
+extension LyricRowView: Equatable {
+    static func == (lhs: LyricRowView, rhs: LyricRowView) -> Bool {
+        lhs.row == rhs.row
+            && lhs.relative == rhs.relative
+            && lhs.isBrowsing == rhs.isBrowsing
+            && lhs.staggered == rhs.staggered
+            && lhs.player === rhs.player
+            && lhs.offset == rhs.offset
+    }
+}
+
+/// 只用来量高度的版本：版式必须和 `LyricRowView` 的内容完全一致（字号、间距、换行布局），
+/// 但不带扫光、动画这些，量完就拆。
+private struct LyricRowMetrics: View {
+    let row: LyricRow
+
+    var body: some View {
+        if row.isInterlude {
+            Color.clear.frame(maxWidth: .infinity, minHeight: 44)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                LyricFlowLayout(spaceWidth: 9, lineSpacing: 2) {
+                    ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
+                        Text(token.text)
+                            .layoutValue(
+                                key: LyricFlowItem.self,
+                                value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
+                            )
+                    }
+                }
+                .font(.system(size: 32, weight: .bold))
+
+                if !row.translation.isEmpty {
+                    Text(row.translation)
+                        .font(.system(size: 19, weight: .semibold))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

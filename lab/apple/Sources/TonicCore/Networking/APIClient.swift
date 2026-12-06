@@ -31,7 +31,11 @@ public enum URLSessionProvider {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 30 * 60
-        configuration.waitsForConnectivity = true
+        // 缓存是顺手的事，不该排队等网：断网时挂着的话，恢复后会把之前切走的歌一口气全下一遍，
+        // 和正在放的那首抢带宽。没网就直接放弃，下次再听这首时会重新存。
+        configuration.waitsForConnectivity = false
+        // 尊重系统的「低数据模式」：这条通道是和播放并行的第二份流量，省流量时不该开。
+        configuration.allowsConstrainedNetworkAccess = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
         return URLSession(configuration: configuration)

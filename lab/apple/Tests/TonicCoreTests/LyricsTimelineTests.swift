@@ -142,4 +142,17 @@ struct LyricsTimelineTests {
         #expect(abs(tokens[0].end - 1.5) < 0.001)
         #expect(abs(tokens[1].end - 3.0) < 0.001)
     }
+
+    @Test("plainText：英文逐词歌词按 spaceAfter 补空格")
+    func plainTextJoinsTokens() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 0, end: 3000, text: "Hello world", words: [
+                word("Hel", 0, 500),
+                word("lo ", 500, 1000),
+                word("world", 1000, 3000)
+            ]),
+            LyricLine(start: 4000, end: 6000, text: "晴天好")
+        ]))
+        #expect(timeline.rows.map { $0.plainText } == ["Hello world", "晴天好"])
+    }
 }

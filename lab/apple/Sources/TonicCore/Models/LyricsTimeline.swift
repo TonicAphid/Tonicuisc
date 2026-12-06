@@ -237,6 +237,17 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
     public let tokens: [LyricToken]
 
     public var isInterlude: Bool { kind == .interlude }
+
+    /// 这一句的纯文本。token 之间按 `spaceAfter` 补空格（英文逐词歌词不补会粘成一串）。
+    /// 无障碍朗读、控制中心第二行都用它。
+    public var plainText: String {
+        var text = ""
+        for token in tokens {
+            text += token.text
+            if token.spaceAfter { text += " " }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// 一首歌的完整歌词时间轴。

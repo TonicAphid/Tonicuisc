@@ -58,6 +58,24 @@ public final class AudioPlayer {
     @ObservationIgnored private var lastPushedLyric: String?
     /// 当前放的是本机文件：整首已在盘上，缓冲条直接给满。
     @ObservationIgnored private var isLocalFile = false
+    /// 播放来源，从上到下依次回退：本机缓存 → 服务端缓存 → 直链 → 中转。
+    private enum SourceKind: Int {
+        case local, serverCache, direct, relay
+    }
+    /// 当前这个 item 用的是哪一种来源，失败时据此决定退到哪一级。
+    @ObservationIgnored private var sourceKind: SourceKind = .local
+    /// 监听当前 item 的 `status`：`AVPlayer` 对 403 / 401 / 文件损坏的表现是「静默不出声」，
+    /// 不主动看的话界面会一直停在「准备中」。
+    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    /// 当前这首歌的「边播边存」加载器：播放器和缓存共用一条下载。
+    /// `AVAssetResourceLoader` 对代理只是弱引用，所以得自己强持有；换歌 / 停止时必须 `invalidate`。
+    @ObservationIgnored private var streamLoader: StreamingCacheLoader?
+    /// 当前 item 是不是走的 `streamLoader`——失败时要先退回普通播放，再按来源逐级回退。
+    @ObservationIgnored private var usedStreamLoader = false
+    @ObservationIgnored private let networkCondition = NetworkCondition()
+    /// 蜂窝 / 个人热点 / 低数据模式下要不要也缓存。默认不缓存：
+    /// 缓存要把整首拉下来，而用户在流量网络下可能只听十几秒就切走。
+    public var cacheOnMeteredNetwork = false
     private var loadTask: Task<Void, Never>?
     /// 本轮已经听了多少秒，切歌 / 暂停时上报给 `/api/listen`。
     private var listenedSeconds: TimeInterval = 0
@@ -257,6 +275,9 @@ public final class AudioPlayer {
     public func stop() {
         loadTask?.cancel()
         loadTask = nil
+        streamLoader?.invalidate()
+        streamLoader = nil
+        statusObservation = nil
         flushListen()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -272,6 +293,9 @@ public final class AudioPlayer {
     public func teardown() {
         loadTask?.cancel()
         loadTask = nil
+        streamLoader?.invalidate()
+        streamLoader = nil
+        statusObservation = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let timeObserver {
@@ -307,7 +331,9 @@ public final class AudioPlayer {
         updateNowPlaying()
     }
 
-    private func startCurrent() {
+    /// - Parameter minimum: 从哪一级来源开始试。第一次是 `.local`；
+    ///   某一级放不出来时，`handleItemFailure` 会用下一级重新进来。
+    private func startCurrent(from minimum: SourceKind = .local, allowStreamLoader: Bool = true) {
         guard let song = queue.current else {
             stop()
             return
@@ -325,9 +351,10 @@ public final class AudioPlayer {
             guard let self, !Task.isCancelled else { return }
 
             // ① 本机：存过就直接放文件，弱网 / 断网都不怕
-            if let cache = self.cache, let local = await cache.file(for: song.id, ext: song.ext) {
+            if minimum.rawValue <= SourceKind.local.rawValue,
+               let cache = self.cache, let local = await cache.file(for: song.id, ext: song.ext) {
                 guard !Task.isCancelled else { return }
-                self.load(local, headers: [:])
+                self.load(local, headers: [:], kind: .local)
                 return
             }
             guard !Task.isCancelled else { return }
@@ -335,15 +362,14 @@ public final class AudioPlayer {
             // ② 服务端缓存：服务器是自己的（上传带宽够），直接放它存好的整首，
             //    不用解析直链，也不受 CDN 链接过期影响。
             let key = self.api.apiKey ?? ""
-            if !key.isEmpty {
+            if minimum.rawValue <= SourceKind.serverCache.rawValue, !key.isEmpty {
                 let cached = await self.api.isServerCached(songID: song.id)
                 if cached {
                     guard !Task.isCancelled else { return }
                     let url = self.api.cachedStreamURL(for: song.id)
                     let headers = ["X-API-Key": key]
-                    self.load(url, headers: headers)
-                    // 顺手也存一份本机，下次哪怕断网也不用走服务端
-                    self.store(song: song, url: url, headers: headers, ext: song.ext)
+                    // 边播边存走 `load` 里的共用下载，不再另开一条连接
+                    self.load(url, headers: headers, kind: .serverCache, ext: song.ext, allowStreamLoader: allowStreamLoader)
                     return
                 }
             }
@@ -352,21 +378,24 @@ public final class AudioPlayer {
 
             // ③ 直链：CDN 直连，服务端没存过这首歌时走这里
             var source: PlaybackSource?
-            do {
-                source = try await self.api.playbackSource(for: song.id)
-            } catch is CancellationError {
-                return
-            } catch {
-                // 直链拿不到（音源过期 / CDN 403）就退回中转
-                Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
+            if minimum.rawValue <= SourceKind.direct.rawValue {
+                do {
+                    source = try await self.api.playbackSource(for: song.id)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // 直链拿不到（音源过期 / CDN 403）就退回中转
+                    Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
+                }
             }
 
             guard !Task.isCancelled else { return }
 
             if let source {
-                self.load(source.url, headers: source.headers)
-                // 播放照常流式，缓存只在旁边捡一份，不挡出声
-                self.store(song: song, url: source.url, headers: source.headers, ext: source.ext)
+                self.load(
+                    source.url, headers: source.headers, kind: .direct,
+                    ext: source.ext.isEmpty ? song.ext : source.ext, allowStreamLoader: allowStreamLoader
+                )
                 if self.cacheWritesEnabled {
                     // 让服务端也存一份：下次（含别的设备）直接走 /api/cache
                     let api = self.api
@@ -386,27 +415,64 @@ public final class AudioPlayer {
                 if !key.isEmpty {
                     headers["X-API-Key"] = key
                 }
-                self.load(fallback, headers: headers)
+                self.load(fallback, headers: headers, kind: .relay)
             } else {
                 self.state = .failed("无法获取播放地址")
             }
         }
     }
 
-    /// 边听边存：播放照常流式，这份只是旁边的副本，不参与出声。
+    /// 当前 item 放不出来：退到下一级来源重试；已经是最后一级了才报失败。
     ///
-    /// 直链和服务端缓存都存——用户要的是「听过的就能离线听」，
-    /// 所以不能因为这首歌是从哪儿来的就漏掉。
-    private func store(song: Song, url: URL, headers: [String: String], ext: String) {
-        guard cacheWritesEnabled, let cache else { return }
-        let songID = song.id
-        let resolvedExt = ext.isEmpty ? song.ext : ext
-        Task.detached(priority: .utility) {
-            await cache.download(songID: songID, ext: resolvedExt, from: url, headers: headers)
+    /// 最常见的两种：本机缓存文件是半截 / 损坏的（要把它删掉，否则下次又先命中它），
+    /// 以及直链过期 / 403（该退回中转，而不是让界面一直转圈）。
+    private func handleItemFailure(_ message: String?) {
+        guard player.currentItem?.status == .failed, let song = queue.current else { return }
+        let failedKind = sourceKind
+        Log.player.error("播放失败（\(String(describing: failedKind), privacy: .public)）：\(message ?? "未知错误", privacy: .public)")
+
+        // 走的是「边播边存」加载器：先怀疑它。同一来源不经过它重试一次，
+        // 缓存的问题不该让这首歌放不出来。
+        if usedStreamLoader {
+            Task { [weak self] in
+                guard let self, self.queue.current?.id == song.id else { return }
+                self.startCurrent(from: failedKind, allowStreamLoader: false)
+            }
+            return
+        }
+
+        let next: SourceKind?
+        switch failedKind {
+        case .local: next = .serverCache
+        case .serverCache: next = .direct
+        case .direct: next = .relay
+        case .relay: next = nil
+        }
+
+        guard let next else {
+            state = .failed("播放失败：\(message ?? "音源不可用")")
+            updateNowPlaying()
+            return
+        }
+
+        let cache = self.cache
+        Task { [weak self] in
+            if failedKind == .local {
+                await cache?.remove(songID: song.id)
+            }
+            // 失败的这段时间里用户可能已经切歌了，别把新歌顶掉
+            guard let self, self.queue.current?.id == song.id else { return }
+            self.startCurrent(from: next)
         }
     }
 
-    private func load(_ url: URL, headers: [String: String]) {
+    private func load(
+        _ url: URL,
+        headers: [String: String],
+        kind: SourceKind,
+        ext: String = "",
+        allowStreamLoader: Bool = true
+    ) {
         // `AVURLAssetHTTPHeaderFieldsKey` 是 AVFoundation 没写进文档、但社区通用多年的键。
         // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
         // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
@@ -415,14 +481,49 @@ public final class AudioPlayer {
         // 字节偏移来 seek，落点和 `currentTime()` 报的时间对不上，表现就是「点歌词跳过去后
         // 歌词慢半拍到一秒」。开了以后 seek 会多读一点数据，但时间是准的。
         var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
-        if !headers.isEmpty {
-            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+
+        streamLoader?.invalidate()
+        streamLoader = nil
+        usedStreamLoader = false
+
+        // 边播边存：只有会走网络、缓存开着、不是计费网络（或用户明确允许）时才接管。
+        // 接管之后播放器和缓存共用一条下载，不再有「同一首歌拉两遍」。
+        let wantsStreamLoader = allowStreamLoader
+            && cacheWritesEnabled
+            && !url.isFileURL
+            && (kind == .direct || kind == .serverCache)
+            && (cacheOnMeteredNetwork || !networkCondition.isMetered)
+
+        let asset: AVURLAsset
+        if wantsStreamLoader,
+           let cache,
+           let songID = queue.current?.id,
+           let streamingURL = StreamingCacheLoader.streamingURL(for: url) {
+            let loader = StreamingCacheLoader(
+                originalURL: url, headers: headers, songID: songID, ext: ext, cache: cache
+            )
+            asset = AVURLAsset(url: streamingURL, options: options)
+            asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+            streamLoader = loader
+            usedStreamLoader = true
+        } else {
+            if !headers.isEmpty {
+                options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+            }
+            asset = AVURLAsset(url: url, options: options)
         }
-        let asset = AVURLAsset(url: url, options: options)
 
         isLocalFile = url.isFileURL
+        sourceKind = kind
         let item = AVPlayerItem(asset: asset)
         observeEnd(of: item)
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            let message = observed.error?.localizedDescription
+            Task { @MainActor [weak self] in
+                self?.handleItemFailure(message)
+            }
+        }
         player.replaceCurrentItem(with: item)
         activateAudioSession()
         player.play()
