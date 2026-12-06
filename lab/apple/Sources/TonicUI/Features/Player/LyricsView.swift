@@ -145,10 +145,12 @@ struct LyricsScroller: View {
         let rowHeight = estimatedHeight(of: row)
         let isVisible = screenY + rowHeight > -300 && screenY < height + 300
         let relative = row.id - (currentIndex ?? -1)
-        // 换行时下面的行一行一行跟上来（Apple Music 的波浪）。只对「当前行变了」这一种位移生效：
-        // 行高校正、回位都不带延迟，否则它们看起来会是迟钝的抖动。
-        let delay = (Self.cascadePositions && staggered && !isBrowsing && !reduceMotion && row.id > cur)
-            ? min(Double(row.id - cur), 8) * 0.04
+        // 换行时「一行接着一行」往上跟（Apple Music 的波浪）：
+        // 上一行（cur - 1）先挪走，当前行晚一拍顶上来，下面的行依次跟上。
+        // 只对「当前行变了」这一种位移生效，行高校正、回位都不带延迟。
+        let stepOrigin = max(cur - 1, 0)
+        let delay = (Self.cascadePositions && staggered && !isBrowsing && !reduceMotion && row.id > stepOrigin)
+            ? min(Double(row.id - stepOrigin), 8) * 0.055
             : 0
 
         Group {
@@ -480,14 +482,16 @@ struct LyricsScroller: View {
         #endif
     }
 
-    /// 上下边缘淡出，和 Apple Music 一样——省得歌词硬生生被裁掉一截。
+    /// 上下边缘渐隐蒙版，和 Apple Music 一样：顶部留出呼吸感，底部从约 2/3 处开始柔和淡出，
+    /// 不会在屏幕底边 / 悬浮按钮处硬生生切掉一截。
     private var edgeFade: some View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.08),
-                .init(color: .black, location: 0.88),
-                .init(color: .clear, location: 1)
+                .init(color: .black, location: 0.10),
+                .init(color: .black, location: 0.68),
+                .init(color: .black.opacity(0.45), location: 0.85),
+                .init(color: .clear, location: 0.97)
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -590,16 +594,16 @@ private struct LyricRowView: View {
     private var rowOpacity: Double {
         if row.isInterlude { return isCurrent ? 1 : 0 }
         if isCurrent || isBrowsing { return 1 }
-        return max(0.4, 1 - 0.14 * Double(abs(relative)))
+        return max(0.22, 1 - 0.18 * Double(abs(relative)))
     }
 
     private var blurRadius: CGFloat {
         if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
-        return min(0.8 + 0.7 * CGFloat(abs(relative) - 1), 4)
+        return min(1.2 + 0.9 * CGFloat(abs(relative) - 1), 5.5)
     }
 
     private var cascadeDelay: Double {
-        (staggered && !reduceMotion && relative > 0) ? min(Double(relative), 8) * 0.04 : 0
+        (staggered && !reduceMotion && relative >= 0) ? min(Double(relative + 1), 8) * 0.055 : 0
     }
 }
 

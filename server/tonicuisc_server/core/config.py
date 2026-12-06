@@ -196,6 +196,9 @@ class Settings:
     cache_first: bool = os.getenv("TONICUISC_CACHE_FIRST", "0").lower() not in {"0", "false", "no", "off"}
     #: 后台补缓存的并发上限（别让它把 3M 出口占满）。
     cache_playback_workers: int = int(os.getenv("TONICUISC_CACHE_PLAYBACK_WORKERS", "2"))
+    #: 向客户端发送本地缓存 / 下载文件的单连接限速（MB/s）。
+    #: 默认 4 MB/s，避免拉取一首 40MB+ 无损时瞬间打满上行带宽、把正常接口和其它流挤卡；设 0 不限速。
+    cache_rate_limit_mb: float = float(os.getenv("TONICUISC_CACHE_RATE_LIMIT_MB", "4"))
     #: ``/api/download`` 最多等多久（秒）。音源挂住时至少要有个上限，
     #: 不能让请求永久挂着（超时后下载线程仍会把文件补进缓存）。
     download_timeout: float = float(os.getenv("TONICUISC_DOWNLOAD_TIMEOUT", "1800"))

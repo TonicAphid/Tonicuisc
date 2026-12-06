@@ -19,12 +19,14 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse, Response
 
+from ...core.config import SETTINGS
 from ...core.mime import mime_of
 from ...services import SongNotFound
 from ..deps import get_service
+from ..throttled_file import throttled_file_response
 
 router = APIRouter()
 
@@ -117,7 +119,7 @@ async def cache_fill(item_id: str) -> Response:
 
 
 @router.api_route("/api/cache/{item_id:path}", methods=["GET", "HEAD"])
-async def cache_audio(item_id: str) -> Response:
+async def cache_audio(item_id: str, request: Request) -> Response:
     """把缓存里的整首发出去（支持 Range / 206）。
 
     未命中返回 404，``reason`` 区分两种情况：``not-cached``（去走直链或中转）
@@ -144,8 +146,10 @@ async def cache_audio(item_id: str) -> Response:
             headers={"X-Tonicuisc-Cached": "0"},
         )
     path, _size = info
-    return FileResponse(
+    rate_bytes = max(SETTINGS.cache_rate_limit_mb, 0.0) * 1024 * 1024
+    return throttled_file_response(
         path,
+        request,
         media_type=mime_of(path),
         headers={
             "Accept-Ranges": "bytes",
@@ -153,4 +157,5 @@ async def cache_audio(item_id: str) -> Response:
             "X-Tonicuisc-Cached": "1",
             "Cache-Control": "private, max-age=604800",
         },
+        rate_bytes=rate_bytes,
     )

@@ -17,6 +17,7 @@ from fastapi.responses import (
     FileResponse,
     PlainTextResponse,
     RedirectResponse,
+    Response,
     StreamingResponse,
 )
 
@@ -24,6 +25,7 @@ from ...services import DownloadFailed, SongNotFound, song_to_item
 from ...core.config import SETTINGS
 from ...core.mime import mime_of as _mime_of
 from ..deps import get_service
+from ..throttled_file import throttled_file_response
 
 router = APIRouter()
 
@@ -365,6 +367,7 @@ async def stream(
     # anyio 的文件发送把数据交出去——比 Python 逐块 read + StreamingResponse
     # 快得多。服务器只有 3M 带宽，逐块转发正是"走服务器中转老慢了"的根源：
     # 同样的字节数，Python 一块块读再写 socket 会额外吃满 CPU 和连接缓冲。
+    # 播放流本身不限速，直接用 FileResponse 保证起播和拖动响应
     return FileResponse(
         path,
         media_type=media_type,
@@ -377,7 +380,7 @@ async def stream(
 
 
 @router.get("/api/download/{item_id:path}")
-async def download(item_id: str) -> FileResponse:
+async def download(item_id: str, request: Request) -> Response:
     path = await _prepare(item_id)
     try:
         song = get_service().get_song(item_id)
@@ -392,4 +395,11 @@ async def download(item_id: str) -> FileResponse:
     stem = re.sub(r'[\r\n";\\]', " ", stem).strip(" .-_")
     ascii_name = f"{stem}{path.suffix}" if any(ch.isalnum() for ch in stem) else f"tonicuisc{path.suffix}"
     disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
-    return FileResponse(path, media_type=_mime_of(path), headers={"Content-Disposition": disposition})
+    rate_bytes = max(SETTINGS.cache_rate_limit_mb, 0.0) * 1024 * 1024
+    return throttled_file_response(
+        path,
+        request,
+        media_type=_mime_of(path),
+        headers={"Content-Disposition": disposition},
+        rate_bytes=rate_bytes,
+    )

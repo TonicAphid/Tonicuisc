@@ -161,14 +161,24 @@ struct NowPlayingView: View {
 
     private var progress: some View {
         VStack(spacing: 2) {
-            Slider(
-                value: Binding(
-                    get: { session.player.elapsed },
-                    set: { session.player.seek(to: $0) }
-                ),
-                in: 0...max(session.player.duration, 1)
-            )
-            .tint(.primary)
+            ZStack(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(Color.primary.opacity(0.24))
+                        .frame(width: max(proxy.size.width * session.player.bufferedProgress, 0), height: 4)
+                        .frame(maxHeight: .infinity, alignment: .center)
+                }
+                .allowsHitTesting(false)
+
+                Slider(
+                    value: Binding(
+                        get: { session.player.elapsed },
+                        set: { session.player.seek(to: $0) }
+                    ),
+                    in: 0...max(session.player.duration, 1)
+                )
+                .tint(.primary)
+            }
 
             HStack {
                 Text(TimeFormat.clock(session.player.elapsed))

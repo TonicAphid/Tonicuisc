@@ -58,9 +58,13 @@ public final class AudioPlayer {
     @ObservationIgnored private var lastPushedLyric: String?
     /// 当前放的是本机文件：整首已在盘上，缓冲条直接给满。
     @ObservationIgnored private var isLocalFile = false
-    /// 播放来源，从上到下依次回退：本机缓存 → 服务端缓存 → 直链 → 中转。
+    /// 播放来源，从上到下依次回退：本机缓存 → 直链 → 服务端缓存 → 中转。
+    ///
+    /// 服务端缓存（`/api/cache`）排在直链（CDN）后面：家用 / 小带宽服务器的出口远慢于
+    /// 音源 CDN，优先拉 `/api/cache` 会让每首已缓存的歌都卡好几秒才出声。直链失败时
+    /// 再用服务端缓存兜底，既不浪费服务器带宽，也能在 CDN 抽风/过期时保底播放。
     private enum SourceKind: Int {
-        case local, serverCache, direct, relay
+        case local, direct, serverCache, relay
     }
     /// 当前这个 item 用的是哪一种来源，失败时据此决定退到哪一级。
     @ObservationIgnored private var sourceKind: SourceKind = .local
@@ -359,24 +363,9 @@ public final class AudioPlayer {
             }
             guard !Task.isCancelled else { return }
 
-            // ② 服务端缓存：服务器是自己的（上传带宽够），直接放它存好的整首，
-            //    不用解析直链，也不受 CDN 链接过期影响。
             let key = self.api.apiKey ?? ""
-            if minimum.rawValue <= SourceKind.serverCache.rawValue, !key.isEmpty {
-                let cached = await self.api.isServerCached(songID: song.id)
-                if cached {
-                    guard !Task.isCancelled else { return }
-                    let url = self.api.cachedStreamURL(for: song.id)
-                    let headers = ["X-API-Key": key]
-                    // 边播边存走 `load` 里的共用下载，不再另开一条连接
-                    self.load(url, headers: headers, kind: .serverCache, ext: song.ext, allowStreamLoader: allowStreamLoader)
-                    return
-                }
-            }
 
-            guard !Task.isCancelled else { return }
-
-            // ③ 直链：CDN 直连，服务端没存过这首歌时走这里
+            // ② 直链：CDN 直连，带宽高、起播最快
             var source: PlaybackSource?
             if minimum.rawValue <= SourceKind.direct.rawValue {
                 do {
@@ -384,8 +373,8 @@ public final class AudioPlayer {
                 } catch is CancellationError {
                     return
                 } catch {
-                    // 直链拿不到（音源过期 / CDN 403）就退回中转
-                    Log.player.info("直链不可用，回退中转：\(error.localizedDescription, privacy: .public)")
+                    // 直链拿不到（音源过期 / CDN 403）就退回服务端缓存 / 中转
+                    Log.player.info("直链不可用，继续回退：\(error.localizedDescription, privacy: .public)")
                 }
             }
 
@@ -397,7 +386,7 @@ public final class AudioPlayer {
                     ext: source.ext.isEmpty ? song.ext : source.ext, allowStreamLoader: allowStreamLoader
                 )
                 if self.cacheWritesEnabled {
-                    // 让服务端也存一份：下次（含别的设备）直接走 /api/cache
+                    // 让服务端也存一份：以后直链彻底挂掉时可以兜底
                     let api = self.api
                     Task.detached(priority: .utility) {
                         await api.warmServerCache(songID: song.id)
@@ -405,6 +394,20 @@ public final class AudioPlayer {
                 }
                 return
             }
+
+            // ③ 服务端缓存：直链不可用时，直接放服务端存好的整首（不用等中转重新拉）
+            if minimum.rawValue <= SourceKind.serverCache.rawValue, !key.isEmpty {
+                let cached = await self.api.isServerCached(songID: song.id)
+                if cached {
+                    guard !Task.isCancelled else { return }
+                    let url = self.api.cachedStreamURL(for: song.id)
+                    let headers = ["X-API-Key": key]
+                    self.load(url, headers: headers, kind: .serverCache, ext: song.ext, allowStreamLoader: allowStreamLoader)
+                    return
+                }
+            }
+
+            guard !Task.isCancelled else { return }
 
             // ④ 中转
             if let fallback = self.api.streamURL(for: song.id) {
@@ -443,9 +446,9 @@ public final class AudioPlayer {
 
         let next: SourceKind?
         switch failedKind {
-        case .local: next = .serverCache
-        case .serverCache: next = .direct
-        case .direct: next = .relay
+        case .local: next = .direct
+        case .direct: next = .serverCache
+        case .serverCache: next = .relay
         case .relay: next = nil
         }
 
@@ -477,10 +480,10 @@ public final class AudioPlayer {
         // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
         // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
         //
-        // `PreferPreciseDurationAndTiming`：音源大多是 VBR MP3，没有它 AVPlayer 会按平均码率估算
-        // 字节偏移来 seek，落点和 `currentTime()` 报的时间对不上，表现就是「点歌词跳过去后
-        // 歌词慢半拍到一秒」。开了以后 seek 会多读一点数据，但时间是准的。
-        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        // `PreferPreciseDurationAndTiming`：对本地文件开它（几毫秒扫完）可以让 VBR seek 精确；
+        // 对网络流绝不能开——AVFoundation 会为了建完整帧索引在起播前猛拉一大截甚至整首歌，
+        // 40MB 的 FLAC 直接卡住好几秒才出声，「边下边播」也就变成了「下完才播」。
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: url.isFileURL]
 
         streamLoader?.invalidate()
         streamLoader = nil
@@ -516,6 +519,10 @@ public final class AudioPlayer {
         isLocalFile = url.isFileURL
         sourceKind = kind
         let item = AVPlayerItem(asset: asset)
+        if !url.isFileURL {
+            // 给一点前向缓冲即可开播，避免 AVPlayer 等太久才出声
+            item.preferredForwardBufferDuration = 8
+        }
         observeEnd(of: item)
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             guard observed.status == .failed else { return }

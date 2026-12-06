@@ -198,3 +198,45 @@ def test_cached_info_does_not_download(app_env, monkeypatch) -> None:
 
     monkeypatch.setattr(service, "ensure_file", boom)
     assert service.cached_info(song_id) is None
+
+
+def test_cache_throttled_range_and_rate_limit(app_env, monkeypatch) -> None:
+    """限速下 Range / 206 / 416 / HEAD 保持完整语义，且大块发送确实受速率控制。"""
+    import dataclasses
+    import time
+
+    from tonicuisc_server.api.routes import cache as cache_route
+
+    song_id, target = _song(app_env)
+    payload = bytes(range(256)) * 1024  # 256 KB
+    target.write_bytes(payload)
+    headers = _headers(app_env["store"])
+
+    # 1. 合法 Range：206 + Content-Range + 精确字节切片
+    r206 = client.get(f"/api/cache/{song_id}", headers={**headers, "Range": "bytes=100-299"})
+    assert r206.status_code == 206
+    assert r206.headers["Content-Range"] == f"bytes 100-299/{len(payload)}"
+    assert r206.content == payload[100:300]
+
+    # 2. 非法 Range：416
+    r416 = client.get(f"/api/cache/{song_id}", headers={**headers, "Range": "bytes=9999999-"})
+    assert r416.status_code == 416
+
+    # 3. HEAD 不回 body
+    rhead = client.head(f"/api/cache/{song_id}", headers=headers)
+    assert rhead.status_code == 200
+    assert rhead.headers["Content-Length"] == str(len(payload))
+    assert rhead.content == b""
+
+    # 4. 限速 0.5 MB/s 下，发 256KB（首块 64KB 零等待，剩余 192KB 约需 ~0.38s）
+    monkeypatch.setattr(
+        cache_route,
+        "SETTINGS",
+        dataclasses.replace(cache_route.SETTINGS, cache_rate_limit_mb=0.5),
+    )
+    started = time.monotonic()
+    rfull = client.get(f"/api/cache/{song_id}", headers=headers)
+    elapsed = time.monotonic() - started
+    assert rfull.status_code == 200
+    assert rfull.content == payload
+    assert elapsed >= 0.35
