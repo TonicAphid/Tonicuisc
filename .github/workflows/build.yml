@@ -10,10 +10,10 @@ on:
   #   - 推 tag（v*）
   #   - 在 Actions 里手动触发
   #
-  # 版本号 / 构建号都不再手写，取「构建开始的时间」（UTC+8）：
-  #   版本  2026.1206.2202  = 年.MMDD.HHMM
-  #   构建  202612062202    = 年MMDDHHMM
-  # 三段全是纯数字、无前导零，Apple 的 MARKETING_VERSION、Tauri / package.json 的 semver、
+  # 版本号 / 构建号都不再手写：
+  #   版本  2026.1206.2202  = 编译时间（年.MMDD.HHMM），直接当 tag / MARKETING_VERSION / semver
+  #   构建  65              = 第几次构建（Actions 运行编号），App 里显示成「版本 (65)」
+  # 版本号三段全是纯数字、无前导零，Apple 的 MARKETING_VERSION、Tauri / package.json 的 semver、
   # Windows NSIS 的版本资源三方都能直接用。
   push:
     branches: [main, master]
@@ -49,6 +49,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           MESSAGE: ${{ github.event.head_commit.message }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
 
@@ -65,8 +66,8 @@ jobs:
             full=true
           fi
 
-          # 版本号 = 构建时间（UTC+8）：2026.1206.2202（年.MMDD.HHMM）
-          # 构建号 = 202612062202（年MMDDHHMM）
+          # 版本号 = 编译时间（UTC+8）：2026.1206.2202（年.MMDD.HHMM）
+          # 构建号 = 第几次构建：直接取 Actions 的运行编号（单调递增，App 里显示成「版本 (65)」）
           now=$(TZ=Asia/Shanghai date '+%Y-%m-%dT%H:%M')
           year=${now:0:4}
           month=${now:5:2}
@@ -74,7 +75,7 @@ jobs:
           hour=${now:11:2}
           minute=${now:14:2}
           version="${year}.${month}${day}.${hour}${minute}"
-          build="${year}${month}${day}${hour}${minute}"
+          build="${RUN_NUMBER:-0}"
           human=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')
           sha=$(git rev-parse --short HEAD)
 
@@ -89,16 +90,16 @@ jobs:
             echo ""
             echo "- 触发：$EVENT（$REF_TYPE）"
             echo "- 出完整包：$full"
-            echo "- 版本号：\`$version\`"
-            echo "- 构建号：\`$build\`"
-            echo "- 构建时间：$human（UTC+8）"
+            echo "- 版本号（编译时间）：\`$version\`"
+            echo "- 构建号（第几次构建）：\`$build\`"
+            echo "- 编译时间：$human（UTC+8）"
             echo "- 提交：\`$sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "完整构建: $full"
           echo "版本号  : $version"
           echo "构建号  : $build"
-          echo "构建时间: $human"
+          echo "编译时间: $human"
 
   # ---------------------------------------------------------------- 1. Apple
   apple:
@@ -111,7 +112,7 @@ jobs:
     env:
       PROJECT: Tonicuisc.xcodeproj
       VERSION: ${{ needs.gate.outputs.version }}
-      # CFBundleVersion / 内部构建号：同样是构建时间戳
+      # CFBundleVersion / 内部构建号：第几次构建（单调递增）
       BUILD_NUMBER: ${{ needs.gate.outputs.build }}
     defaults:
       run:

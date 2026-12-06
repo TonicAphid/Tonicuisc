@@ -555,13 +555,14 @@ flowchart LR
 
 ### 版本号与 Release 说明
 
-版本号不再手写：**`build.yml` 在构建开始时用 UTC+8 时间生成**，三段都是纯数字、无前导零，
-Apple 的 `MARKETING_VERSION`、Tauri / `package.json` 的 semver、Windows NSIS 的版本资源都能直接吃：
+版本号不再手写：**版本号 = 编译时间**（`build.yml` 在构建开始时用 UTC+8 时间生成），三段都是纯数字、无前导零，
+Apple 的 `MARKETING_VERSION`、Tauri / `package.json` 的 semver、Windows NSIS 的版本资源都能直接吃；
+**构建号 = 第几次构建**（直接取 Actions 运行编号，单调递增）：
 
 | 名称 | 格式 | 示例 | 用途 |
 | --- | --- | --- | --- |
 | 版本号 | `年.MMDD.HHMM` | `2026.1206.2202` | App 内显示、`MARKETING_VERSION`、`tauri.conf.json`、Release 标签 `v2026.1206.2202` |
-| 构建号 | `年MMDDHHMM` | `202612062202` | `CURRENT_PROJECT_VERSION`（iOS / macOS 的 CFBundleVersion） |
+| 构建号 | Actions 运行编号 | `65` | 第几次构建；`CURRENT_PROJECT_VERSION`（CFBundleVersion），App 内显示成 `2026.1206.2225 (65)` |
 
 Release 说明由 [`.github/scripts/release_notes.py`](.github/scripts/release_notes.py) 自动生成：
 读上一个 Release 以来的提交（按修复 / 新增 / 优化 / 播放歌词 / 界面 / 构建 / 文档分类）、

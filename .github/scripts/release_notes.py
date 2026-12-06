@@ -7,7 +7,7 @@
 只依赖 git 和标准库。所有输入走环境变量，方便在 workflow 里传：
 
     VERSION      版本号（构建时间，例如 2026.1206.2202）
-    BUILD        构建号（构建时间戳，例如 202612062202）
+    BUILD        构建号（第几次构建，例如 65）
     BUILD_TIME   构建时间（人类可读，例如 2026-12-06 22:02）
     TAG          Release 标签（默认 vVERSION）
     PREV_TAG     上一个 Release 标签（可为空，空则用全部历史）
@@ -193,8 +193,8 @@ def build_notes() -> str:
 
     # ---- 头部 ----
     meta = [
-        f"构建时间 **{build_time}**（UTC+8）",
-        f"构建号 `{build}`",
+        f"编译时间 **{build_time}**（UTC+8）",
+        f"第 {build} 次构建",
         f"提交 `{sha_short}`",
     ]
     if run_id:
