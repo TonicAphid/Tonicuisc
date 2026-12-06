@@ -11,6 +11,10 @@ struct NowPlayingView: View {
 
     /// 播放列表（队列）弹层。
     @State private var showQueue = false
+    /// 手指正按在进度条上。拖进度条时要锁住横向翻页和下拉关闭，不然手稍微一斜页面就被带走了。
+    @State private var isScrubbing = false
+    /// 手指正在竖向拖动歌词。配合歌词页原生 pan 手势，同时锁住横向翻页，防止斜滑时外层晃动。
+    @State private var isLyricsDragging = false
 
     /// 横向翻页现在停在哪一页。
     private enum Page: Hashable {
@@ -31,12 +35,14 @@ struct NowPlayingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(TonicColor.canvas)
+        // 背景跟着封面走（和 Apple Music 一样）；浮在彩色背景上的字必须是白的，所以整页固定深色
+        .background { ArtworkBackdrop(url: session.player.current?.coverURL) }
+        .environment(\.colorScheme, .dark)
         .frame(minWidth: 340, minHeight: 520)
         // 歌词页上竖着滑是在翻歌词，不能同时把整个播放页下拉关掉：
-        // 歌词是自己做的拖拽，不是 ScrollView，sheet 的下滑手势会一起响应。
+        // 歌词页内部已由原生 UIPanGestureRecognizer 拦截竖滑，这里同步兜底禁止手势关闭；
         // 歌词页仍然可以用左上角的 ⌄ 关闭，或者翻回控制页再下滑。
-        .interactiveDismissDisabled(page == .lyrics)
+        .interactiveDismissDisabled(page == .lyrics || isScrubbing || isLyricsDragging)
         .sheet(isPresented: $showQueue) {
             QueueSheet()
         }
@@ -76,7 +82,7 @@ struct NowPlayingView: View {
                     controls(song, width: size.width)
                         .frame(width: size.width, height: size.height)
                         .id(Page.controls)
-                    LyricsPane()
+                    LyricsPane(isLyricsDragging: $isLyricsDragging)
                         .frame(width: size.width, height: size.height)
                         .id(Page.lyrics)
                 }
@@ -85,17 +91,27 @@ struct NowPlayingView: View {
             .scrollPosition(id: $page)
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
+            .scrollDisabled(isScrubbing || isLyricsDragging)
         }
     }
 
     private func controls(_ song: Song, width: CGFloat) -> some View {
         let artSize = min(max(width - 76, 140), 320)
+        // 「准备中」也算在播：切歌时封面不要先缩一下再弹回来
+        let isActive = session.player.isPlaying || session.player.isPreparing
 
         return VStack(spacing: 0) {
             Spacer(minLength: 8)
 
+            // Apple Music：播放时封面是满的、投影重；暂停时缩小、投影收浅，像「放下」了
             AsyncCover(url: song.coverURL, size: artSize)
-                .shadow(color: .black.opacity(0.22), radius: 26, y: 14)
+                .scaleEffect(isActive ? 1 : 0.86)
+                .shadow(
+                    color: .black.opacity(isActive ? 0.4 : 0.2),
+                    radius: isActive ? 30 : 14,
+                    y: isActive ? 18 : 8
+                )
+                .animation(.spring(response: 0.5, dampingFraction: 0.72), value: isActive)
 
             Spacer(minLength: 24)
 
@@ -160,35 +176,7 @@ struct NowPlayingView: View {
     }
 
     private var progress: some View {
-        VStack(spacing: 2) {
-            ZStack(alignment: .leading) {
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(Color.primary.opacity(0.24))
-                        .frame(width: max(proxy.size.width * session.player.bufferedProgress, 0), height: 4)
-                        .frame(maxHeight: .infinity, alignment: .center)
-                }
-                .allowsHitTesting(false)
-
-                Slider(
-                    value: Binding(
-                        get: { session.player.elapsed },
-                        set: { session.player.seek(to: $0) }
-                    ),
-                    in: 0...max(session.player.duration, 1)
-                )
-                .tint(.primary)
-            }
-
-            HStack {
-                Text(TimeFormat.clock(session.player.elapsed))
-                Spacer()
-                Text(TimeFormat.clock(session.player.duration))
-            }
-            .font(.caption2)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-        }
+        PlayerScrubber(player: session.player, isScrubbing: $isScrubbing)
     }
 
     private var transport: some View {
@@ -261,6 +249,7 @@ private struct PressableButtonStyle: ButtonStyle {
 
 private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
+    @Binding var isLyricsDragging: Bool
 
     var body: some View {
         if let song = session.player.current {
@@ -281,7 +270,8 @@ private struct LyricsPane: View {
                 case .ready:
                     LyricsScroller(
                         timeline: session.lyrics.timeline,
-                        player: session.player
+                        player: session.player,
+                        isDraggingLyrics: $isLyricsDragging
                     )
                 }
             }
@@ -301,20 +291,28 @@ private struct LyricsPane: View {
         }
     }
 
-    /// 歌名 + 下一行作者，左对齐。
+    /// 小封面 + 歌名 / 歌手，左对齐。和 Apple Music 的歌词页一样：封面缩到左上角，歌词占满下面。
     private func header(_ song: Song) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(song.name)
-                .font(.system(size: 17, weight: .semibold))
-                .lineLimit(1)
-            Text(song.singers)
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        HStack(spacing: 12) {
+            AsyncCover(url: song.coverURL, size: 48)
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                Text(song.singers)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 30)
-        .padding(.top, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 }
 
