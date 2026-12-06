@@ -162,6 +162,7 @@ COMMANDS: dict[str, tuple[tuple[str, ...], str, str]] = {
     "cleanup": (("x", "clean"), "", "清理无主 / 已吊销的设备记录"),
     "redis": (("rd",), "", "看 Redis 状态"),
     "clear": (("cc",), "", "清掉搜索结果缓存"),
+    "migrate": (("mg",), "", "迁移存量老格式歌曲 ID 与缓存文件"),
     "env": ((), "", "看当前环境（改 .env 后 restart 生效）"),
     "acme": ((), "", "看证书状态（签发：acme --issue）"),
     "log": ((), "on|off", "开 / 关请求日志（关掉控制台更清净）"),
@@ -240,6 +241,8 @@ def console_command(line: str, server, store) -> bool:
         commands.redis_command()
     elif name == "clear":
         commands.clear_cache_command(store)
+    elif name == "migrate":
+        commands.migrate_ids_command(store)
     elif name == "env":
         # 只读：切环境要写 .env 且重启才生效，在服务跑着的时候切很容易把人搞糊涂
         commands.env_command([])

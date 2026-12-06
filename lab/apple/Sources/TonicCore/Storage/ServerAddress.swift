@@ -18,11 +18,13 @@ public enum ServerAddress {
 
         let lowered = text.lowercased()
         if !lowered.hasPrefix("http://") && !lowered.hasPrefix("https://") {
-            text = "http://" + text
+            // 没写协议：局域网 / 本机地址默认 http（自建服务常见），公网域名默认 https，
+            // 避免 API Key 在公网上明文传输。想用 http 的公网地址请显式写 `http://`。
+            text = (isLocalHost(hostPart(of: text)) ? "http://" : "https://") + text
         }
 
         guard var components = URLComponents(string: text) else { return nil }
-        if components.scheme == nil { components.scheme = "http" }
+        if components.scheme == nil { components.scheme = "https" }
         guard let host = components.host, !host.isEmpty else { return nil }
         if components.path.hasSuffix("/") {
             components.path.removeLast()
@@ -30,6 +32,39 @@ public enum ServerAddress {
         components.query = nil
         components.fragment = nil
         return components.url
+    }
+
+    /// 取出 `host[:port]/path` 里的主机名（不含端口）。
+    private static func hostPart(of text: String) -> String {
+        var host = text
+        if let slash = host.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            host = String(host[..<slash])
+        }
+        if host.hasPrefix("[") {  // IPv6 字面量
+            if let close = host.firstIndex(of: "]") {
+                return String(host[host.index(after: host.startIndex)..<close])
+            }
+            return host
+        }
+        if let colon = host.firstIndex(of: ":") {
+            host = String(host[..<colon])
+        }
+        return host.lowercased()
+    }
+
+    /// 本机 / 局域网主机：localhost、`.local`、无点的主机名、私有 IPv4、IPv6 回环 / ULA / 链路本地。
+    static func isLocalHost(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".lan") { return true }
+        if host.contains(":") {
+            return host == "::1" || host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80")
+        }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, let a = Int(parts[0]), let b = Int(parts[1]),
+           parts.allSatisfy({ Int($0) != nil }) {
+            return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b))
+                || (a == 169 && b == 254)
+        }
+        return !host.contains(".")
     }
 
     /// 给用户看的形式：去掉协议头，省得占地方。

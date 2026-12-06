@@ -34,6 +34,7 @@ MANAGEMENT_COMMANDS = (
     "cleanup",
     "redis",
     "clear-cache",
+    "migrate-ids",
     "cert",
     "acme",
     "env",
@@ -64,6 +65,7 @@ COMMAND_HELP: tuple[tuple[str, str], ...] = (
     ("cleanup", "清理无主 / 已吊销的设备记录"),
     ("redis", "看 Redis 状态（会按需拉起）"),
     ("clear-cache", "清掉搜索结果缓存"),
+    ("migrate-ids", "把存量老格式歌曲 ID（Source:id）和缓存文件名迁移成哈希 ID"),
     ("env [uisc|tuisc]", "看 / 改当前环境（决定域名、横幅、DDNS 目标）"),
     ("caddy [选项]", "Caddy：--status 看状态、--download 下载、--generate 生成配置、"),
     ("", "        --validate 校验、--start 启动、--log 看日志"),
@@ -183,6 +185,27 @@ def clear_cache_command(store) -> int:
     removed = store.drop_search_cache()
     print(f"已清掉 {removed} 条搜索结果缓存")
     return 0
+
+
+def migrate_ids_command(store, files_dir: Path | None = None) -> int:
+    """把 Redis 和音频缓存目录里的老格式歌曲 ID 一次性收拢成哈希 ID（幂等）。"""
+    from ..services.downloads import migrate_legacy_files
+
+    report = store.migrate_song_ids()
+    files = migrate_legacy_files(files_dir or (SETTINGS.cache_dir / "files"), store.song_storage_ids())
+    print(
+        f"歌曲索引：{report.get('index', 0)} 条 | "
+        f"收藏/喜欢/历史：{report.get('library', 0)} 条 | "
+        f"听歌榜单：{report.get('listening', 0)} 条 | "
+        f"歌单：{report.get('playlists', 0)} 个 | "
+        f"搜索记录/缓存：{report.get('searches', 0)} 条 | "
+        f"歌词缓存：{report.get('lyrics', 0)} 条 | "
+        f"本地音频/歌词文件：{files} 个"
+    )
+    errors = report.get("errors") or []
+    for err in errors:
+        print(f"  [错误] {err}")
+    return 1 if errors else 0
 
 
 def redis_command() -> int:
@@ -525,6 +548,8 @@ def run_management_command(name: str, args: list[str]) -> int:
             return redis_command()
         if name == "clear-cache":
             return clear_cache_command(store)
+        if name == "migrate-ids":
+            return migrate_ids_command(store)
         if name == "cleanup":
             return cleanup_command(store)
         if name in {"set-password", "recovery-code"}:

@@ -52,11 +52,33 @@ async def _sweep_sessions() -> None:
         SESSIONS.sweep()
 
 
+def _migrate_on_startup(service) -> None:
+    """启动时顺手把存量的 ``Source:identifier`` 老数据收拢到哈希 id（幂等，已迁完时只是一遍轻量扫描）。"""
+    try:
+        report = service.storage.migrate_song_ids()
+        files = service.migrate_cache_files()
+    except Exception as exc:
+        print(f"[migrate] 歌曲 ID 自动迁移跳过：{type(exc).__name__}: {exc}", flush=True)
+        return
+    moved = sum(int(v) for k, v in report.items() if k != "errors") + int(files)
+    if moved:
+        print(
+            f"[migrate] 已迁移老歌曲 ID：索引 {report.get('index', 0)}、"
+            f"列表 {report.get('library', 0)}、榜单 {report.get('listening', 0)}、"
+            f"歌单 {report.get('playlists', 0)}、搜索 {report.get('searches', 0)}、"
+            f"歌词 {report.get('lyrics', 0)}、缓存文件 {files}",
+            flush=True,
+        )
+    for err in report.get("errors") or []:
+        print(f"[migrate] 部分步骤出错：{err}", flush=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """启动时提示登录地址；退出时把「我们拉起来的」Redis 一起带走。"""
     auth = get_auth()
     configure_thread_pool(SETTINGS.thread_pool_size)
+    await asyncio.to_thread(_migrate_on_startup, get_service())
     print(login_banner(SETTINGS, enabled=auth.enabled), flush=True)
     if redis_runtime.RUNTIME.started_by_us:
         print(f"[redis] 已启动本地 Redis（{get_service().storage.describe()}），服务退出时会自动关闭", flush=True)

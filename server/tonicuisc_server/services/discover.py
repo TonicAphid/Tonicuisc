@@ -17,6 +17,7 @@ import random
 import time
 from typing import Any
 
+from ..core.song_ids import resolve_song_id
 from ..storage import Storage
 from .song_item import meta_to_item
 
@@ -30,19 +31,29 @@ class DiscoverService:
 
     # ---------------------------------------------------------------- 内部
     def _items(self, song_ids: list[str], *, with_stats: bool = False) -> list[dict[str, Any]]:
-        """id 列表 → 接口 item（缺元信息的跳过，不让半条数据流到客户端）。"""
+        """id 列表 → 接口 item（缺元信息的跳过，不让半条数据流到客户端）。
+
+        元信息用**原始 id** 查（老 id / 哈希 id 存储层都认），对外和统计一律用哈希 id。
+        """
         metas = self.storage.songs_meta(song_ids)
-        seconds = self.storage.listen_seconds_of(song_ids) if with_stats else {}
-        plays = self.storage.play_counts_of(song_ids) if with_stats else {}
+        canonical = {song_id: resolve_song_id(song_id) for song_id in song_ids}
+        stat_keys = list(dict.fromkeys([*canonical.values(), *song_ids]))
+        seconds = self.storage.listen_seconds_of(stat_keys) if with_stats else {}
+        plays = self.storage.play_counts_of(stat_keys) if with_stats else {}
         items: list[dict[str, Any]] = []
+        seen: set[str] = set()
         for song_id in song_ids:
             meta = metas.get(song_id)
-            if not meta:
+            public = canonical[song_id]
+            if not meta or public in seen:
                 continue
-            item = meta_to_item(song_id, meta, qq_cover=meta.get("qq_cover"))
+            seen.add(public)
+            item = meta_to_item(public, meta, qq_cover=meta.get("qq_cover"))
             if with_stats:
-                item["listen_seconds"] = seconds.get(song_id, 0)
-                item["play_count"] = plays.get(song_id, 0)
+                sec = seconds.get(public, 0) + (seconds.get(song_id, 0) if song_id != public else 0)
+                cnt = plays.get(public, 0) + (plays.get(song_id, 0) if song_id != public else 0)
+                item["listen_seconds"] = sec
+                item["play_count"] = cnt
             items.append(item)
         return items
 
@@ -83,7 +94,7 @@ class DiscoverService:
         items = {item["id"]: item for item in self._items([song_id for song_id, _ in top_rows])}
         top_items: list[dict[str, Any]] = []
         for song_id, seconds in top_rows:
-            item = items.get(song_id)
+            item = items.get(resolve_song_id(song_id))
             if item is None:
                 continue
             item["listen_seconds"] = seconds

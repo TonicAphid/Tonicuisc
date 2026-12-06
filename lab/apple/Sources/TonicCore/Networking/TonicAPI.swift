@@ -23,7 +23,9 @@ public struct PlaybackSource: Sendable, Equatable, Decodable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let raw = container.tonicString(.url)
-        guard let parsed = URL(string: raw), parsed.scheme != nil else {
+        // 只认 http(s)：这个地址来自服务端 / 音源，`file://` 之类的 scheme 不该被播放器去打开
+        guard let parsed = URL(string: raw),
+              let scheme = parsed.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw APIError.decoding("播放地址无效：\(raw)")
         }
         url = parsed

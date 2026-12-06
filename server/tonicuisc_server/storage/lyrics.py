@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.song_ids import resolve_song_id
+
 #: 命中的增强歌词保留 30 天（歌词基本不变，重查一次很贵）
 LYRIC_TTL_SECONDS = 30 * 24 * 3600
 
@@ -22,7 +24,8 @@ LYRIC_CACHE_VERSION = 5
 
 class LyricsCacheMixin:
     def _lyric_key(self, item_id: str) -> str:
-        return self._k("lyric", f"v{LYRIC_CACHE_VERSION}", item_id)
+        # 老 id 和哈希 id 指向同一首歌，共用一份歌词缓存
+        return self._k("lyric", f"v{LYRIC_CACHE_VERSION}", resolve_song_id(item_id))
 
     def save_lyrics(self, item_id: str, payload: dict[str, Any], ttl: int) -> None:
         self.client.set(self._lyric_key(item_id), json.dumps(payload, ensure_ascii=False), ex=max(int(ttl), 1))

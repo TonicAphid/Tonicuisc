@@ -7,8 +7,5 @@
 	<!-- 连自己的服务端必须开这个，否则 URLSession / AVPlayer 全部被沙箱拒掉 -->
 	<key>com.apple.security.network.client</key>
 	<true/>
-	<!-- 以后做「下载到本地」用；现在还没写下载，先留着省得改签名配置 -->
-	<key>com.apple.security.files.user-selected.read-write</key>
-	<true/>
 </dict>
 </plist>

@@ -354,6 +354,26 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         completion(.allow)
     }
 
+    /// 重定向到别的主机时，把 `X-API-Key` 摘掉：它是设备长期凭证，只该发给我们自己的服务端。
+    /// （Foundation 只会在跨域时剥 `Authorization`，自定义头会原样带过去。）
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var next = request
+        let sameHost = request.url?.host?.lowercased() == originalURL.host?.lowercased()
+            && request.url?.scheme?.lowercased() == originalURL.scheme?.lowercased()
+        if !sameHost {
+            for key in headers.keys where key.caseInsensitiveCompare("X-API-Key") == .orderedSame {
+                next.setValue(nil, forHTTPHeaderField: key)
+            }
+        }
+        completionHandler(next)
+    }
+
     private func handleRangeResponse(
         _ task: URLSessionDataTask,
         _ response: URLResponse,
@@ -370,6 +390,17 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             return
         }
         if http.statusCode == 206 {
+            // 起点对不上就别要：错位的数据喂给播放器只会得到乱码。
+            if let expected = task.originalRequest?.value(forHTTPHeaderField: "Range"),
+               let start = Self.rangeStart(of: expected),
+               let got = http.value(forHTTPHeaderField: "Content-Range"),
+               let gotStart = Self.contentRangeStart(of: got),
+               gotStart != start {
+                completion(.cancel)
+                fail(item, URLError(.badServerResponse))
+                process()
+                return
+            }
             completion(.allow)
         } else if http.statusCode == 200 {
             // 服务器无视了 Range，把整个文件又发了一遍：别要了，以后也别再试 Range，
@@ -476,6 +507,18 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     }
 
     // MARK: - 格式嗅探
+
+    /// `bytes=123-456` → 123
+    static func rangeStart(of header: String) -> Int64? {
+        guard let eq = header.firstIndex(of: "="), let dash = header.firstIndex(of: "-"), eq < dash else { return nil }
+        return Int64(header[header.index(after: eq)..<dash].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// `bytes 123-456/789` → 123
+    static func contentRangeStart(of header: String) -> Int64? {
+        guard let space = header.firstIndex(of: " "), let dash = header.firstIndex(of: "-"), space < dash else { return nil }
+        return Int64(header[header.index(after: space)..<dash].trimmingCharacters(in: .whitespaces))
+    }
 
     /// 靠文件头认格式，而不是信 Content-Type / `Song.ext`。
     ///

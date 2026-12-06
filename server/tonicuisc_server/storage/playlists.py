@@ -20,6 +20,7 @@ import json
 import time
 from typing import Any
 
+from ..core.song_ids import resolve_song_id
 from .base import _integer, _json_dict, _number, _text
 
 #: 歌单名的长度上限（防止拿歌单名当公告栏）
@@ -183,12 +184,16 @@ class PlaylistMixin:
         meta = self._owned_playlist(user_id, playlist_id)
         if meta is None:
             return None
-        song_id = _text(item.get("id"))
+        song_id = resolve_song_id(_text(item.get("id")))
         if not song_id:
             return None
+        item = {**item, "id": song_id}  # 快照里的 id 也用哈希，和索引保持一致
         if int(self.client.llen(self._pl_items_key(playlist_id))) >= MAX_ITEMS:
             return None
-        if self.client.hsetnx(self._pl_index_key(playlist_id), song_id, "1"):
+        index_key = self._pl_index_key(playlist_id)
+        # 老歌单的 index 里可能还挂着未迁移的 Source:id，折算后再比避免同一首加两遍
+        already = any(resolve_song_id(existing) == song_id for existing in self.client.hkeys(index_key))
+        if not already and self.client.hsetnx(index_key, song_id, "1"):
             self.client.rpush(
                 self._pl_items_key(playlist_id),
                 json.dumps({"id": song_id, "at": time.time(), "song": item}, ensure_ascii=False),
@@ -201,12 +206,18 @@ class PlaylistMixin:
         if meta is None:
             return False
         song_id = _text(song_id)
-        if not int(self.client.hdel(self._pl_index_key(playlist_id), song_id) or 0):
+        canonical = resolve_song_id(song_id)
+        # 新旧两种 id（含反向索引指回的 Source:id）都试：歌单里可能还留着没迁移的老条目
+        removed_any = False
+        for candidate in dict.fromkeys([canonical, song_id, self._storage_song_id(canonical)]):
+            if int(self.client.hdel(self._pl_index_key(playlist_id), candidate) or 0):
+                removed_any = True
+        if not removed_any:
             return False
         kept = [
             json.dumps(entry, ensure_ascii=False)
             for entry in self._raw_items(playlist_id)
-            if _text(entry.get("id")) != song_id
+            if resolve_song_id(_text(entry.get("id"))) != canonical
         ]
         pipe = self.client.pipeline(transaction=False)
         pipe.delete(self._pl_items_key(playlist_id))
@@ -233,7 +244,13 @@ class PlaylistMixin:
             return None
         view = self._view(meta, viewer_id=viewer_id)
         if with_items:
-            view["items"] = [entry["song"] for entry in self._raw_items(playlist_id)]
+            items: list[dict[str, Any]] = []
+            for entry in self._raw_items(playlist_id):
+                song = entry.get("song")
+                if isinstance(song, dict):
+                    song = {**song, "id": resolve_song_id(_text(song.get("id") or entry.get("id")))}
+                    items.append(song)
+            view["items"] = items
         return view
 
     def user_playlists(self, user_id: str) -> list[dict[str, Any]]:

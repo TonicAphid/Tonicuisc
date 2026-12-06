@@ -26,6 +26,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tonicuisc_server.core.config import SETTINGS  # noqa: E402
+from tonicuisc_server.core.song_ids import resolve_song_id  # noqa: E402
 from tonicuisc_server.storage import MAX_SEARCH_HISTORY, Storage  # noqa: E402
 
 
@@ -49,8 +50,9 @@ def _import_songs(conn: sqlite3.Connection, store: Storage, dry: bool) -> int:
     pipe = store.client.pipeline(transaction=False)
     for row in rows:
         item_id = str(row["id"])
+        public_id = resolve_song_id(item_id)
         mapping: dict[str, Any] = {
-            "id": item_id,
+            "id": public_id,
             "source": str(row["source"] or ""),
             "source_label": str(row["source_label"] or ""),
             "root_source": str(row["root_source"] or ""),
@@ -69,6 +71,7 @@ def _import_songs(conn: sqlite3.Connection, store: Storage, dry: bool) -> int:
             "last_seen": repr(float(row["last_seen"] or 0)),
         }
         pipe.hset(store.key("song", item_id), mapping=mapping)
+        pipe.hset(store.key("songid"), public_id, item_id)
         pipe.zadd(store.key("songs"), {item_id: float(row["last_seen"] or 0)})
         # qq_cover：NULL = 还没查过（不写 key），'' = 查过但没有
         if row["qq_cover"] is not None:
@@ -139,7 +142,7 @@ def _import_library(conn: sqlite3.Connection, store: Storage, dry: bool) -> int:
         return len(rows)
     pipe = store.client.pipeline(transaction=False)
     for row in rows:
-        user_id, kind, song_id = str(row["user_id"]), str(row["kind"]), str(row["song_id"])
+        user_id, kind, song_id = str(row["user_id"]), str(row["kind"]), resolve_song_id(str(row["song_id"]))
         updated = float(row["updated_at"] or 0)
         pipe.zadd(store.key("lib", user_id, kind), {song_id: updated})
         pipe.hset(
@@ -188,7 +191,7 @@ def _import_searches(conn: sqlite3.Connection, store: Storage, dry: bool) -> int
             },
         )
         if song_ids:
-            pipe.rpush(f"{search_key}:songs", *song_ids)
+            pipe.rpush(f"{search_key}:songs", *[resolve_song_id(sid) for sid in song_ids])
         newest_first.append(str(seq))
 
     # 只保留最近 MAX_SEARCH_HISTORY 条
@@ -246,7 +249,7 @@ def _item_from_redis(store: Storage, song_id: str) -> dict[str, Any] | None:
     cover = store.client.get(store.key("qcover", song_id)) or data.get("cover_url") or ""
     duration_s = data.get("duration_s")
     return {
-        "id": song_id,
+        "id": resolve_song_id(song_id),
         "source": data.get("source") or song_id.split(":", 1)[0],
         "source_label": data.get("source_label") or "",
         "root_source": data.get("root_source") or "",

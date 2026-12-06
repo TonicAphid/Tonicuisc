@@ -145,9 +145,15 @@ enum LyricTokenizer {
     private static func synthesize(_ line: LyricLine) -> [Raw] {
         let segments = split(line.text)
         let weights = segmentWeights(for: segments)
-        guard weights.reduce(0, +) > 0 else { return [] }
         let begin = line.startTime
-        return spread(segments, weights: weights, from: begin, to: max(line.effectiveEnd, begin + 0.2))
+        let end = max(line.effectiveEnd, begin + 0.2)
+        guard weights.reduce(0, +) > 0 else {
+            // 整句只有标点（「……」「—」）：没有「字」可摊时间，但这句不能凭空消失，
+            // 否则歌词页会多出一个空白行
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? [] : [(text, begin, end)]
+        }
+        return spread(segments, weights: weights, from: begin, to: end)
     }
 
     /// 切成「一个汉字 / 一个英文词（带尾随空白）」。

@@ -12,6 +12,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from ...core.song_ids import resolve_song_id
 from ...services.discover import DiscoverService
 from ...services.song_item import meta_to_item
 from ..deps import client_key, current_user, get_service
@@ -186,7 +187,7 @@ async def add_playlist_item(playlist_id: str, payload: PlaylistTrack, request: R
     if not meta:
         raise HTTPException(status_code=404, detail="这首歌还没被搜到过，先搜一次再收藏")
     cover = await asyncio.to_thread(storage.qq_cover_of, payload.song_id)
-    item = meta_to_item(payload.song_id, meta, qq_cover=cover)
+    item = meta_to_item(resolve_song_id(payload.song_id), meta, qq_cover=cover)
     playlist = await asyncio.to_thread(storage.add_playlist_item, user_id, playlist_id, item)
     if playlist is None:
         raise HTTPException(status_code=404, detail="歌单不存在或无权访问")

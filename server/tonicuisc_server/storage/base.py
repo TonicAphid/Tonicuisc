@@ -149,11 +149,14 @@ class StorageBase:
             mapped = self.client.hget(self._songid_key, item_id)
         except Exception:
             mapped = None
-        value = mapped if isinstance(mapped, str) and mapped else item_id
+        if not (isinstance(mapped, str) and mapped):
+            # 没查到**不缓存**：这首歌可能马上就会被搜到并写进索引，
+            # 把「查不到」记下来会让它在本进程里一直找不回来
+            return item_id
         if len(self._storage_id_cache) > 4096:  # 别让它无限长
             self._storage_id_cache.clear()
-        self._storage_id_cache[item_id] = value
-        return value
+        self._storage_id_cache[item_id] = mapped
+        return mapped
 
     def _cover_key(self, item_id: str) -> str:
         return self._k("qcover", self._storage_song_id(item_id))

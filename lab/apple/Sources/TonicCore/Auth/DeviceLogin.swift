@@ -91,11 +91,31 @@ public final class DeviceLogin {
             startCountdown(seconds: challenge.expiresIn)
             Log.auth.info("设备码已生成，等待网页批准")
 
+            var transientFailures = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(pollInterval))
                 guard !Task.isCancelled else { return }
 
-                let result = try await api.pollDevice(challenge)
+                let result: DeviceAuthResult
+                do {
+                    result = try await api.pollDevice(challenge)
+                    transientFailures = 0
+                } catch let error as APIError {
+                    switch error {
+                    case .rateLimited(let retryAfter):
+                        // 429：按服务端给的时间退避，别当成登录失败
+                        try? await Task.sleep(for: .seconds(min(max(retryAfter, pollInterval), 30)))
+                        continue
+                    case .transport, .server(status: 500..., message: _):
+                        // 一次网络抖动 / 5xx 不该让整个登录作废；连续失败太多次才放弃
+                        transientFailures += 1
+                        if transientFailures >= 5 { throw error }
+                        try? await Task.sleep(for: .seconds(min(pollInterval * Double(transientFailures), 10)))
+                        continue
+                    default:
+                        throw error
+                    }
+                }
                 switch result.status {
                 case .pending:
                     continue

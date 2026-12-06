@@ -16,6 +16,7 @@
     运行时
       redis                  看一眼 Redis 状态（会按需拉起）
       clear-cache            清掉搜索结果缓存
+      migrate-ids            把存量老格式歌曲 ID 与缓存文件名迁移成哈希 ID
 
     部署 / HTTPS（详见 README）
       env [uisc|tuisc]       看 / 改当前环境（决定域名、横幅、DDNS 目标）

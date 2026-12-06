@@ -28,6 +28,7 @@ from ..core.constants import (  # noqa: F401 - compat re-export, api/tests use t
 )
 from ..core.errors import DownloadFailed, SongNotFound  # noqa: F401
 from ..core.logging import timing_log
+from ..core.song_ids import resolve_song_id
 from ..core.text import clean  # noqa: F401
 from ..lyrics import LyricService
 from .song_item import song_to_item  # noqa: F401
@@ -139,8 +140,10 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
                     self._url_fresh_until.pop(key, None)
 
     def get_song(self, item_id: str) -> Any:
+        # 内存里一律按哈希 id 存；老 id 的请求折算后也能命中同一条
+        public = resolve_song_id(item_id)
         with self._songs_lock:
-            entry = self._songs.get(item_id)
+            entry = self._songs.get(public) or self._songs.get(item_id)
         if entry is not None and entry[1] >= time.time():
             return entry[0]
         song = self._restore(item_id)
@@ -157,18 +160,19 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         if song is None:
             return None
         now = time.time()
+        public = resolve_song_id(item_id)
         if self.storage.url_expired(item_id):
             refreshed = self._refresh(song)
             if refreshed is song:
                 # 刷新失败：不写内存，下次请求再试一次
                 return song
             with self._songs_lock:
-                self._songs[item_id] = (refreshed, now + ITEM_TTL_SECONDS)
-                self._url_fresh_until[item_id] = now + url_ttl_seconds(getattr(song, "source", None))
+                self._songs[public] = (refreshed, now + ITEM_TTL_SECONDS)
+                self._url_fresh_until[public] = now + url_ttl_seconds(getattr(song, "source", None))
             return refreshed
         with self._songs_lock:
-            self._songs[item_id] = (song, now + ITEM_TTL_SECONDS)
-            self._url_fresh_until[item_id] = now + url_ttl_seconds(getattr(song, "source", None))
+            self._songs[public] = (song, now + ITEM_TTL_SECONDS)
+            self._url_fresh_until[public] = now + url_ttl_seconds(getattr(song, "source", None))
         return song
 
     def _rebuild(self, payload: dict[str, Any]) -> Any | None:
@@ -216,6 +220,8 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         """
         with self._songs_lock:
             deadline = self._url_fresh_until.get(item_id)
+            if deadline is None:
+                deadline = self._url_fresh_until.get(resolve_song_id(item_id))
         return deadline is not None and deadline <= time.time()
 
     def direct_url(self, item_id: str, *, check: bool = True) -> dict[str, Any]:

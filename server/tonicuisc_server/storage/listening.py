@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import time
 
+from ..core.song_ids import resolve_song_id
+
 #: 全局榜单各留多少首（超出按分数淘汰最低的）
 HOT_KEEP = 2000
 #: 个人「最常听的歌」留多少首
@@ -65,6 +67,7 @@ class ListeningMixin:
             return 0
         if value <= 0 or not song_id:
             return 0
+        song_id = resolve_song_id(song_id)  # 榜单只认哈希 id，老 id 的收听要累加到同一首上
         value = min(value, self.MAX_SECONDS_PER_REPORT)
         if self._is_duplicate_report(user_id, song_id, value):
             return 0

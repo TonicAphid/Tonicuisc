@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import make_storage
+from tonicuisc_server.core.song_ids import resolve_song_id
 from tonicuisc_server.services.discover import DiscoverService
 from tonicuisc_server.services.song_item import meta_to_item
 
@@ -42,8 +43,9 @@ def test_listen_accumulates_into_heatmap_and_ranking(storage) -> None:
 
     assert storage.user_listen_total("u1") == 120
     assert storage.user_heatmap("u1")[_today()] == 120
-    assert storage.hot_song_ids(10) == ["kuwo:1"]
-    assert storage.play_counts_of(["kuwo:1"]) == {"kuwo:1": 2}
+    hashed = resolve_song_id("kuwo:1")
+    assert storage.hot_song_ids(10) == [hashed]
+    assert storage.play_counts_of([hashed]) == {hashed: 2}
 
     heat = DiscoverService(storage).heatmap("u1")
     assert heat["total_seconds"] == 120
@@ -54,7 +56,7 @@ def test_listen_accumulates_into_heatmap_and_ranking(storage) -> None:
     stats = DiscoverService(storage).stats("u1", top=3)
     assert stats["total_seconds"] == 120
     assert stats["days_listened"] == 1
-    assert stats["top"][0]["id"] == "kuwo:1"
+    assert stats["top"][0]["id"] == hashed
     assert stats["top"][0]["listen_seconds"] == 120
 
 
@@ -96,8 +98,8 @@ def test_hot_ranking_is_capped(storage, monkeypatch) -> None:
 
     hot = storage.client.zcard(storage.key("listen", "hot"))
     assert hot == 3, "只留分数最高的 3 首"
-    # 留下的应该是秒数最多的那几首
-    assert storage.hot_song_ids(3) == ["kuwo:5", "kuwo:4", "kuwo:3"]
+    # 留下的应该是秒数最多的那几首（榜单统一存哈希 id）
+    assert storage.hot_song_ids(3) == [resolve_song_id("kuwo:5"), resolve_song_id("kuwo:4"), resolve_song_id("kuwo:3")]
 
 
 # ------------------------------------------------------------------ 推荐
@@ -134,7 +136,7 @@ def test_recommend_skips_missing_metadata(storage) -> None:
     # 幽灵条目分数更高，排在最前；它没有元信息，必须被跳过
     storage.client.zincrby(storage._listen_hot_key(), 100, "kuwo:ghost")
     data = DiscoverService(storage).recommend(limit=5)
-    assert [item["id"] for item in data["items"]] == ["kuwo:1"]
+    assert [item["id"] for item in data["items"]] == [resolve_song_id("kuwo:1")]
 
 
 # ------------------------------------------------------------------ 歌单

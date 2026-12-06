@@ -135,7 +135,8 @@ public struct APIClient: Sendable {
         } catch is CancellationError {
             throw APIError.cancelled
         } catch {
-            Log.network.error("请求失败 \(request.url?.absoluteString ?? "", privacy: .public)：\(error.localizedDescription, privacy: .public)")
+            // 只记路径：query 里可能有搜索词等隐私内容，不能 public 写进系统日志
+            Log.network.error("请求失败 \(request.url?.path ?? "", privacy: .public)：\(error.localizedDescription, privacy: .public)")
             throw APIError.transport(error.localizedDescription)
         }
 

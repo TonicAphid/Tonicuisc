@@ -19,29 +19,49 @@ class LibraryMixin:
         会让计数少加一次。
         """
         now = time.time()
+        canonical = resolve_song_id(song_id)  # 客户端队列里可能还是老 id，统一存成哈希
+        legacy = self._storage_song_id(canonical)
         key = self._lib_key(user_id, kind)
         meta_key = self._lib_meta_key(user_id, kind)
         # 只锁「这个账户的这个列表」：全局一把锁的时候，A 用户写历史会挡住 B 用户点喜欢
         with self._lib_lock_for(user_id, kind):
-            info = _json_dict(self.client.hget(meta_key, song_id))
+            info = _json_dict(self.client.hget(meta_key, canonical))
+            old_info = _json_dict(self.client.hget(meta_key, legacy)) if legacy != canonical else {}
             if kind == "history":
-                created = _number(info.get("created_at")) or now
-                play_count = (_integer(info.get("play_count")) or 0) + 1
+                created = _number(info.get("created_at")) or _number(old_info.get("created_at")) or now
+                play_count = (_integer(info.get("play_count")) or 0) + (_integer(old_info.get("play_count")) or 0) + 1
             else:
                 if info:
                     return  # 已经喜欢/收藏过了，时间不动
+                if old_info:
+                    # 老 id 下已经点过喜欢/收藏：顺手搬到哈希 id 下，时间保持不变
+                    score = self.client.zscore(key, legacy) or now
+                    pipe = self.client.pipeline(transaction=False)
+                    pipe.zadd(key, {canonical: score})
+                    pipe.hset(meta_key, canonical, json.dumps(old_info))
+                    pipe.zrem(key, legacy)
+                    pipe.hdel(meta_key, legacy)
+                    pipe.execute()
+                    return
                 created, play_count = now, 1
             pipe = self.client.pipeline(transaction=False)
-            pipe.zadd(key, {song_id: now})
-            pipe.hset(meta_key, song_id, json.dumps({"created_at": created, "play_count": play_count}))
+            pipe.zadd(key, {canonical: now})
+            pipe.hset(meta_key, canonical, json.dumps({"created_at": created, "play_count": play_count}))
+            if old_info:
+                pipe.zrem(key, legacy)
+                pipe.hdel(meta_key, legacy)
             pipe.execute()
 
     def remove_from_library(self, user_id: str, kind: str, song_id: str) -> bool:
+        # 新旧两种 id（含反向索引指回的 Source:id）一起删：库里可能还留着没迁移的老条目
+        canonical = resolve_song_id(song_id)
+        targets = list(dict.fromkeys([song_id, canonical, self._storage_song_id(canonical)]))
         pipe = self.client.pipeline(transaction=False)
-        pipe.zrem(self._lib_key(user_id, kind), song_id)
-        pipe.hdel(self._lib_meta_key(user_id, kind), song_id)
-        removed, _ = pipe.execute()
-        return bool(removed)
+        for target in targets:
+            pipe.zrem(self._lib_key(user_id, kind), target)
+            pipe.hdel(self._lib_meta_key(user_id, kind), target)
+        results = pipe.execute()
+        return any(bool(results[index]) for index in range(0, len(results), 2))
 
     def clear_library(self, user_id: str, kind: str) -> int:
         key = self._lib_key(user_id, kind)
@@ -80,7 +100,7 @@ class LibraryMixin:
                 cover_url = qq_cover
             items.append(
                 {
-                    "id": song_id,
+                    "id": canonical,
                     "source": _text(song.get("source")),
                     "source_label": _text(song.get("source_label")),
                     "name": _text(song.get("name")),
@@ -107,7 +127,7 @@ class LibraryMixin:
             if canonical in seen:
                 continue
             seen.add(canonical)
-            out.append(song_id)
+            out.append(canonical)
         return out
 
     def library_counts(self, user_id: str) -> dict[str, int]:
@@ -130,4 +150,9 @@ class LibraryMixin:
         values = pipe.execute()
         kinds = len(LIBRARY_KINDS)
         counts = {kind: int(values[index]) for index, kind in enumerate(LIBRARY_KINDS)}
-        return counts, list(values[kinds]), list(values[kinds + 1])
+        return counts, self._canonical_ids(values[kinds]), self._canonical_ids(values[kinds + 1])
+
+    @staticmethod
+    def _canonical_ids(song_ids: list[str]) -> list[str]:
+        """折算成哈希 id 并去重（老 id 和新 id 指向同一首时只留一个）。"""
+        return list(dict.fromkeys(resolve_song_id(song_id) for song_id in song_ids))

@@ -260,12 +260,32 @@ public actor AudioCache {
     }
 
     private func fileURL(songID: String, ext: String) -> URL {
-        // song id 形如 `kuwo:1234`，冒号在文件系统里不安全，统一换成下划线
+        // song id 形如 `kuwo:1234`，冒号在文件系统里不安全，统一换成下划线。
+        // id 来自服务端 / 音源，不能信任：
+        // - 其它非常规字符（`/`、空格…）也换成下划线，但这会让不同 id 撞名，所以这种情况追加 id 的稳定哈希；
+        // - `.` 开头（`.`、`..`、隐藏文件）一律加 `_` 前缀，杜绝指向上级目录。
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
-        let safe = songID
+        let colonFixed = songID.replacingOccurrences(of: ":", with: "_")
+        var safe = colonFixed
             .components(separatedBy: allowed.inverted)
             .joined(separator: "_")
+        if safe != colonFixed {
+            safe += "-" + Self.stableHash(songID)
+        }
+        if safe.isEmpty || safe.hasPrefix(".") {
+            safe = "_" + safe
+        }
         let name = ext.isEmpty ? safe : "\(safe).\(ext)"
         return directory.appending(path: name)
+    }
+
+    /// FNV-1a 64 位，十六进制。`String.hashValue` 每次启动都变，不能拿来做文件名。
+    private static func stableHash(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
     }
 }

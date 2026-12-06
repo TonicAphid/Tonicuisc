@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from tonicuisc_server.api import app
+from tonicuisc_server.core.song_ids import resolve_song_id
 from tonicuisc_server.storage import Storage
 
 client = TestClient(app)
@@ -60,7 +61,7 @@ def test_like_is_idempotent(app_env) -> None:
     assert summary["counts"]["like"] == 1
     assert summary["counts"]["favorite"] == 0
     assert summary["counts"]["history"] == 0
-    assert summary["like_ids"] == [song_id]
+    assert summary["like_ids"] == [resolve_song_id(song_id)]
 
 
 def test_favorite_is_separate_from_like(app_env) -> None:
@@ -71,7 +72,7 @@ def test_favorite_is_separate_from_like(app_env) -> None:
 
     summary = client.get("/api/library/summary", headers=headers).json()
     assert summary["counts"]["like"] == 1 and summary["counts"]["favorite"] == 1
-    assert summary["favorite_ids"] == [song_id]
+    assert summary["favorite_ids"] == [resolve_song_id(song_id)]
 
 
 def test_history_counts_plays(app_env) -> None:
@@ -96,7 +97,7 @@ def test_list_returns_metadata(app_env) -> None:
     body = client.get("/api/library/favorite", headers=headers).json()
     assert body["kind"] == "favorite" and body["total"] == 1
     item = body["items"][0]
-    assert item["id"] == song_id
+    assert item["id"] == resolve_song_id(song_id)
     assert item["source"] == "KuwoMusicClient" and item["name"] == "莫问归期"
     assert item["has_lyric"] is True and isinstance(item["created_at"], float)
 

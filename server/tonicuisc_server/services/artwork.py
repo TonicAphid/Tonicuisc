@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.config import SETTINGS
 from ..core.logging import timing_log
+from ..core.song_ids import resolve_song_id
 from .qqmusic import search_cover as qq_cover
 
 if TYPE_CHECKING:
@@ -205,15 +206,16 @@ class ArtworkMixin:
 
     def _submit_cover(self, item_id: str, name: str, singers: str) -> Future[str | None]:
         """同一首歌只排一次队：已经在跑就返回同一个 future。"""
+        canonical = resolve_song_id(item_id)
         with self._cover_lock:
-            running = self._cover_jobs.get(item_id)
+            running = self._cover_jobs.get(canonical)
             if running is not None and not running.done():
                 return running
             if len(self._cover_jobs) > 512:  # 顺手清掉已完成的，别无限长
                 for key in [key for key, future in self._cover_jobs.items() if future.done()]:
                     self._cover_jobs.pop(key, None)
             future = self._cover_executor().submit(self._lookup_cover, item_id, name, singers)
-            self._cover_jobs[item_id] = future
+            self._cover_jobs[canonical] = future
             return future
 
     def _lookup_cover(self, item_id: str, name: str, singers: str) -> str | None:

@@ -85,6 +85,15 @@ struct ServerAddressTests {
         #expect(ServerAddress.normalize("192.168.1.10:8000")?.absoluteString == "http://192.168.1.10:8000")
     }
 
+    @Test("公网域名不带协议头时默认 https，局域网 / 本机仍是 http")
+    func publicHostDefaultsToHTTPS() {
+        #expect(ServerAddress.normalize("music.example.com")?.absoluteString == "https://music.example.com")
+        #expect(ServerAddress.normalize("nas.local:8000")?.absoluteString == "http://nas.local:8000")
+        #expect(ServerAddress.normalize("localhost:8000")?.absoluteString == "http://localhost:8000")
+        #expect(ServerAddress.normalize("172.20.0.5")?.absoluteString == "http://172.20.0.5")
+        #expect(ServerAddress.normalize("8.8.8.8")?.absoluteString == "https://8.8.8.8")
+    }
+
     @Test("末尾斜杠去掉，路径保留")
     func trimsTrailingSlash() {
         #expect(ServerAddress.normalize("https://example.com/tonic/")?.absoluteString == "https://example.com/tonic")

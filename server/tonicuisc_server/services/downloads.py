@@ -11,7 +11,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,7 +22,7 @@ from ..core.config import SETTINGS
 from ..core.constants import AUDIO_SUFFIXES, SEARCH_RESIDUE_MAX_AGE, USER_AGENT
 from ..core.errors import DownloadFailed, SongNotFound
 from ..core.logging import download_log, timing_log
-from ..core.song_ids import public_song_id
+from ..core.song_ids import legacy_parts, public_song_id, resolve_song_id
 from ..core.text import clean
 from ..core.locks import bounded_lock
 
@@ -31,6 +31,60 @@ if TYPE_CHECKING:
 
 #: 两次「按容量清缓存」之间至少隔多久（秒）
 FILE_PRUNE_INTERVAL = 300.0
+
+
+_LEGACY_FILE_RE = re.compile(r"^([A-Za-z0-9]+MusicClient)_(.+)$")
+
+
+def migrate_legacy_files(files_dir: Path, storage_ids: Iterable[str] = ()) -> int:
+    """把缓存目录里残存的 ``<Source>_<identifier>.*`` 批量改名成 ``t<20hex>.*``。
+
+    先用 ``songs`` 表里的精确 ``Source:identifier`` 建映射（应对源内编号含特殊字符），
+    再兜底识别 ``*MusicClient_<id>`` 文件名（歌已被裁出表也能改对）。
+    目标已存在且非空时直接删重复老文件；被占用的文件跳过。
+    """
+    if not files_dir.exists():
+        return 0
+    stem_map: dict[str, str] = {}
+    for sid in storage_ids:
+        parts = legacy_parts(sid)
+        if parts is None:
+            continue
+        source, identifier = parts
+        old_stem = re.sub(r'[\\/:*?"<>|]', "_", f"{source}_{identifier}")
+        new_stem = public_song_id(source, identifier)
+        if old_stem != new_stem:
+            stem_map[old_stem] = new_stem
+
+    moved = 0
+    for path in list(files_dir.iterdir()):
+        try:
+            if not path.is_file() or path.suffix.lower() == ".part":
+                continue
+        except OSError:
+            continue
+        new_stem = stem_map.get(path.stem)
+        if new_stem is None:
+            match = _LEGACY_FILE_RE.match(path.stem)
+            if match is None:
+                continue
+            new_stem = public_song_id(match.group(1), match.group(2))
+        target = files_dir / f"{new_stem}{path.suffix.lower()}"
+        if target == path:
+            continue
+        try:
+            if target.exists() and target.stat().st_size > 0:
+                path.unlink()
+                moved += 1
+                continue
+            if path.stat().st_size <= 0:
+                path.unlink()
+                continue
+            path.replace(target)
+            moved += 1
+        except OSError:
+            continue
+    return moved
 
 
 def _megabytes(value: float) -> str:
@@ -50,7 +104,11 @@ class DownloadMixin:
 
     # ------------------------------------------------------------------ 路径
     def _lock_for(self, item_id: str) -> threading.Lock:
-        return bounded_lock(self._download_locks, self._locks_guard, item_id)
+        return bounded_lock(self._download_locks, self._locks_guard, resolve_song_id(item_id))
+
+    def migrate_cache_files(self) -> int:
+        """把 ``files_dir`` 里的老缓存文件名（含 ``.lrc``）一次性收拢到哈希命名。"""
+        return migrate_legacy_files(self.files_dir, self.storage.song_storage_ids())
 
     def cache_path(self, song: Any) -> Path:
         """稳定的缓存文件名：对外哈希 id + 后缀。

@@ -7,6 +7,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from ...core.song_ids import resolve_song_id
 from ..deps import current_user, get_service
 
 router = APIRouter()
@@ -56,7 +57,7 @@ async def library_add(kind: str, payload: LibraryAddRequest, request: Request) -
         raise HTTPException(status_code=404, detail="歌曲不存在或已过期，请重新搜索")
     await asyncio.to_thread(store.add_to_library, user_id, kind, payload.song_id)
     counts = await asyncio.to_thread(store.library_counts, user_id)
-    return {"kind": kind, "song_id": payload.song_id, "counts": counts}
+    return {"kind": kind, "song_id": resolve_song_id(payload.song_id), "counts": counts}
 
 
 @router.delete("/api/library/{kind}/{item_id:path}")
@@ -65,7 +66,7 @@ async def library_remove(kind: str, item_id: str, request: Request) -> dict:
     removed = await asyncio.to_thread(get_service().storage.remove_from_library, user_id, _kind_or_400(kind), item_id)
     if not removed:
         raise HTTPException(status_code=404, detail="这条记录不存在")
-    return {"kind": kind, "song_id": item_id, "removed": True}
+    return {"kind": kind, "song_id": resolve_song_id(item_id), "removed": True}
 
 
 @router.delete("/api/library/{kind}")

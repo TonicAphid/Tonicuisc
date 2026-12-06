@@ -58,6 +58,12 @@ struct LyricsScroller: View {
     /// 已经为哪一份歌词重置过状态。重置放在 `follow()` 开头而不是 `onChange(of: identity)`：
     /// 后者和 `.task(id:)` 谁先谁后没有保证，晚了会把 `follow` 刚设好的 `currentIndex` 又清成 nil。
     @State private var preparedIdentity: UUID?
+    /// 手指是否按在歌词上。`DragGesture` 被打断（横向翻页抢走、系统手势、来电）时不会调 `onEnded`，
+    /// 靠它的 `@GestureState` 归零来发现「手指没了但没收到松手」。
+    @GestureState private var touching = false
+    /// 这次按下是不是为了「按停惯性」。是的话抬手时不能当成点击——否则用户只是想让歌词停下来，
+    /// 却被当成点了某一句，整首歌跳过去。每次按下都会重新算，不会残留到下一次。
+    @State private var touchStoppedMomentum = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let anchorRatio: CGFloat = 0.22
@@ -90,10 +96,26 @@ struct LyricsScroller: View {
             .background { scrollCatcher }
             .task(id: timeline.identity) { await follow() }
             .onChange(of: geo.size.width) { heights = [:] }
+            .onChange(of: touching) {
+                if !touching { recoverIfGestureCancelled() }
+            }
             .onDisappear {
                 resumeTask?.cancel()
                 wheelIdle?.cancel()
                 momentumTask?.cancel()
+                // 翻页走开（或被系统打断）时，如果正停在「翻看」状态：取消的任务不会再替我们收尾，
+                // 回来就会卡在翻看位置、而且没有回位倒计时。这里直接复位，不做动画。
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    momentumTask = nil
+                    isDragging = false
+                    isBrowsing = false
+                    anchorIndex = nil
+                    browseOffset = 0
+                    dragBase = nil
+                    didEngage = false
+                }
             }
         }
     }
@@ -280,11 +302,13 @@ struct LyricsScroller: View {
     private var dragGesture: some Gesture {
         // minimumDistance 设成 0：手指一落下就要知道，而不是等滑出 8pt 才知道。
         DragGesture(minimumDistance: 0)
+            .updating($touching) { _, state, _ in state = true }
             .onChanged { value in
                 if dragBase == nil {
                     // 手指落下：立刻接管。取消回位倒计时（不然手指按着不动的几秒里倒计时到了，
                     // 歌词会在手指下面自己弹回去），也停掉惯性——惯性是逐帧写 browseOffset 的，
                     // 所以这里读到的就是此刻画面上的位置，不会跳。
+                    touchStoppedMomentum = momentumTask != nil
                     resumeTask?.cancel()
                     stopMomentum()
                     dragBase = browseOffset
@@ -327,9 +351,25 @@ struct LyricsScroller: View {
             }
     }
 
+    /// 手势被打断（没有 `onEnded`）时的收尾：和「没滑起来就松手」一样，补上回位倒计时。
+    /// 等一小会儿再判断：正常松手时 `onEnded` 和 `touching` 归零谁先谁后没有保证，
+    /// 先让 `onEnded` 把惯性启动起来（它会把 `dragBase` 清掉），还没清的才是真被打断。
+    private func recoverIfGestureCancelled() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard dragBase != nil, !touching else { return }
+            dragBase = nil
+            didEngage = false
+            isDragging = false
+            if isBrowsing { scheduleResume() }
+        }
+    }
+
     /// 松手后顺着手指的速度滑一段，指数衰减。
     private func startMomentum(velocity: CGFloat) {
         momentumTask?.cancel()
+        // 惯性期间不能让回位倒计时跑出来，否则会在滑动中途突然弹回去
+        resumeTask?.cancel()
         guard abs(velocity) > 60 else {
             isDragging = false
             scheduleResume()
@@ -410,6 +450,11 @@ struct LyricsScroller: View {
 
     private func select(_ row: LyricRow) {
         guard !row.isInterlude else { return }
+        // 这次按下只是为了按停惯性：不算点歌词
+        if touchStoppedMomentum {
+            touchStoppedMomentum = false
+            return
+        }
         resumeTask?.cancel()
         stopMomentum()
         staggered = false
@@ -680,20 +725,38 @@ private struct InterludeDots: View {
             let total = max(row.end - row.start, 0.1)
             let fraction = min(max((time - row.start) / total, 0), 1)
             let remaining = row.end - time
-            let exit = remaining < 0.6 ? max(remaining / 0.6, 0) : 1
-            let breathe = 1 + 0.09 * sin(time * 2 * .pi / 2.4)
+
+            // 进场：刚进入间奏时从小点弹出来（缓出），而不是和上一句同时突然出现
+            let enterT = min(max((time - row.start) / 0.45, 0), 1)
+            let enter = 1 - pow(1 - enterT, 3)
+            // 退场：最后 0.6 秒整体缩小淡出，给下一句让位。
+            // 间奏很短时，进退场各占一半，免得互相打架
+            let exitSpan = min(0.6, total / 2)
+            let exitT = min(max(remaining / exitSpan, 0), 1)
+            let exit = exitT * exitT * (3 - 2 * exitT)
+            let envelope = min(enter, exit)
 
             HStack(spacing: 9) {
                 ForEach(0..<3, id: \.self) { index in
-                    let lit = min(max(fraction * 3 - Double(index), 0), 1)
+                    // 三个点依次被点亮：每个点内部用 smoothstep，亮起过程是连续的，
+                    // 而不是线性地「咔」一下
+                    let raw = min(max(fraction * 3 - Double(index), 0), 1)
+                    let lit = raw * raw * (3 - 2 * raw)
+                    // 呼吸带相位差，三个点像波一样依次起伏（而不是整体一起胀缩）；
+                    // 还没点亮的点几乎不动，亮起之后才开始呼吸
+                    let phase = time * 2 * .pi / 2.4 - Double(index) * 0.7
+                    let breathe = 1 + 0.12 * lit * sin(phase)
                     Circle()
                         .fill(Color.primary)
                         .opacity(0.3 + 0.7 * lit)
                         .frame(width: 11, height: 11)
+                        // 亮起时略微变大，和呼吸叠加
+                        .scaleEffect((0.9 + 0.1 * lit) * breathe)
                 }
             }
-            .scaleEffect(breathe * (0.4 + 0.6 * exit), anchor: .leading)
-            .opacity(exit)
+            .scaleEffect(0.4 + 0.6 * envelope, anchor: .leading)
+            .opacity(envelope)
+            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }

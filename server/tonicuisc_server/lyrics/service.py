@@ -15,6 +15,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 from ..core.logging import timing_log
+from ..core.song_ids import resolve_song_id
 from ..storage.lyrics import LYRIC_MISS_TTL_SECONDS, LYRIC_TTL_SECONDS
 from .models import EnhancedLyrics
 from .providers import KugouProvider, LyricsProvider
@@ -59,13 +60,14 @@ class LyricService:
 
     # ------------------------------------------------------------------ 内部
     def _schedule(self, item_id: str, song: Any) -> None:
+        canonical = resolve_song_id(item_id)
         with self._lock:
-            running = self._inflight.get(item_id)
+            running = self._inflight.get(canonical)
             if running is not None and not running.done():
                 return
-            future = self._pool.submit(self._fetch, item_id, song)
-            self._inflight[item_id] = future
-        future.add_done_callback(lambda _: self._forget(item_id))
+            future = self._pool.submit(self._fetch, canonical, song)
+            self._inflight[canonical] = future
+        future.add_done_callback(lambda _: self._forget(canonical))
 
     def _forget(self, item_id: str) -> None:
         with self._lock:

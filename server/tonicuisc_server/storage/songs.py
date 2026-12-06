@@ -16,12 +16,14 @@ class SongMixin:
         now = time.time()
         ttl = url_ttl_seconds(item.get("source")) if url_ttl is None else float(url_ttl)
         payload = song_payload(song)
-        source = _text(getattr(song, "source", "") or item.get("source"))
-        identifier = _text(payload.get("identifier"))
-        public_id = _text(item.get("id")) or public_song_id(source, identifier)
+        raw_id = _text(item.get("id"))
+        parts = legacy_parts(raw_id)
+        source = _text(getattr(song, "source", "") or item.get("source") or (parts[0] if parts else ""))
+        identifier = _text(payload.get("identifier") or (parts[1] if parts else ""))
+        public_id = resolve_song_id(raw_id) if raw_id else public_song_id(source, identifier)
         # 歌曲表继续用「源:源内编号」当 key：存量数据全在那儿，跟着换 key 等于整张表丢失。
         # 对外哈希 id 通过 `songid` 反向索引指回来，两种 id 都查得到同一条记录。
-        storage_id = f"{source}:{identifier}" if source and identifier else public_id
+        storage_id = f"{source}:{identifier}" if source and identifier else (raw_id or public_id)
         key = self._k("song", storage_id)
         mapping = {
             "id": public_id,
@@ -46,6 +48,10 @@ class SongMixin:
         pipe.hset(key, mapping=mapping)
         # 哈希 id → 存储 id：客户端拿哈希来问的时候靠它找回这条记录
         pipe.hset(self._songid_key, public_id, storage_id)
+        # 老 id 形态的存储 id 也把它折算后的哈希登记上，两种 id 都查得到同一条记录
+        canonical = resolve_song_id(storage_id)
+        if canonical != public_id:
+            pipe.hset(self._songid_key, canonical, storage_id)
         pipe.zadd(self._songs_key, {storage_id: now})  # 按 last_seen 排序，方便裁剪
         pipe.execute()
 
@@ -144,7 +150,8 @@ class SongMixin:
         """
         if limit <= 0:
             return []
-        return list(self.client.zrevrange(self._songs_key, 0, limit - 1))
+        # 表里存的是存储 id（老格式），对外一律给哈希 id
+        return [resolve_song_id(song_id) for song_id in self.client.zrevrange(self._songs_key, 0, limit - 1)]
 
     def count_songs(self) -> int:
         return int(self.client.zcard(self._songs_key))

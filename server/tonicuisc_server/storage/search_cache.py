@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from ..core.config import SETTINGS
+from ..core.song_ids import resolve_song_id
 
 class SearchCacheMixin:
     # ----------------------------------------------------------- 搜索结果缓存
@@ -38,7 +39,14 @@ class SearchCacheMixin:
             return None
         if not isinstance(items, list):
             return None
-        return [dict(item) for item in items if isinstance(item, dict)]
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if isinstance(item, dict):
+                copy = dict(item)
+                if copy.get("id"):
+                    copy["id"] = resolve_song_id(str(copy["id"]))
+                out.append(copy)
+        return out
 
     def search_cache_age(self, key: tuple[str, tuple[str, ...]]) -> float | None:
         """这条搜索结果缓存存了多久（秒）；不存在返回 None。

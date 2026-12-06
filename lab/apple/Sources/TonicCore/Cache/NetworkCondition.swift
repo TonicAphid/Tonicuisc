@@ -22,9 +22,10 @@ public final class NetworkCondition: @unchecked Sendable {
     }
 
     public var isMetered: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return metered
+        // 直接读当前路径：回调还没来得及触发的启动瞬间，缓存的 `metered` 还是初始值 false，
+        // 蜂窝网络下第一首歌会被当成「不计费」而整首缓存。
+        let path = monitor.currentPath
+        return path.isExpensive || path.isConstrained
     }
 
     private func update(_ path: NWPath) {

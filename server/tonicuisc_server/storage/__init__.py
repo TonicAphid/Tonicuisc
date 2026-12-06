@@ -28,6 +28,7 @@ from .base import (  # noqa: F401  —— 常量与工具对外可见（脚本 /
 from .device_requests import DeviceRequestMixin
 from .devices import DeviceMixin
 from .history import HistoryMixin
+from .id_migration import IdMigrationMixin
 from .library import LibraryMixin
 from .listening import ListeningMixin
 from .lyrics import LyricsCacheMixin
@@ -51,6 +52,7 @@ class Storage(
     LyricsCacheMixin,
     SearchCacheMixin,
     WebLoginMixin,
+    IdMigrationMixin,
 ):
     """Redis 后端：按领域拆开的一堆 mixin 在这里拼成一个对象。
 

@@ -91,7 +91,14 @@ final class LyricsModel {
             guard !Task.isCancelled, self.songID == songID else { return }
             let built = LyricsTimeline(lyrics: lyrics)
             timeline = built
-            state = built.hasLines ? .ready : .unavailable("暂无歌词")
+            if built.hasLines {
+                state = .ready
+            } else {
+                // 等满 20 秒服务端还是没抓完（`ready == false`）≠ 确实没有歌词：
+                // 标成「可重试」，下次进播放页会重新问，而不是这首歌整个会话都没词
+                lastLoadFailed = !lyrics.ready
+                state = .unavailable(lyrics.ready ? "暂无歌词" : "歌词还没准备好")
+            }
         } catch {
             guard !Task.isCancelled, self.songID == songID else { return }
             lastLoadFailed = true
