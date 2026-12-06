@@ -33,7 +33,7 @@ jobs:
       full: ${{ steps.check.outputs.full }}
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: 检查触发条件与版本号
         id: check
@@ -90,7 +90,7 @@ jobs:
       run:
         working-directory: lab/apple
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: 确认工具链
         run: |
@@ -235,7 +235,7 @@ jobs:
       - name: 列出产物
         run: ls -lh "$GITHUB_WORKSPACE/dist"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: apple-dist
           path: dist/*
@@ -260,9 +260,9 @@ jobs:
           - arch: ARM64
             target: aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -339,7 +339,7 @@ jobs:
 
           Get-ChildItem dist | Select-Object Name, Length
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: dist/*
@@ -359,10 +359,11 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -418,3 +419,13 @@ jobs:
           mapfile -d '' assets < <(find dist -type f -print0)
           gh release upload "$TAG" "${assets[@]}" --clobber
           echo "已发布：$TAG"
+
+      - name: 清理旧版本与工作流运行记录
+        uses: ophub/delete-releases-workflows@main
+        with:
+          gh_token: ${{ secrets.GITHUB_TOKEN }}
+          delete_releases: true
+          delete_tags: true
+          releases_keep_latest: 3
+          delete_workflows: true
+          workflows_keep_day: 3
