@@ -1,928 +1,598 @@
+<div align="center">
+
 # Tonicuisc
 
-自用音乐软件：**Python 后端（FastAPI + musicdl，音源为酷我，网页也由它托管）** + **原生客户端（iOS / iPadOS / macOS / Windows）**。客户端在 `lab/apple`（SwiftUI）和 `lab/win`（Tauri 2 + React）；旧的 Flutter 客户端留在 `app/`，不再由 CI 构建。
+**自建全栈音乐服务与多端原生客户端 · 一条命令拉起 API、托管 Redis、内置网页播放器与自动 HTTPS**
 
-> 仅用于个人学习与自建服务，请勿商业使用或大规模分发。所有音频由第三方音源提供，本项目只做代理与整理。
->
-> **一条命令跑全站**：`cd server && python -m tonicuisc_server` —— 接口、落地页、网页播放器、
-> 网页登录会话全在这一个进程里，不再需要 Node。
+[![Server CI](https://github.com/TonicAphid/Tonicuisc/actions/workflows/server-ci.yml/badge.svg)](https://github.com/TonicAphid/Tonicuisc/actions/workflows/server-ci.yml)
+[![Build & Release](https://github.com/TonicAphid/Tonicuisc/actions/workflows/build.yml/badge.svg)](https://github.com/TonicAphid/Tonicuisc/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/TonicAphid/Tonicuisc?style=flat-square&color=0ea5e9)](https://github.com/TonicAphid/Tonicuisc/releases)
+![Platform](https://img.shields.io/badge/Apple-iOS%20%7C%20iPadOS%20%7C%20macOS%20%7C%20CarPlay-111827?style=flat-square)
+![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-2563eb?style=flat-square)
+![Stack](https://img.shields.io/badge/Stack-FastAPI%20%C2%B7%20Redis%20%C2%B7%20SwiftUI%20%C2%B7%20Tauri%202-059669?style=flat-square)
 
-## 功能一览
+[功能概览](#功能概览) · [架构与目录](#架构与目录) · [快速开始](#快速开始) · [后端配置](#后端配置) · [HTTP 接口](#http-接口) · [管理控制台](#管理命令与控制台) · [登录与安全](#登录鉴权与设备管理) · [HTTPS 与部署](#https-与自建部署) · [核心机制](#核心机制) · [CI 与自检](#ci-发布与自检)
 
-**后端**
+</div>
 
-- 搜索：只请求服务端启用的音源（默认**酷我**），**每个音源拆成多个并行请求**（musicdl 单请求内部是串行解析的），控制台不刷进度条，返回耗时
-- 播放：优先给音源直链（客户端直连 CDN），拿不到就回退服务端代理；未缓存时**边下边播**，缓存后支持 HTTP Range 拖动
-- 歌词：音源自带逐行 LRC 打底，服务端再从酷狗 KRC 补**逐字时间轴 / 翻译 / 罗马音**，中文歌用 `pypinyin` 补拼音（`/api/lyric?format=enhanced`）
-- 封面 / 附件下载
-- 桌面端更新：`/api/update` 查 GitHub Release，按平台选安装包并返回 **gh-proxy** 加速地址（iOS 不支持）
-- 持久化：Redis 存歌曲元信息、搜索历史、搜索结果缓存、**喜欢 / 收藏 / 播放历史**（按账户隔离）、增强歌词缓存，服务端启动时自动拉起 Redis、退出时自动关掉
-- 登录：**设备码流**（App 生成码，浏览器批准），每设备一把随机 API Key，服务端只存哈希
-- 安全：密码 PBKDF2-HMAC-SHA256、限速防爆破、按设备吊销、忘记密码用**恢复码**重置
-- 控制台：启动后底部常驻 `>` 提示符（像 MC 服务端），`h` 看命令、`q` 停服，设备 / 密码 / 恢复码 / 缓存都能直接操作
+> [!IMPORTANT]
+> 本项目仅用于个人学习与私有自建服务；音频、封面、歌词等版权与可用性均取决于上游数据源，请遵守当地法律法规与各平台服务条款。
 
-**网页（内置在 Python 服务里，零额外依赖）**
+---
 
-- 落地页 `/`：下载入口、功能介绍、和主站同一套白底浅蓝主题；不写死域名，下载走同源 `/download/{platform}`
-- 网页播放器 `/music`：搜索 / 分页 / 音源、队列与四种播放模式、逐字歌词、喜欢 / 收藏 / 历史、下载、设备管理、主题、Media Session、快捷键
-- 登录：网页生成设备码，浏览器用 **HttpOnly Cookie** 保存会话，**API Key 只在服务端内存里**；音频流同源直连，Range 拖动照常
+## 功能概览
 
-**客户端（`lab/apple` + `lab/win`）**
+**Tonicuisc** 以自建 `tonicuisc_server` 为核心，同时面向原生 **Apple（iOS / iPadOS / macOS / CarPlay）**、**Windows（x64 / ARM64）** 与**零配置内置网页端**提供统一的多端音乐体验。
 
-- Apple：三个 tab（推荐 / 列表 / 我的），搜索收在推荐页右上角；iPhone / iPad / Mac 一套 SwiftUI 代码
-- Windows：自绘标题栏 + 左侧边栏（推荐 / 搜索 / 列表 / 我的），搜索框在标题栏上，设置收在「我的」
-- 播放：**顺序 / 列表循环 / 单曲循环 / 随机**，上一首 / 下一首
-- 迷你播放条：除搜索、设置外常驻在页面底部
-- 全屏播放页：Apple 左右翻页（控制 / 歌词），Windows 全窗口左右分栏（左控制 / 右歌词）
-- 歌词：逐字扫光 + 翻译 + 间奏三点，按 iOS 的方式排版（当前行 22% 锚点、整块平滑移动、无滚动条）
-- Windows 额外：听歌热力图；Apple 额外：锁屏 / 控制中心控制
-- 客户端不再内置更新器：升级直接下新的安装包 / ipa
+### 后端服务（`server/`）
 
-## 目录结构
+- **单命令全栈托管**：`python -m tonicuisc_server` 自动检测、拉起并清理本地托管的 Redis；默认同时托管内置网页落地页 `/` 与播放器 `/music`，并按配置自动管理 Caddy 与双栈 HTTPS。
+- **并发搜索与软刷新**：基于 `musicdl`（默认酷我音源）将多页请求拆包至线程池并行抓取，配合 Redis 两级 TTL 缓存，既能后台刷新新结果，又避免重复撞上游超时。
+- **四级流媒体与按需缓存**：默认优先 302 跳转音源直链不占自建出口带宽；遇到 `410` 自动重搜续期；支持 `?relay=1` 与 HTTP `Range 206` 分片透传，以及 `/api/cache` 服务端整首缓存与并发受控的后台预热。
+- **发现、歌单与听歌统计**：提供全局热门打散推荐（`/api/recommend`）、公开/私密自建歌单 CRUD 与搜索、单曲听歌时长上报及年度听歌贡献热力图（`/api/stats/heatmap`）。
+- **KRC 增强歌词与 QQ 封面补全**：聚合酷狗 KRC 逐字时间轴、音译、译文与纯 Python `pypinyin` 注音，清洗首尾制作名单；针对酷我/咪咕糊图并发查询 QQ 音乐高清封面并做三态记忆。
+- **零外部库账户安全**：设备码配对 + 独立随机 `X-API-Key` + 账户密码（PBKDF2-HMAC-SHA256）+ 一次性恢复码，全程通过 Redis 持久化与内存限流防护。
+- **MC 风格交互控制台**：前台运行期间提供 `>` 提示符，支持热查看设备、吊销令牌、重签证书、动态开关日志、热重载代码与平滑停机。
 
+### 原生多端与内置网页
+
+| 端别 | 技术栈与目标平台 | 核心能力与特性 |
+| --- | --- | --- |
+| **Apple 客户端** | SwiftUI 6 + `TonicKit`（`iOS` / `iPadOS` / `macOS` / `CarPlay`） | 三端一套代码；**CarPlay** 车载列表与播控；锁屏/控制中心支持「歌名 - 作者」+ 当前歌词双行显示与进度拖动；本机音频缓存（`Caches/AudioCache`，256~2048 MB 可调）与边播边存、封面磁盘缓存（`Caches/Covers`）、播放器**白色已播 + 灰色缓冲进度条**；推荐、自建歌单与听歌热力图；Keychain 凭据存储 |
+| **Windows 客户端** | Tauri 2 + React 18 + Fluent UI 9（`x64` / `ARM64`） | 自绘极简标题栏与全窗口左右分栏播放页；Rust 拉起 `127.0.0.1` 随机端口 + 随机 Token 的 Axum 本地网关代理所有音频与封面请求；本机音频缓存（安装目录 `temp/audio/`，256~2048 MB 可调）与服务端 `/api/cache` 联动；推荐、自建歌单与听歌热力图；Windows 凭据管理器存储密钥；全局快捷键 |
+| **内置网页端** | 零依赖原生 HTML / CSS / JS（默认由 Python 进程同源托管） | `/` 下载落地页（自动识别平台并通过 `/api/update` 回填最新版本号与安装包体积）+ `/music` 完整网页播放器；`tuisc_session`（HttpOnly Cookie）+ `tuisc_web_id`（浏览器指纹）重启自动续签；推荐、搜索、歌单、热力图、逐词 KRC 歌词、Range 拖拽、Media Session 与快捷键 |
+
+---
+
+## 架构与目录
+
+### 系统拓扑
+
+```mermaid
+flowchart TB
+    subgraph Clients["多端客户端"]
+        Apple["Apple 客户端<br/>iOS · iPadOS · macOS · CarPlay<br/>(Keychain + Caches/AudioCache)"]
+        Win["Windows 客户端<br/>Tauri 2 x64 / ARM64<br/>(Axum 本地网关 + temp/audio)"]
+        Web["浏览器<br/>落地页 / · 播放器 /music<br/>(HttpOnly Cookie + 指纹续签)"]
+    end
+
+    subgraph Edge["接入层（按网络环境任选其一）"]
+        Caddy["Caddy 自动托管 (默认)<br/>双栈 443 · DNS-01 证书 · zstd/gzip"]
+        FRP["FRP 内网穿透 (FRP_MODE=1)<br/>跳过 Caddy · Uvicorn 直接托管 ACME 证书"]
+        CF["Cloudflare Tunnel<br/>cloudflared → http://127.0.0.1:8000"]
+    end
+
+    subgraph Server["tonicuisc_server (FastAPI · 默认 127.0.0.1:8000)"]
+        API["中间件链: 访问日志 → Web 会话桥接 → API Key 闸门"]
+        Core["服务层: 并发搜索 · 四级播放/缓存 · 歌单/热力图 · 更新检查"]
+        Enrich["增强引擎: 酷狗 KRC + pypinyin · QQ 高清封面补全"]
+        Ops["运维内建: MC 风格 > 控制台 · lego ACME · 阿里云 DDNS"]
+    end
+
+    subgraph Data["数据与上游"]
+        Redis[("Redis 持久化 (自动托管 :6390)<br/>用户 · 设备 · 歌单 · 听歌统计 · 搜索缓存")]
+        Cache[("服务端磁盘缓存<br/>server/.cache/files (LRU 上限控制)")]
+        Upstream["musicdl 音源 (酷我等) · 酷狗歌词 · QQ 封面 · GitHub Releases"]
+    end
+
+    Apple --> Edge
+    Win --> Edge
+    Web --> Edge
+    Edge --> API
+    API --> Core
+    Core --> Enrich
+    Core --> Redis
+    Core --> Cache
+    Enrich --> Upstream
+    Core --> Upstream
 ```
-server/                            后端
-  tonicuisc_server/
-    core/                          基础设施：config（环境变量、音源别名）/ constants / errors /
-                                   logging / text / tls（证书、自签）/ runtime（线程池）
-    storage/                       Redis：base（连接、key）+ songs / history / users / devices /
-                                   device_requests / library / search_cache / lyrics + redis_runtime
-    auth/                          鉴权：tokens（密码、API Key 哈希）/ codes（设备码、恢复码）/
-                                   accounts（注册、校验、找回）/ device_flow（设备码登录流）/
-                                   ratelimit（滑动窗口限速、防爆破）
-    services/                      业务：sources（只搜选中的音源）/ searching（搜索、分页）/
-                                   downloads（下载、缓存、边下边播）/ artwork（封面）/
-                                   updates（GitHub Release + gh-proxy 更新检查）/
-                                   qqmusic + MusicService 门面
-    lyrics/                        增强歌词：models（数据模型）/ matcher（歌名歌手匹配）/
-                                   krc（酷狗 KRC 解密解析）/ pinyin（中文拼音）/
-                                   providers/kugou + service（缓存、后台抓取）
-    api/                           HTTP：app（装配）/ deps（服务与鉴权单例）/ middleware
-                                   （鉴权闸门 + 访问日志）/ limiters / ranges /
-                                   routes（health、account、library、media、search、update、login）
-    web/                           网页：/login（pages + login）
-    cli/                           命令行：commands（管理命令）/ console（`>` 控制台）/
-                                   launch（uvicorn + 原生 TLS）
-    __main__.py                    python -m tonicuisc_server
-  scripts/                         smoke.py / smoke_api.py / smoke_db.py / import_sqlite.py
-  tests/                           pytest（不联网、不需要 musicdl、不需要真的 Redis）
-  pytest.ini                       只在 tests/ 里收集
-  start.ps1 / start.sh             一键启动
-  requirements.txt / requirements-dev.txt
-  .env.example                     环境变量样例
 
-webapp/                            网页静态文件（由 Python 托管，不需要 Node）
-  public/                          落地页 index.html + style.css + app.js
-    music/                         网页播放器 index.html + music.css + music.js
-  server.js                        旧的 Node 入口（可选，TONICUISC_WEB_BUILTIN=0 时才用）
-  README.md                        静态文件怎么改、旧 Node 拓扑怎么跑
+### 仓库结构
 
-redis/                             Redis 二进制（首次启动自动下载，不进版本库）
-  win/                             Windows：redis-server.exe
-  linux/                            Linux：redis-server
-
-lab/                               原生客户端（源码入库）
-  apple/                           SwiftUI：iOS / iPadOS / macOS
-    project.yml                    XcodeGen 工程定义（.xcodeproj 是生成物，不入库）
-    Package.swift                  SwiftPM：TonicCore / TonicDesign / TonicUI + Tests
-    Apps/{iOS,iPadOS,macOS}        三端的 App 壳、Info.plist、entitlements
-    Sources/TonicCore              模型、网络、API Key、播放器、歌词、设备码
-    Sources/TonicDesign            颜色 / 字体 / 尺寸
-    Sources/TonicUI                界面：推荐 / 搜索 / 列表 / 播放 / 我的 / 设置
-    Resources/                     Assets、AppIcon
-    Tests/                         单元测试
-  win/                             Tauri 2：Windows
-    src/                           React + TS：pages / components / stores / lib / styles
-    src-tauri/                     Rust：本地网关、设备码登录、配置、图标
-    assets/icon.png                应用图标（来自 Apple 的 1024 图标）
-    package.json                   npm / Tauri CLI
-
-app/                               旧 Flutter 客户端（已停止维护，CI 不再构建）
-  lib/
-    main.dart                      入口：只做平台初始化（media_kit / 后台播放 / 自签开关）
-    version.dart                   构建时由 tool/apply_version.py 写入
-    app/app.dart                   应用根 widget（Cupertino 主题 + 中文本地化）
-    app/theme.dart                 iOS 系统蓝 + 浅色 / 深色两套 Cupertino 主题
-    app/main_shell.dart            外壳：手机 / 桌面两套布局 + 登录闸门 + 401 收口
-    app/layout.dart                响应式断点（窗口多宽算桌面）
-    app/nav_sidebar.dart           桌面左侧导航栏（苹果风「图标 + 文字」宽侧边栏）
-    app/glass_tab_bar.dart         手机底部「悬浮胶囊」tab 栏（iOS 26 风）
-    app/legacy_material_host.dart  过渡壳：罩住还没迁到 Cupertino 的页面（迁完即删）
-    core/api_client.dart           HTTP 客户端（接口方法、`X-API-Key`、下载）
-    core/download_target.dart      下载目录：桌面选择并记住，iOS 写 Documents/Downloads
-    core/update_installer.dart     App 内下载安装包、静默安装并重启（Windows/macOS/Linux）
-    core/api_errors.dart           异常类型 + friendlyError（把报错翻成人话）
-    core/server_config.dart        默认服务器地址 + 本机保存的地址
-    core/credentials.dart          设备凭据（系统安全存储 + 桌面端兜底）
-    core/self_signed.dart          自签证书开关（内网 HTTPS）+ 给 HttpClient 装双栈策略
-    core/dual_stack.dart           双栈连接：IPv6 优先、v6 不通 250ms 内回落 IPv4
-    features/auth/device_login.dart      设备码登录协议 + 轮询节奏
-    features/auth/login_page.dart        登录页
-    features/search/search_page.dart     搜索 tab
-    features/search/artist_page.dart     歌手主页
-    features/library/library_page.dart   列表 tab（播放队列 + 三个歌单）
-    features/library/library_state.dart  喜欢/收藏/历史的本地缓存（乐观更新）
-    features/player/player_controller.dart  队列、播放模式、上/下一首
-    features/player/now_playing_page.dart   全屏播放页（封面 / 歌词 / 进度）
-    features/player/queue_page.dart         播放队列（整页 / 底部弹层）
-    features/player/player_bar.dart         底部播放条
-    features/player/play_mode_icons.dart    播放模式图标
-    features/profile/profile_page.dart      我的 tab（账户 / 设备 / 版本 / 检查更新）
-    models/song.dart               歌曲模型
-    models/lyric.dart              歌词解析（逐行 LRC + 增强 JSON：逐字 / 翻译 / 拼音）
-    shared/cover_cache.dart        QQ 封面缓存（按 id 批量问，同一首只问一次）
-    shared/song_avatar.dart        封面（失败退回音源首字）
-    shared/toast.dart              苹果风轻提示（替代 Material 的 SnackBar）
-    shared/dialogs.dart            苹果风确认弹窗（showCupertinoDialog）
-    shared/glass.dart              「液态玻璃」材质（模糊 + 半透明 + 高光描边 + 投影）
-  test/                            单测：歌词解析、模型、文件名过滤；layout_test / shell_test 测响应式布局与外壳
-  tool/probe_net.dart              网络探针：连不上服务器时先跑它（会先做一次「备案体检」，再测四条路）
-
-tool/                              旧 Flutter 客户端的构建 / 自检脚本（lab 不使用）
-  bootstrap_platforms.ps1/.sh      生成各平台原生工程 + 打补丁 + pub get
-  apply_patches.ps1/.sh            覆盖 macOS 权限、iOS Info.plist
-  installer/windows/tonicuisc.iss  Inno Setup 安装包脚本
-  installer/macos/make_dmg.sh      把 .app 打成 DMG
-  apply_version.py                 从 tag / 提交标题写版本号
-  check_dart_balance.py            本地自检 Dart 括号配平
-  check_dart_imports.py            本地自检 Dart import 是否指到真实文件
-  platform_patches/                原生配置补丁源文件
-
-deploy/                            部署（Caddy 443 → Python 8000，外部 v4 + v6 双栈）
-  Caddyfile.template               Caddy 配置模板（按当前环境生成实际配置）
-  open-firewall.ps1                放行入站 80 / 443（管理员，可 -Remove 撤销）
-  update_dns.py                    维护 A / AAAA 记录（阿里云解析；--update 才真改，--check 只读）
-  .aliyun.env.example              AK 配置样例（真文件 .aliyun.env 已 gitignore，用 ddns set-key 填）
-.github/workflows/                 server-ci.yml（后端）/ build.yml（Apple 三端 + Windows）
+```text
+Tonicuisc/
+├── server/                            # Python 后端（核心服务与 CLI）
+│   ├── start.ps1 / start.sh           # 一键创建 venv、装依赖并启动服务
+│   ├── requirements.txt               # 运行依赖（FastAPI / Uvicorn / musicdl / redis / pypinyin 等）
+│   ├── requirements-dev.txt           # 测试依赖（pytest / httpx / fakeredis）
+│   ├── .env.example                   # 环境变量模板（含搜索、缓存、Redis、Caddy/ACME、FRP 等注释）
+│   ├── scripts/                       # 运维与烟雾脚本（6 个）
+│   │   ├── check_imports.py           # 校验包内模块无导入错误/循环依赖
+│   │   ├── fetch_redis.py             # 预下载 Redis 到 redis/<platform>/（离线部署备货）
+│   │   ├── import_sqlite.py           # 将旧版 SQLite 数据迁入当前 Redis 存储
+│   │   └── smoke.py / smoke_api.py / smoke_db.py
+│   ├── tests/                         # pytest 测试集（23 个文件，392 个用例）
+│   └── tonicuisc_server/
+│       ├── __main__.py                # CLI 路由：无参数启动服务，有子命令执行管理动作
+│       ├── core/                      # config / environment / tls / acme / caddy / ddns / locks / logging / song_ids
+│       ├── storage/                   # redis_runtime + 11 个持久化仓储（devices / playlists / listening / search_cache 等）
+│       ├── auth/                      # 设备码、账户密码、恢复码、速率限制、Token 校签
+│       ├── lyrics/                    # KRC 解码、酷狗匹配、制作名单清洗、pypinyin 注音
+│       ├── services/                  # 并发搜索、四级流媒体与缓存、discover 推荐、QQ 封面、GitHub 更新检查
+│       ├── api/                       # app 装配、中间件、10 个路由模块（account / cache / discover / media / site 等）
+│       ├── web/                       # 设备码批准页 /login 与网页端内存会话管理
+│       └── cli/                       # launch 启动器、commands 子命令、MC 风格 console 交互循环
+├── lab/                               # 当前活跃的原生客户端
+│   ├── apple/                         # Apple 三端（Swift Package TonicKit + XcodeGen project.yml）
+│   │   ├── Package.swift              # Swift 6 工具链（iOS 18+ / macOS 15+）
+│   │   ├── project.yml                # 生成 Tonicuisc-iOS / Tonicuisc-iPadOS / Tonicuisc-macOS
+│   │   ├── Apps/                      # 各平台入口（含 iOS CarPlaySceneDelegate 与 Info.plist）
+│   │   ├── Sources/                   # TonicCore（Player / AudioCache / API）/ TonicDesign / TonicUI
+│   │   └── Tests/TonicCoreTests/      # SwiftPM 单元测试（4 个文件，44 个用例）
+│   └── win/                           # Windows 桌面端（Tauri 2 + React + Fluent UI）
+│       ├── package.json               # Vite 6 + React 18 + Zustand 5 + Fluent UI 9
+│       ├── src/                       # pages（Discover / Library / Playlist / Search / Profile / Settings）与 components
+│       └── src-tauri/src/             # Rust 网关（gateway.rs）、本机缓存（cache.rs）、凭据与系统命令
+├── webapp/                            # 网页落地页 & 网页播放器静态资源
+│   ├── public/                        # index.html / music/index.html（默认由 Python 进程直接托管）
+│   └── server.js                      # 零依赖 Node 18+ 独立旧入口（TONICUISC_WEB_BUILTIN=0 时使用）
+├── deploy/                            # 部署配置与隧道文档
+│   ├── Caddyfile.template             # 自动生成 Caddyfile 的模板（已开 zstd/gzip 与流式 flush_interval -1）
+│   ├── update_dns.py / .aliyun.env.example  # 阿里云双栈 DDNS 更新脚本与模板
+│   ├── open-firewall.ps1              # Windows 入站 80 / 443 防火墙规则脚本
+│   ├── free-frp-relay.md              # 无公网 IPv4 时的 ChmlFrp/OpenFrp 双栈穿透方案
+│   └── cloudflare-tunnel.md           # Cloudflare Tunnel 零开放端口穿透文档
+├── redis/                             # 托管 Redis 二进制目录（按 win/ 与 linux/ 存放，首次启动自动填充）
+└── .github/workflows/
+    ├── server-ci.yml                  # 服务端编译检查、导入检查与 387 个 pytest 自动化测试
+    └── build.yml                      # Apple（macOS Universal + iOS/iPadOS）与 Windows（x64 + ARM64）构建发布
 ```
+
+> [!NOTE]
+> 仓库根目录下可能仍保留历史迭代遗留目录（如早期 Flutter 客户端原型 `app/` 与辅助工具 `tool/`），日常开发、构建与发行均以上述 `server/`、`lab/apple/`、`lab/win/` 与 `webapp/` 为准。
+
+---
 
 ## 快速开始
 
-### 后端
+### 1. 启动后端（含内置网页、托管 Redis 与自动 Caddy）
+
+**Windows PowerShell：**
+
+```powershell
+cd server
+.\start.ps1
+```
+
+**macOS / Linux：**
 
 ```bash
 cd server
-pip install -r requirements.txt
-python -m tonicuisc_server            # 默认 127.0.0.1:8000
+chmod +x start.sh
+./start.sh
 ```
 
-Windows 也可以直接 `pwsh -File server/start.ps1`。启动后控制台会打印登录地址：
+脚本首次运行时会自动完成以下全部准备工作：
+1. 创建虚拟环境 `server/.venv` 并安装 `requirements.txt` 依赖；
+2. 若未在 `server/.env` 配置外置 `TONICUISC_REDIS_URL`，自动检查并在缺失时下载 Redis 到 `redis/<平台>/`，数据持久化至 `server/.cache/redis/`；
+3. 自动拉起服务并在控制台打印可访问的**落地页** `/`、**网页播放器** `/music` 与**设备配对页** `/login`，随后进入 MC 风格 `>` 交互控制台。
 
-```
-========================================================
-  Tonicuisc 服务已启动
-  主页:   https://uisc.tonicaphid.cn/
-  登录页: https://uisc.tonicaphid.cn/login
-  在 App 里点「登录」拿到设备码，再用手机浏览器打开上面的链接
-========================================================
-```
+> [!TIP]
+> 在家里配合域名部署时，只需将 `server/.env.example` 复制为 `server/.env` 并填入 `TONICUISC_PUBLIC_URL=https://你的域名`；重启即可自动启用 Caddy 双栈反向代理。
 
-打开 `http://<地址>:8000/docs` 可以直接看接口。
+### 2. 使用内置网页播放器
 
-### 网页（落地页 + 播放器）
+服务启动后无需额外启动 Node 进程，直接在浏览器打开控制台输出的链接即可：
 
-落地页 `/`、网页播放器 `/music`、网页登录会话都在 **Python 进程里**，`python -m tonicuisc_server`
-起完就能用，不需要再起第二个进程：
+- **下载落地页**（`/`）：展示跨端介绍，通过 `/api/update` 获取最新版本号并经 `/download/{platform}` 同源分发安装包；
+- **网页播放器**（`/music`）：首次访问展示 6 位设备码与配对链接，批准后自动建立长期会话。
 
-```bash
-cd server
-python -m tonicuisc_server        # http://127.0.0.1:8000/ 和 /music 都能开
-```
+### 3. 编译或运行 Apple 客户端（macOS / iOS / iPadOS / CarPlay）
 
-主页 `/` 就是落地页（下载 + 网页登录入口）。**页面不写死域名**：用哪个域名 / IP
-访问这台机器（`uisc`、`tuisc`、局域网 IP 都行），下载和版本接口就落在哪个地址上；
-下载按钮指向 `/download/windows`，由服务端查一次最新 Release 再 302。页面源文件在
-`webapp/public/`，改完刷新即可（无构建、无外部依赖）。
-
-> 以前的 Node 入口 `webapp/server.js` 还留着，但**默认不参与**：只有显式设
-> `TONICUISC_WEB_BUILTIN=0` + `TONICUISC_WEB_PORT=8080` 才回到「Caddy → Node → Python」
-> 的老拓扑。见 `webapp/README.md`。
-
-### 客户端
-
-客户端都在 `lab/` 下，不再需要 `flutter create` / 平台 bootstrap 脚本。首次启动都要填服务器地址（例如 `https://uisc.tonicaphid.cn`）。
-
-**Apple（iOS / iPadOS / macOS）**：需要 macOS + Xcode 16。
+需要 Xcode 16+ 与 [XcodeGen](https://github.com/yonaskolb/XcodeGen)：
 
 ```bash
 cd lab/apple
-brew install xcodegen     # 只需一次
-xcodegen generate         # 生成 Tonicuisc.xcodeproj（生成物，不入库）
-swift test                # TonicCore 单元测试
-open Tonicuisc.xcodeproj  # 选 Tonicuisc-iOS / Tonicuisc-iPadOS / Tonicuisc-macOS
+xcodegen generate
+open Tonicuisc.xcodeproj
 ```
 
-命令行构建 macOS：
+- 包含 `Tonicuisc-macOS`、`Tonicuisc-iOS`、`Tonicuisc-iPadOS` 三个 Scheme；
+- 已内置 **CarPlay** 场景委托（`CarPlaySceneDelegate`）与音频后台模式声明，安装至 iPhone 后连接车载 CarPlay 即可直接使用；
+- 仅运行核心逻辑与缓存单测可执行：`cd lab/apple && swift test`。
 
-```bash
-cd lab/apple
-xcodebuild -project Tonicuisc.xcodeproj -scheme Tonicuisc-macOS \
-  -configuration Debug -destination 'platform=macOS' build
-```
+### 4. 编译或运行 Windows 客户端（x64 / ARM64）
 
-**Windows**：Node 20+、Rust stable、WebView2（Win10/11 自带）。
+需要 Node 22+ 与 Rust 工具链（`stable`）：
 
-```bash
+```powershell
 cd lab/win
-npm ci
-npm run tauri dev         # 自己会拉起 Vite（端口 1420）
-npm run tauri build       # 出 NSIS 安装包 + portable exe
+npm install
+npm run tauri dev      # 开发热重载
+npm run tauri build    # 打包发布版（NSIS 安装器 + 单文件）
 ```
 
-`npm run tauri dev` 已经包含前端 dev server，**不要再另开 `npm run dev`**，否则 1420 端口冲突。
+> [!TIP]
+> 个人自用或公网直连可直接前往 [GitHub Releases](https://github.com/TonicAphid/Tonicuisc/releases) 下载已编译好的安装包（支持 macOS 通用版与 Windows x64 / ARM64）。
 
-### Windows 本机注意
+### 5. 首次配对登录
 
-- 必须装 **Rust stable** 和 **Microsoft Edge WebView2 Runtime**（Win11 自带，Win10 可能需要单独装）。
-- 构建产物在 `lab/win/src-tauri/target/release/`，安装包在 `bundle/nsis/`。
-- 如果启动时 WebView2 报错，先确认系统 WebView2 版本，以及程序所在目录没有被安全软件 / 沙箱工具限制（低完整性目录会让 WebView2 起不来）。
+1. 打开任一客户端，填写服务端地址（支持 `https://域名`、局域网 IP 或 `域名:端口`），点击**登录**获得 **6 位设备码**（例如 `ABCD-12`）；
+2. 在手机或电脑浏览器打开 `https://你的服务端/login`（网页端可直接点击提示中的一键链接）；
+3. 首次登录设置**用户名**和**登录密码**并批准设备——**系统会同时生成一枚一次性恢复码**，请务必抄录保存；
+4. 后续新设备在 `/login` 输入用户名 + 密码即可批准接入；如使用内置网页播放器 `/music`，同源浏览器会通过指纹自动续签，服务端重启后无需重新扫码/输入设备码。
 
-### 第一次登录
-
-1. App 打开就是登录页，自动生成一个设备码（`A1B1-C1D1`）
-2. 点「打开登录页并复制设备码」→ 弹出系统浏览器并已复制设备码
-3. 在网页里粘贴设备码 → 注册新账户或登录已有账户 → 批准
-4. App 每 2 秒轮询，批准后自动进入；密钥写进系统安全存储（Apple 用 Keychain，Windows 用凭据管理器）。
+---
 
 ## 后端配置
 
-见 `server/.env.example`：
+配置文件默认读取 `server/.env`（模板见 `server/.env.example`），亦可先通过 `python -m tonicuisc_server env <uisc|tuisc>` 切换运行环境。
 
-| 变量 | 默认值 | 说明 |
+### 基础监听、内置网页与客户端更新
+
+| 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
-| `TONICUISC_HOST` | `127.0.0.1` | 监听地址。默认**只监听 IPv4 回环**——家里部署时由 Caddy 反代过来，服务端不该直接对外。想让局域网 / 外网直连（不装 Caddy）再显式改成 `0.0.0.0` |
-| `TONICUISC_ENV` | 空 | 当前环境（`uisc` 正式 / `tuisc` 测试）。决定对外域名、启动横幅、DDNS 目标；不填时**首次启动会问一次**并写进 `server/.env`。改：`python -m tonicuisc_server env tuisc`，或 `env --ask` 现场问一遍 |
-| `TONICUISC_PORT` | `8000` | 端口（接口 + 网页都在这个端口上） |
-| `TONICUISC_WEB_BUILTIN` | `1` | 网页（`/`、`/music`、网页会话）由 Python 自己托管。设 `0` 才回到「Caddy → Node → Python」的老拓扑 |
-| `TONICUISC_WEB_PORT` | 空 | **只在 `TONICUISC_WEB_BUILTIN=0` 时有用**：Node 网页入口端口（Caddy 反代到这里）。不填就退回 `TONICUISC_PORT` |
-| `TONICUISC_WEB_PUBLIC` | `webapp/public` | 静态文件目录；单独打包部署时指过去 |
-| `TONICUISC_WEB_SESSION_TTL` | `604800` | 网页会话有效期（秒，默认 7 天）。进程重启会清空内存会话 |
-| `TONICUISC_WEB_REMEMBER` | `1` | 「记住这台浏览器」：长期指纹 Cookie（`tuisc_web_id`）绑到一条设备记录，重启后自动恢复登录，设备列表也不会越登越多。设 `0` 关掉 |
-| `TONICUISC_WEB_REMEMBER_TTL` | `2592000` | 指纹绑定的有效期（秒，默认 30 天），每次恢复自动续期 |
-| `TONICUISC_SOURCES` | `kuwo` | 启用音源（只保留酷我；代码里还留着 `migu` 别名兼容旧配置） |
-| `TONICUISC_GITHUB_REPO` | `TonicAphid/Tonicuisc` | 桌面更新检查查的 GitHub 仓库 |
-| `TONICUISC_GITHUB_TOKEN` | 空 | 可选 GitHub token；不填时匿名 API 只有 60 次/小时，超限会自动退回 `releases.atom`（结果缓存 5 分钟） |
-| `TONICUISC_SEARCH_SIZE` | `5` | 每个音源的抓取下限（实际按「要几条 ÷ 音源数」分摊） |
-| `TONICUISC_SEARCH_SIZE_PER_PAGE` | `1` | 每个请求取几条的**下限**；实际每页 = `max(该值, ceil(要几条 ÷ 并发数))` |
-| `TONICUISC_SEARCH_THREADS` | `10` | 每个音源的并发请求数（也是「要 15 条 → 每页 2 条 → 8 个请求」里的分母）。实测酷我 15 条：10 路比 5 路快约 30%，上游抖动时差距更大；怕被限流设回 `5` |
-| `TONICUISC_SEARCH_PAGE_SIZE` | `15` | 客户端一页多少条（滑到底再要下一页） |
-| `TONICUISC_SEARCH_MAX` | `60` | 一次搜索最多抓多少条（分页上限） |
-| `TONICUISC_AUTH` | `1` | 设备 API Key 校验（`0` 关闭） |
-| `TONICUISC_DEVICE_CODE_TTL` | `600` | 设备码有效期（秒） |
-| `TONICUISC_TRUST_PROXY` | `1` | 限速是否按反代写的 `X-Forwarded-For` 取来源 IP |
-| `TONICUISC_QQ_COVER` | `1` | 用 QQ 音乐补封面（音源给的封面经常糊） |
-| `TONICUISC_QQ_COVER_THREADS` | `8` | 补封面时的并发数（QQ 单次要 3~4 秒，8 路比 4 路快一倍） |
-| `TONICUISC_QQ_COVER_WAIT` | `25` | `/api/covers` 最多等正在跑的封面查询多久（秒）；到点还没结果的 id 先不返回，客户端过几秒再问 |
-| `TONICUISC_QQ_COVER_CACHE` | `2048` | QQ 封面查询的 LRU 记忆条数 |
-| `TONICUISC_SEARCH_TTL` | `86400` | 搜索结果缓存在 Redis 里保留多久（秒） |
-| `TONICUISC_SEARCH_SOFT_TTL` | `600` | 软刷新窗口：客户端带 `refresh=true` 时，比这新的缓存直接返回并后台更新 |
-| `TONICUISC_REDIS_URL` | 空 | 完整 Redis 地址；填了服务端只连不管（不启动也不关闭） |
-| `TONICUISC_REDIS_HOST` | `127.0.0.1` | 没填 URL 时连的地址（也是托管实例的 bind 地址） |
-| `TONICUISC_REDIS_PORT` | `6390` | 没填 URL 时连的端口（避开常见 6379，少和别人打架） |
-| `TONICUISC_REDIS_DB` | `0` | 用哪个库 |
-| `TONICUISC_REDIS_SERVER` | 空 | 指定 `redis-server` 可执行文件 |
-| `TONICUISC_REDIS_DIR` | `<仓库>/redis` | 二进制的存放目录（自动下载到其下的 `win/` 或 `linux/`） |
-| `TONICUISC_REDIS_AUTOSTART` | `1` | 启动服务时自动拉起 Redis（`0` = 只连现成的） |
-| `TONICUISC_REDIS_DOWNLOAD` | `1` | 找不到 `redis-server` 时自动下载 |
-| `TONICUISC_REDIS_APPENDONLY` | `1` | 托管实例开 AOF 持久化 |
-| `TONICUISC_PUBLIC_URL` | 空 | 对外地址，启动横幅打印登录链接用（配了就以它为准） |
-| `TONICUISC_TLS_CERT` | 空 | 证书链 PEM 路径；和 `TONICUISC_TLS_KEY` 两个都填才开**原生 HTTPS** |
-| `TONICUISC_TLS_KEY` | 空 | 私钥 PEM 路径 |
-| `TONICUISC_THREADS` | `64` | `asyncio.to_thread` 的线程池大小（搜索 / 下载 / Redis 调用都走它；默认只有 `min(32, cpu+4)`） |
-| `TONICUISC_CACHE_DIR` | `server/.cache` | 下载缓存目录（Redis 数据在 `<CACHE_DIR>/redis`） |
-| `TONICUISC_CACHE_MAX_MB` | `4096` | 音频缓存（`<CACHE_DIR>/files`）的容量上限，超了按「最久没用」淘汰；`0` = 不限制 |
-| `TONICUISC_DOWNLOAD_TIMEOUT` | `1800` | `/api/download` 最多等多久（秒）；超时回 504，下载线程仍会把文件补进缓存 |
-| `TONICUISC_URL_TTL_KUWO` | `6900` | 酷我直链的有效期（秒）。**实测 2 小时失效**（1.98h 仍 206、2.06h 起稳定 410），默认留 5 分钟余量 |
-| `TONICUISC_URL_TTL_MIGU` | `604800` | 咪咕直链的有效期（秒）。实测 58 天后仍然 206，按 7 天记 |
-| `TONICUISC_URL_TTL` | `1800` | 其它音源的保守有效期（秒） |
-| `TONICUISC_DB` | `<CACHE_DIR>/tonicuisc.db` | 旧 SQLite 库位置，只给 `scripts/import_sqlite.py` 迁移用 |
+| `TONICUISC_ENV` | 自适应解析 | 环境切换标识（支持 `uisc` / `tuisc`，亦可通过 `env` 子命令持久化写入） |
+| `TONICUISC_HOST` | `127.0.0.1` | 后端监听地址；配合 Caddy / FRP 时保持回环防止绕过鉴权；裸奔局域网直连可设为 `0.0.0.0` |
+| `TONICUISC_PORT` | `8000` | 后端 HTTP 监听端口 |
+| `TONICUISC_PUBLIC_URL` | 空 | 对外访问根 URL（如 `https://music.example.com`），用于启动横幅与自动配置 Caddy/ACME 站点 |
+| `TONICUISC_THREADS` | `64` | `asyncio.to_thread` 异步线程池上限（承载搜索、下载与 Redis 调用） |
+| `TONICUISC_TRUST_PROXY` | `1` | 是否信任反代注入的 `X-Forwarded-For`（限速按真实来源 IP 计算） |
+| `TONICUISC_WEB_BUILTIN` | `1` | 是否由 Python 进程直接托管落地页 `/` 与播放器 `/music`（`0` 回退外置 Node 入口） |
+| `TONICUISC_WEB_PORT` | `0` | 仅在 `TONICUISC_WEB_BUILTIN=0` 时生效的独立网页端口 |
+| `TONICUISC_WEB_PUBLIC` | `webapp/public` | 内置网页静态资源根目录 |
+| `TONICUISC_WEB_SESSION_TTL` | `604800` | 网页端 HttpOnly 内存会话有效期（秒，默认 7 天） |
+| `TONICUISC_WEB_REMEMBER` | `1` | 是否启用浏览器长期指纹（`tuisc_web_id`），在服务端重启后自动恢复登录 |
+| `TONICUISC_WEB_REMEMBER_TTL` | `2592000` | 浏览器指纹绑定有效期（秒，默认 30 天，每次恢复成功自动续期） |
+| `TONICUISC_GITHUB_REPO` | `TonicAphid/Tonicuisc` | 检查客户端更新与同源下载使用的 GitHub 仓库 |
+| `TONICUISC_GITHUB_TOKEN` | 空 | 可选 GitHub Token，提高 Releases API 速率配额 |
 
-## 接口
+### 音源、搜索与增强引擎
 
-| 方法 | 路径 | 说明 |
+| 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 服务状态（**免鉴权**） |
-| GET | `/health` | 上面那个的兼容别名（本机探活按约定打这个路径，**免鉴权**） |
-| POST | `/api/device/start` | App 登记设备码，发起登录（**免鉴权**；带 `device_id` = 重新配对，服务端就地复用旧记录、旧 key 作废，不新开条目） |
-| POST | `/api/device/status` | App 轮询登录状态，批准后返回一次 `api_key`（**免鉴权**；`user_code` + `poll_secret` 都在 **JSON 请求体**里，不走 query——query 会进访问日志） |
-| GET / POST | `/login` | 设备码登录网页，含注册 / **忘记密码（恢复码重置）**（**免鉴权**） |
-| GET | `/api/me` | 当前账户 + 本设备信息 |
-| GET | `/api/devices` | 已登录设备列表（**只列本账户的** + 没有账户的旧设备；别的账户看不到） |
-| DELETE | `/api/devices/{device_id}` | 吊销设备（**直接删除记录**，它的 key 立刻失效；只能删本账户/无主的，别人的设备回 404） |
-| GET | `/api/library/summary` | 三个列表的数量 + 喜欢/收藏的 id |
-| GET | `/api/library/{kind}` | 列表内容（`kind` = `like` / `favorite` / `history`） |
-| POST | `/api/library/{kind}` | 加入列表（喜欢/收藏幂等，历史累加播放次数；歌曲不在库里回 404） |
-| DELETE | `/api/library/{kind}/{song_id}` | 从列表移除 |
-| DELETE | `/api/library/{kind}` | 清空列表 |
-| GET | `/api/sources` | 可用音源 |
-| GET | `/api/search?keyword=&sources=kuwo&limit=50&refresh=false` | 搜索（`refresh=true` = 想刷新：缓存比 `TONICUISC_SEARCH_SOFT_TTL` 新就直接返回并后台更新） |
-| GET | `/api/artist?name=周杰伦&sources=&limit=50` | 歌手主页：这个歌手在音源上能搜到的歌 |
-| GET | `/api/history?limit=20` | 搜索历史（按关键词聚合） |
-| GET | `/api/url/{id}` | 音源直链（best effort） |
-| GET | `/api/lyric/{id}` | 歌词（LRC 文本；`?format=enhanced` 为结构化逐字） |
-| GET | `/api/update?platform=&arch=&version=&build=` | 检查更新（返回 GitHub Release 信息 + gh-proxy 安装包地址；iOS 返回不支持；lab 客户端目前不自带更新器） |
-| GET | `/api/stream/{id}` | 音频流，支持 HTTP Range |
-| GET/HEAD | `/api/cache/{id}` | **本地有整首就直接发文件**（Range / 206；HEAD 只回头不传体）；未命中 404，`reason=not-cached` 或 `unknown` |
-| GET | `/api/cache?ids=a,b,c` | 批量问有没有缓存（纯本地，一次最多 200 个），返回 `cached` / `missing` / `unknown` |
-| POST | `/api/cache/{id}` | 按需补缓存：`202` 入队 / `200` 已有 / `409` 正在中转 / `404` 歌曲不认识 |
-| GET | `/api/cache/stats` | 缓存目录现状（整首数量 / 占用字节 / 上限） |
-| GET | `/api/download/{id}` | 附件下载 |
+| `TONICUISC_SOURCES` | `kuwo` | 启用的音源别名列表（逗号分隔；支持 `kuwo`、`migu`、`netease`、`qq`、`kugou` 等） |
+| `TONICUISC_SEARCH_SIZE` | `5` | 每个音源的最小抓取基准条数 |
+| `TONICUISC_SEARCH_SIZE_PER_PAGE` | `1` | 并发分片时单次请求至少抓取的歌曲条数 |
+| `TONICUISC_SEARCH_THREADS` | `10` | 每个音源的并发搜索线程数（防上游限流可降回 `5`） |
+| `TONICUISC_SEARCH_PAGE_SIZE` | `15` | 客户端单页返回条数 |
+| `TONICUISC_SEARCH_MAX` | `60` | 单次搜索允许抓取的总条数上限 |
+| `TONICUISC_SEARCH_TTL` | `86400` | 搜索结果在 Redis 中的强缓存 TTL（秒，默认 24 小时） |
+| `TONICUISC_SEARCH_SOFT_TTL` | `600` | 搜索软刷新窗口（秒，默认 10 分钟；窗口内直接回缓存并异步更新） |
+| `TONICUISC_QQ_COVER` | `1` | 是否自动用 QQ 音乐高清封面替换酷我/咪咕糊图 |
+| `TONICUISC_QQ_COVER_THREADS` | `8` | 封面补全并发线程数 |
+| `TONICUISC_QQ_COVER_WAIT` | `25` | `/api/covers` 单次最长等待查询收尾时间（秒） |
+| `TONICUISC_QQ_COVER_CACHE` | `2048` | 封面结果内存 LRU 记忆条数 |
 
-除标注「免鉴权」的以外，所有 `/api` 接口都必须带请求头 `X-API-Key`。
+### 缓存策略、直链寿命与 Redis 托管
 
-`{id}` 形如 `KuwoMusicClient:362538300`，由 `/api/search` 返回；内存缓存 3 小时，重启后从 Redis 恢复。
-
-### 网页（`/`、`/music`、网页会话）
-
-这些由 Python 内置托管（`api/routes/site.py`），和 `/api` 同一个端口：
-
-| 方法 | 路径 | 说明 |
+| 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
-| GET | `/` | 落地页 |
-| GET | `/music` | 网页播放器 |
-| GET / POST / DELETE | `/music/api/session` | 读会话 / 生成设备码 / 退出登录 |
-| POST | `/music/api/session/manual` | 手动粘贴 API Key 登录 |
-| POST | `/music/api/session/cancel` | 放弃当前设备码 |
-| GET | `/download/{platform}` | 查最新 Release 后 302 到安装包（`windows` / `macos` / `linux`） |
-| GET / HEAD | `/robots.txt` | 爬虫规则（接口和 `/login` 不给抓，其余放行；写在路由里，不依赖 `webapp/public`） |
-| GET | `/<其余路径>` | 按 `webapp/public` 里的文件找，找不到给 404 页 |
+| `TONICUISC_CACHE_DIR` | `server/.cache` | 服务端音频缓存与持久化数据根目录 |
+| `TONICUISC_CACHE_MAX_MB` | `4096` | `<cache_dir>/files` 音频缓存磁盘上限（MB），超限按 LRU 淘汰；`0` 表示不限制 |
+| `TONICUISC_CACHE_RATE_LIMIT_MB` | `4` | 向客户端发送服务端缓存/下载音频时的单连接限速（MB/s，默认 4；`0` = 不限速，防止瞬间打满上行带宽） |
+| `TONICUISC_CACHE_PLAYED` | `0` | 听过后是否在后台自动补全整首至服务端缓存（小带宽出口建议保持关闭） |
+| `TONICUISC_CACHE_FIRST` | `0` | 服务端已有整首缓存时是否优先直接发文件（默认关，仍以 302 直链优先；客户端可通过 `?cache=1` 按需请求） |
+| `TONICUISC_CACHE_PLAYBACK_WORKERS` | `2` | 后台补缓存（`TONICUISC_CACHE_PLAYED` 与 `POST /api/cache/{id}`）并发上限 |
+| `TONICUISC_DOWNLOAD_TIMEOUT` | `1800` | `/api/download` 最长等待超时（秒） |
+| `TONICUISC_URL_TTL` | `1800` | 通用音源直链有效信任时长（秒，默认 30 分钟） |
+| `TONICUISC_URL_TTL_KUWO` | `6900` | 酷我直链信任时长（秒，实测 2 小时失效，预留 5 分钟安全余量） |
+| `TONICUISC_URL_TTL_MIGU` | `604800` | 咪咕直链信任时长（秒，默认 7 天） |
+| `TONICUISC_REDIS_URL` | 空 | 外置 Redis 连接串（填入后转为纯连接模式，不再托管本地进程） |
+| `TONICUISC_REDIS_HOST` | `127.0.0.1` | 托管/默认 Redis 主机 |
+| `TONICUISC_REDIS_PORT` | `6390` | 托管/默认 Redis 端口（错开常见 `6379` 防冲突） |
+| `TONICUISC_REDIS_DB` | `0` | Redis 数据库序号 |
+| `TONICUISC_REDIS_SERVER` | 空 | 手动指定 `redis-server` 可执行文件路径 |
+| `TONICUISC_REDIS_DIR` | `redis/` | 自动下载的 Redis 二进制存放目录 |
+| `TONICUISC_REDIS_AUTOSTART` | `1` | 服务端启动时自动拉起托管 Redis 并在退出时关闭 |
+| `TONICUISC_REDIS_DOWNLOAD` | `1` | 找不到二进制时自动下载对应平台 Redis |
+| `TONICUISC_REDIS_APPENDONLY` | `1` | 托管 Redis 开启 AOF 持久化（落盘至 `<cache_dir>/redis/`） |
 
-网页会话（`tuisc_session`）只存在进程内存里，**但重启不会掉线**：另有一枚长期指纹
-Cookie（`tuisc_web_id`）绑在设备记录上，重启后前端第一次轮询就自动重新签发 key 恢复登录。
-指纹同时作为 `device_id` 参与配对，所以同一个浏览器只占设备列表里的一条「网页播放器」。
-鉴权靠一个中间件把 Cookie 换成 `X-API-Key`（`api/middleware.py` 的 `web_session`），
-所以 `/api/*` 那条「必须带 key」的规则对网页同样成立，浏览器自己拿不到 key。
+### 鉴权、HTTPS、Caddy、ACME 与 FRP 模式
 
-## 更新
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TONICUISC_AUTH` | `1` | 是否强制开启设备级 `X-API-Key` 鉴权（设 `0` 将对全网裸露所有 API） |
+| `TONICUISC_DEVICE_CODE_TTL` | `600` | 设备码有效时间（秒，默认 10 分钟） |
+| `TONICUISC_TLS_CERT` | 空 | 自定义或原生 TLS 证书链 PEM 路径（与 `TONICUISC_TLS_KEY` 成对提供时启用） |
+| `TONICUISC_TLS_KEY` | 空 | 自定义或原生 TLS 私钥 PEM 路径 |
+| `TONICUISC_HTTPS_PORT` | `443` | Caddy 对外监听的 HTTPS 端口；443 被封时可设为非标端口（如 `8443`） |
+| `TONICUISC_FRP_MODE` | `0` | 设为 `1` 开启 FRP 内网穿透模式：跳过启动 Caddy 防抢占 443/2019，由 Uvicorn 自动加载 `deploy/.caddy/` ACME 证书直接终止 TLS |
+| `TONICUISC_CADDY_SERVER` | 空 | 手动指定 `caddy` 可执行文件路径 |
+| `TONICUISC_CADDY_DOWNLOAD` | `1` | 缺失 Caddy 时自动下载（经镜像加速） |
+| `TONICUISC_CADDY_AUTOSTART` | `1` | 启动服务端时自动同步并拉起 Caddy |
+| `TONICUISC_CADDY_LOG` | `file` | Caddy 日志去向：`file`（写 `deploy/.caddy/caddy.log`）或 `console`（打到终端） |
+| `TONICUISC_CADDY_DIR` | `deploy/` | Caddy 配置与二进制目录 |
+| `TONICUISC_ACME_DNS01` | `1` | 使用内置 `lego` + 阿里云 DNS-01 签发 Let's Encrypt 证书（无需入站 80/443） |
+| `TONICUISC_ACME_EMAIL` | 空 | ACME 证书到期提醒联系邮箱 |
+| `TONICUISC_ACME_CA` | 空 | 自定义 ACME 服务器地址（调试防限额可填 Let's Encrypt staging URL） |
 
-现在的客户端**不自带安装器**，升级就是下新包覆盖：
+---
 
-- **Windows**：跑新的 `tonicuisc-windows-x64-setup.exe`（NSIS），或者直接用 portable exe 替换。
-- **macOS**：打开 DMG，把 `Tonicuisc.app` 拖进「应用程序」。
-- **iOS / iPadOS**：未签名 ipa，需要自己用 Xcode / Sideloadly 重签。
-- 服务端 `/api/update` 和落地页 `/download/{platform}` 仍然保留，按 GitHub Release 里的文件名挑包（gh-proxy 加速）；当前 Release 的产物名见下面「CI」。
+## HTTP 接口
 
-> 旧 Flutter 客户端的「下载并安装 → WMI / hdiutil 自动替换」那一套还留在 `app/` 里，但 lab 客户端不再使用。
+除标明「免鉴权」的接口外，其余全部 `/api/*` 路由均受 `auth_guard` 保护，需在请求头携带 `X-API-Key`（内置网页播放器 `/music` 通过 HttpOnly Cookie 由 `web_session` 中间件自动换取）。
 
-## 登录（设备码流）
+### 1. 健康检查与客户端更新
 
-App 自己生成设备码，用户在网页上批准，**服务端从不生成也不打印任何码**。
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` / `/health` | 免鉴权 | 探测服务状态、可用音源、认证开关及账户初始化状态 |
+| `GET` | `/api/update` | 免鉴权 | 查询 GitHub 最新 Release 版本、发布说明与匹配资产（支持 `platform`、`arch`、`current`） |
 
-```
-App                         浏览器(/login)                 服务端
- │ 生成 A1B1-C1D1 + poll_secret
- │ POST /api/device/start ───────────────────────────────► 记录 pending(10 分钟)
- │ 显示设备码，按钮弹出浏览器并复制码
- │                       粘贴设备码 ──────────────────────► 校验设备码
- │                       填用户名+密码 / 注册新账户 ──────► 建账户、建设备、发 key（暂存）
- │ POST /api/device/status{code, poll_secret}（1s→2s→3s）─► approved + api_key
- │ 存进系统安全存储          ◄──────────────────────────── 立刻清掉暂存的明文
-```
+### 2. 账号与设备配对
 
-要点：
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `POST` | `/api/device/start` | 免鉴权 | 申请 6 位设备码与轮询密钥 `poll_secret` |
+| `POST` | `/api/device/status` | 免鉴权 | 轮询设备码批准状态；批准后一次性返回 `api_key` |
+| `GET` | `/api/me` | 需要 | 获取当前设备与所属账户摘要信息 |
+| `GET` | `/api/devices` | 需要 | 列出当前账户名下所有已授权设备 |
+| `DELETE` | `/api/devices/{device_id}` | 需要 | 吊销指定设备密钥（立即失效） |
+| `GET/POST` | `/login` | 免鉴权 | 浏览器端设备码批准页面（支持首次初始化密码、老用户批准与恢复码重置） |
 
-- **设备码由 App 生成**（`A1B1-C1D1`，字母表去掉了容易看错的 `I/O/0/1`，服务端 `auth/codes.py` 用的是同一张表），10 分钟有效、用过即废；
-- **轮询密钥 `poll_secret` 只有 App 知道**，而且**走 POST 请求体**（以前走 query，会原样进 uvicorn / Caddy 的访问日志，等于把这个秘密写进了日志）；别人猜到设备码也拿不到 key；
-- **轮询节奏自适应**：刚登记 1 秒一次（批准完马上能进），越等越慢到 3 秒；连续几次网络失败会把原因显示出来，而不是永远停在「等待批准…」；
-- **`claimed` 会被认出来**：批准过但 key 已被取走过一次（比如上次拿到了 key 却没存住）时，登录页会立刻提示「这次登录已经完成过了，点换一个设备码」，不会让用户干等十分钟；
-- 账户密码用 **PBKDF2-HMAC-SHA256（20 万次迭代 + 随机盐）**存储；
-- **忘记密码走恢复码**：`K7MP2-QX9RT-3WZHB-ND5LF` 这样 4 组 × 5 位（100 bit，去掉了看混的 `0/O/1/I`），同样用 PBKDF2 存、明文只在生成时给一次；登录页点「忘记密码」输入它就能重设密码，**用过一次自动作废并换新的**。没接邮件/短信，这是唯一能证明「你是账户主人」又不落到局域网手里的凭证，所以**丢了就得回服务器上重新生成**（见下面的 `recovery-code`）；
-- 设备 API Key 256 bit 随机，`devices` 表里**只有 `sha256(key)`**；批准到领取之间的明文只暂存在 `device_requests` 行里，App 取走立刻清空；
-- 登录页**不列出服务器上有哪些账户**，用户名靠手填，避免泄露账户名单；**注册也过同一把防爆破锁**（撞名撞多了会被临时拒绝），否则「用户名已被占用」本身就是个现成的枚举接口，登录那边费力用假哈希抹平耗时就白做了；
-- App 收到 401 自动清凭据并回到登录页——**搜索 / 翻页 / 列表增删 / 歌手页 / 播放页的红心 / 歌词 / 设备列表**每个入口都会走这条路（并发来好几个 401 也只清一次、只提示一次）；
-- **桌面端明文副本的取舍**：Windows / Linux 的安全存储偶发「这个进程写进去、下个进程读不回来」，会导致每次启动都得重新配对，所以 `credentials.dart` 读回校验失败会退回普通存储，并**在桌面端额外留一份明文副本**。代价是能读到 App 沙盒设置的人也能看到这把 key（`X-API-Key` 在 HTTP 明文链路上本来就能被抓走，见下面「这套东西的边界」）。「我的」页会在真退回普通存储时给出提示，安全存储恢复后提示自动消失。
+### 3. 发现推荐、听歌统计与自建歌单
 
-本机管理（不需要 key）。**完整清单看 `python -m tonicuisc_server --help`**：
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/recommend` | 需要 | 基于全站曲库热度打散生成推荐列表（支持 `limit` 与可复现 `seed`） |
+| `POST` | `/api/listen` | 需要 | 上报单曲有效听歌秒数（封顶 6 小时，限流保护） |
+| `GET` | `/api/stats/heatmap` | 需要 | 获取指定年份的每日听歌贡献热力图数据 |
+| `GET` | `/api/stats/listen` | 需要 | 获取个人累计听歌时长、次数与常听歌曲排行 |
+| `GET` | `/api/playlists` | 需要 | 获取当前账户下的全部自建歌单 |
+| `POST` | `/api/playlists` | 需要 | 创建歌单（支持设置名称、简介与 `public` 公开/私密） |
+| `GET` | `/api/playlists/search` | 需要 | 按关键词搜索公开歌单 |
+| `GET/PATCH/DELETE` | `/api/playlists/{playlist_id}` | 需要 | 查看歌单详情及曲目列表、编辑元数据、删除歌单（私密歌单对非属主返回 404） |
+| `POST/DELETE` | `/api/playlists/{playlist_id}/items...` | 需要 | 向歌单添加歌曲或移除指定 `song_id` |
 
-```bash
-# 设备 / 账户
-python -m tonicuisc_server devices            # 设备 + 账户列表（简写 list）
-python -m tonicuisc_server revoke <device_id> # 吊销某台设备（= 删记录）
-python -m tonicuisc_server set-password <用户名>   # 重置密码（不用问旧密码，交互输入两次）
-python -m tonicuisc_server recovery-code <用户名>  # 生成新的恢复码（旧的作废，明文只显示一次）
-python -m tonicuisc_server cleanup            # 清理无账户 / 已吊销的设备记录
+### 4. 搜索、封面与曲库
 
-# 运行时
-python -m tonicuisc_server redis              # 看一眼 Redis（地址 / 版本 / 是不是托管实例）
-python -m tonicuisc_server clear-cache        # 清掉搜索结果缓存（下次搜索重新联网）
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/sources` | 需要 | 查看当前已启用音源列表 |
+| `GET` | `/api/search` | 需要 | 分页并发搜歌（`q`、`page`、`limit`、`refresh`），返回 `total` 与 `has_more` |
+| `GET` | `/api/artist` | 需要 | 查看歌手详情/代表作搜索视图 |
+| `GET` | `/api/history` | 需要 | 读/清个人搜索历史关键词 |
+| `POST` | `/api/covers` | 需要 | 批量提交 `song_id` 补齐 QQ 音乐高清封面（已定论直接回图，未收尾不返回等待下次轮询） |
+| `GET` | `/api/library/summary` | 需要 | 汇总 `favorites`、`recent`、`downloads` 等分类条数与最近封面 |
+| `GET/POST/DELETE` | `/api/library/{kind}` | 需要 | 读取、写入或清空指定分类曲库（`favorites` / `recent` / `downloads` 等） |
+| `DELETE` | `/api/library/{kind}/{item_id}` | 需要 | 从指定分类移除单首歌曲 |
 
-# 部署 / HTTPS（详见下面「HTTPS」一节）
-python -m tonicuisc_server env [uisc|tuisc]   # 看 / 改当前环境
-python -m tonicuisc_server caddy --status     # Caddy：--download / --generate / --validate
-                                              #         --start / --log
-python -m tonicuisc_server acme --status      # Let's Encrypt 证书：--issue / --force / --staging
-python -m tonicuisc_server ddns set-key       # 阿里云解析：set-key / check / run / install
-                                              #              / status / remove
-python -m tonicuisc_server cert <域名或IP>      # 生成**自签**证书（内网 HTTPS 用）
-```
+### 5. 媒体流、歌词、缓存与内置网页入口
 
-启动后控制台底部会一直留一个 `>` 提示符（跟 MC 服务端那样），直接敲命令——简写、
-全名、唯一前缀都行，`h` 随时看帮助：
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/url/{item_id}` | 需要 | 预检或刷新音源 CDN 直链（自动触发过期重搜） |
+| `GET` | `/api/lyric/{item_id}` | 需要 | 获取增强歌词（KRC 逐字 + 音译 + 翻译 + 拼音 + 普通 LRC 结构化 JSON） |
+| `GET` | `/api/stream/{item_id}` | 需要 | 音频播放主入口：默认优先 302 直链；支持 `?cache=1` 优先读服务端缓存、`?relay=1` 服务端代理中转及 HTTP `Range 206` |
+| `GET` | `/api/download/{item_id}` | 需要 | 触发并流式返回完整音频文件（带 `Content-Disposition` 下载头） |
+| `GET` | `/api/cache` | 需要 | 批量询问指定 `ids`（最多 200 首）哪些已有整首服务端缓存（纯本地查询，不联网） |
+| `GET` | `/api/cache/stats` | 需要 | 查看服务端音频缓存目录文件数、已用空间与配额上限 |
+| `GET/HEAD/POST` | `/api/cache/{item_id}` | 需要 | `GET/HEAD` 直接读取服务端整首缓存文件（支持 `Range 206`）；`POST` 提交后台按需预热任务 |
+| `GET` | `/`、`/music`、`/download/{platform}` | 网页态 | 内置落地页、网页播放器与同源下载中转；`/music/api/session*` 管理网页指纹与设备码轮询 |
+
+---
+
+## 管理命令与控制台
+
+### 命令行工具（`python -m tonicuisc_server <子命令>`）
+
+| 命令 | 说明 |
+| --- | --- |
+| `devices`（别名 `list`） | 列出全部账户与已授权设备 |
+| `revoke <device_id>` | 吊销指定设备（支持只输入 ID 前几位前缀） |
+| `set-password <username>` | 交互重置指定账户登录密码 |
+| `recovery-code <username>` | 为账户生成新的一次性恢复码 |
+| `cleanup` | 清理已吊销设备与过期/无主的设备码记录 |
+| `redis` | 查看 Redis 连接类型、占用键数与内存统计 |
+| `clear-cache` | 清空 Redis 中的搜歌结果缓存与过期直链缓存 |
+| `env [uisc\|tuisc]` | 查看或切换持久化环境配置文件 |
+| `cert <域名或IP>` | 生成本地/局域网自签 ECC P-256 HTTPS 证书与私钥（写入 `server/.certs/`） |
+| `acme [--status\|--issue\|--force\|--staging]` | 使用 `lego` + 阿里云 DNS-01 查看、签发、强制续签 Let's Encrypt 证书 |
+| `caddy [--status\|--download\|--generate\|--validate\|--start\|--log]` | 管理内嵌 Caddy 下载、生成 `Caddyfile`、语法校验、前台拉起与日志查看 |
+| `ddns [set-key\|check\|run\|install\|status\|remove]` | 配置阿里云 RAM AK、测试解析、立即更新或安装跨平台双栈 DDNS 定时任务 |
+| `migrate-ids` | 将存量旧格式歌曲 ID（`Source:id`）与缓存文件一键平滑迁移至哈希 ID |
+
+### 服务端运行期 `>` 交互控制台
+
+在前台窗口运行服务期间，可随时直接输入以下命令（日志打印时会自动擦除并重画 `>` 提示符）：
 
 ```text
-h  帮助          l   看设备和账户        r <ID>  吊销设备（ID 可只输前几位，唯一即可）
-p <用户> 重置密码  c <用户> 生成恢复码    x   清理无主 / 已吊销的设备记录
-rd  Redis 状态    cc  清搜索缓存          log off 关掉请求日志（控制台更清净）
-restart  重启服务（重新读代码 / .env）     q   停止服务（Ctrl+C 等价）
+h                 显示帮助
+l                 列出所有账户和已授权设备
+r <id>            吊销设备（id 可只输前几位）
+p <user>          为指定账户重置密码
+c <user>          生成新的一次性恢复码
+x                 清理无主与已吊销的设备记录
+rd                查看 Redis 运行状态
+cc                清空搜歌结果缓存
+migrate (mg)      迁移存量老格式歌曲 ID 与缓存文件
+env               查看当前运行环境
+acme              查看 ACME 证书路径与有效期
+log [on|off]      动态开启或关闭 [access] HTTP 访问日志
+restart           热重启服务（重新加载代码与 .env 配置）
+q                 安全停机（依次收拢线程池与托管的 Redis / Caddy）
 ```
 
-`restart` 不是原地重建 uvicorn：交互终端下 `python -m tonicuisc_server` 本身只当守护进程，
-真正的服务跑在它的子进程里；`restart` 让子进程收完 uvicorn / Redis / Caddy 后以退出码 75
-退出，守护进程再拉起一个全新的子进程——代码、`.env`、环境切换都会真正重新加载，
-shell 也始终等在原来那条命令上（不会把提示符提前还回来）。非交互启动（systemd / 管道）
-不套守护进程，照旧原地跑。
+---
 
-日志把 `>` 顶掉的问题也处理了：控制台空闲时，任何输出（uvicorn 的 `INFO:`、应用的
-`[access]` / `[timing]`）安静约 60ms 后都会把 `>` 自动补画回行尾——多行输出只在末尾
-补一个，命令执行期间不补，敲字回显不会被打断。
+## 登录鉴权与设备管理
 
-### 限速（防爆破）
+### 设备码配对流程
 
-| 限制 | 默认 | 作用 |
+```mermaid
+sequenceDiagram
+    actor User as 用户
+    participant Client as 客户端 (Apple / Windows / Web)
+    participant Server as tonicuisc_server
+    participant Browser as 浏览器 (/login)
+
+    Client->>Server: POST /api/device/start (设备名称)
+    Server-->>Client: user_code (6位) + poll_secret
+    User->>Browser: 打开 https://服务端/login 输入 user_code
+    alt 首次使用（尚无账户）
+        User->>Browser: 设置用户名与密码，提交批准
+        Browser-->>User: 显示「一次性恢复码」（请抄录保存）
+    else 已有账户
+        User->>Browser: 输入用户名与密码批准（忘密可用恢复码重置）
+    end
+    Browser->>Server: POST /login 标记请求为 approved 并生成 api_key
+    loop 客户端轮询（含节流保护）
+        Client->>Server: POST /api/device/status (user_code + poll_secret)
+        Server-->>Client: approved + api_key（下发后立即从待签发池销毁）
+    end
+    Client->>Client: 写入系统安全区（Apple Keychain / Win 凭据库 / Web HttpOnly Cookie）
+```
+
+### 六道安全防线
+
+1. **隔离配对凭据**：`user_code` 仅作为展示在登录页的短码，真正换取密钥必须同时持有客户端私有高熵 `poll_secret`（192 bit）；
+2. **一次性下发**：`api_key` 明文只在 `POST /api/device/status` 返回一次，服务端存储侧仅保存不可逆 `SHA-256` 哈希（常量时间比对 `hmac.compare_digest`）；
+3. **无密码锁死保护**：设备级密钥独立签发，所有密码重置及恢复码使用均有严格原子锁与状态消耗机制；
+4. **日志脱敏**：访问日志仅记录路由路径，屏蔽 `query` 参数防止 `poll_secret` 落盘；
+5. **分组速率限制**：针对设备码签发、状态轮询、密码校验、搜索及听歌上报分别施加独立滑动窗口限流（兼容反代 `X-Forwarded-For`）；
+6. **系统级密钥托管**：
+   - **Apple 端**：存入系统 **Keychain**（`CredentialStore.swift`）；
+   - **Windows 端**：存入 **Windows 凭据管理器**（Rust `keyring` crate，目标域 `com.tonicuisc.win`）；
+   - **Web `/music` 端**：`api_key` 仅保留在服务端内存中，浏览器仅持有 `HttpOnly; SameSite=Lax` 会话 Cookie `tuisc_session` 与长期指纹 `tuisc_web_id`；服务端重启后凭未吊销设备的指纹自动续签，且不重复产生冗余设备条目。
+
+---
+
+## HTTPS 与自建部署
+
+为满足 iOS `ATS` 与跨平台浏览器安全策略，外网访问推荐采用全链路 **HTTPS**。服务端内置了多种开箱即用的拓扑方式：
+
+### 方案一：家庭双栈公网 + 内置 Caddy（默认推荐）
+
+国内住宅宽带往往**没有公网 IPv4（NAT444）**但拥有原生 **公网 IPv6**，或 80/443 被运营商阻断。服务端默认采用「**Caddy 自动反代 + lego DNS-01 签发证书 + 阿里云双栈 DDNS**」的组合：
+
+- 只要在 `server/.env` 中设置了 `TONICUISC_PUBLIC_URL=https://你的域名`，运行 `python -m tonicuisc_server` 即自动在 `deploy/` 下维护 `Caddyfile` 并拉起 Caddy（默认监听双栈 HTTPS，转发至本地 `127.0.0.1:8000`）；
+- **DNS-01 证书**：因为家宽常封 80/443，Caddy 自带的 HTTP-01 挑战常失败；`acme` 命令集成 `lego` 调阿里云 DNS 接口完成域名验证，**完全不需要放行入站 80 端口**，证书保存在 `deploy/.caddy/`；
+- **开机与防火墙**：Windows 用户可用 `deploy/open-firewall.ps1` 一键放行入站 TCP 80/443；路由器需将 IPv6 防火墙放行至运行服务的主机及对应端口。
+
+<details>
+<summary>展开查看：双域名解析规划、阿里云 RAM 最小权限、IPv6 临时地址坑与 8443 非标端口切替方案</summary>
+
+#### 1. 域名与双栈解析注意事项
+- **双域名 / 子域名隔离**：建议将音乐服务放在专用二级域名（例如 `music.example.com`），避免与主站或根域混淆；若国内直连被运营商拦截 HTTP/443，见下文「8443 备选端口」；
+- **阿里云 RAM 最小权限策略**：在阿里云 RAM 控制台创建子用户并仅授予 **`AliyunDNSFullAccess`** 权限，再运行 `python -m tonicuisc_server ddns set-key` 交互填入 AccessKey（凭据独立落盘至 `deploy/.aliyun.env`）；
+- **DDNS 定时任务**：执行 `python -m tonicuisc_server ddns install --every 10m` 可自动注册系统级定时任务（Windows 任务计划程序 / Linux cron），每 10 分钟比对本地公网 IPv4 与 IPv6 变更。
+
+#### 2. Windows IPv6「临时地址」与路由稳定性坑
+- Windows 默认开启 IPv6 隐私扩展（Temporary Address），每隔数小时会轮换一次对外出站地址；
+- `deploy/update_dns.py` 会显式优先选取稳定的非临时公网 IPv6 地址（并剔除 `fe80::` 链路本地与 `fc00::/fd00::` 内网地址）写入 `AAAA` 记录，并在路由器放行对应 MAC/固定后缀规则时保持长时间不掉线。
+
+#### 3. 备选方案：若宽带彻底封死 443，6 步切换 8443 非标端口
+1. 在路由器将 IPv6 / IPv4 转发规则的外部端口改为 `8443`；
+2. 若使用 Windows 本机防火墙，改放行入站 TCP `8443`；
+3. 修改 `server/.env`：`TONICUISC_HTTPS_PORT=8443` 与 `TONICUISC_PUBLIC_URL=https://你的域名:8443`；
+4. 证书本身通过 DNS-01 签发，**与端口无关，无需重新申请证书**；
+5. 重启 `tonicuisc_server`，会自动重新生成带 `:8443` 的 `Caddyfile` 并拉起 Caddy；
+6. 客户端登录地址改为填写 `https://你的域名:8443` 即可。
+
+</details>
+
+### 方案二：无公网环境 — FRP 内网穿透模式（`TONICUISC_FRP_MODE=1`）
+
+当部署环境既无公网 IPv4 也无可用 IPv6 时，可配合 **ChmlFrp / OpenFrp** 等免费 TCP/HTTPS 节点穿透到公网（详见 [`deploy/free-frp-relay.md`](deploy/free-frp-relay.md)）：
+
+- 在 `server/.env` 中设置 **`TONICUISC_FRP_MODE=1`**；
+- 开启该模式后，后端会**自动跳过启动 Caddy**（彻底避免 Caddy 抢占本机 `443` / `2019` 端口与 FRP 冲突）；
+- 若未手动指定 `TONICUISC_TLS_CERT/KEY`，`launch.py` 会自动读取之前 `acme` 签发在 `deploy/.caddy/` 下的证书，由 **Uvicorn 直接终止 TLS** 对接 FRP 隧道，同时可配合阿里云「IPv6 走直连 AAAA + IPv4 走隧道节点 A 记录」实现智能双栈分流。
+
+### 方案三：零入站端口 — Cloudflare Tunnel
+
+若完全不想折腾路由器、防火墙或域名证书，可直接在本机运行 `cloudflared` 隧道将公网请求安全转发至明文 `http://127.0.0.1:8000`（需关闭内置 Caddy：`TONICUISC_CADDY_AUTOSTART=0`）。详细配置步骤见 [`deploy/cloudflare-tunnel.md`](deploy/cloudflare-tunnel.md)。
+
+### 方案四：纯内网 / 自签证书
+
+仅在家庭局域网内访问时，可执行 `python -m tonicuisc_server cert 192.168.1.100` 生成包含 SAN 的 ECC P-256 证书至 `server/.certs/`，并在 `.env` 中指定 `TONICUISC_TLS_CERT` 与 `TONICUISC_TLS_KEY`（并设 `TONICUISC_CADDY_AUTOSTART=0`）。
+
+---
+
+## 核心机制
+
+### 1. 四级音频播放与边播边存链路
+
+为了同时兼顾**家用小水管（3~10 Mbps 上行）低负载**与**离线/大带宽高频秒开**，Apple 与 Windows 客户端统一采用如下四级回退架构：
+
+```mermaid
+flowchart LR
+    Start["用户点击播放"] --> L1{"① 本机音频缓存命中?<br/>Apple: Caches/AudioCache<br/>Win: temp/audio"}
+    L1 -- "命中" --> Play1["本地文件直接秒开"]
+    L1 -- "未命中" --> L2{"② 服务端缓存命中?<br/>HEAD / GET /api/cache/{id}"}
+    L2 -- "命中" --> Play2["从服务端 Range 拉取播放"]
+    L2 -- "未命中" --> L3["③ 请求 /api/url/{id}<br/>获取音源 CDN 直链"]
+    L3 -- "直链可用" --> Play3["客户端直连 CDN 播放<br/>不消耗自建服务器出口"]
+    Play3 -. "异步边播边写" .-> LocalWrite["写入本机音频缓存"]
+    Play3 -. "异步预热 (按需)" .-> ServerWarm["POST /api/cache/{id}<br/>有界线程池后台补全"]
+    L3 -- "直链超时 / 410 / 跨域" --> L4["④ 回退 /api/stream/{id}<br/>服务端代理中转 (支持 Range 206)"]
+```
+
+- **不写死在服务端代跑**：酷我 CDN 直链约 2 小时过期（`TONICUISC_URL_TTL_KUWO=6900`），客户端遇到 410 会自动刷新链路，而 `Range 206` 随机拖拽切片透传不触发冗余落盘，避免磁盘与带宽双浪费。
+- **双端本地缓存控制**：Apple 端（`AudioCache` + `StreamingCacheLoader`）与 Windows 端（`cache.rs`）均支持在设置页一键开关缓存并调节上限（`256 / 512 / 1024 / 2048 MB`），Apple 端还在播放进度条上额外渲染**白色已播 + 灰色缓冲进度**指示。
+
+### 2. 增强歌词流水线
+
+`tonicuisc_server/lyrics` 将原本参差不齐的文本升级为多轨对齐结构：
+- **多轨解析**：自动从酷狗接口匹配对应歌曲，解密 `.krc` 逐字时间轴，并提取自带的**音译**与**中文翻译**轨道；
+- **纯 Python 注音**：对于无音译轨的中文歌词，利用 `pypinyin` 实时补充拼音标注；
+- **结构化清洗**：识别并剔除歌名、作词、作曲、编曲等非演唱制作名单行（仅按结构规则判断，不误删正歌歌词）。
+
+### 3. QQ 音乐高清封面补全
+
+针对酷我等音源常返回低清甚至默认占位封面的问题，后端设计了**异步非阻塞 + 三态缓存**机制：
+- 搜索返回时先以原图或占位回传，同时投递至 8 线程后台线程池查询 QQ 音乐高清专辑图；
+- 前端（Apple `CoverImages` 含磁盘 `Caches/Covers`、Win、Web）随后批量轮询 `POST /api/covers`：已查得高清图返回新 URL；确定无结果写空定案避免重复查；仍在请求上游则暂不返回该 ID，等几秒后再问。
+
+### 4. Redis 全托管持久化与分层存储
+
+- **零额外运维**：Windows/Linux 下服务启动时若未配置外置 `TONICUISC_REDIS_URL`，自动下载或唤醒托管在 `redis/` 目录的实例（监听 `127.0.0.1:6390`，开启 AOF 落盘至 `server/.cache/redis/`），服务退出时平滑收尾关闭；
+- **分层分工**：用户、设备凭据、歌单、听歌时长热力图、搜索历史与搜歌缓存全部存入 Redis；大体积音频文件则直接以 LRU 配额落盘至 `server/.cache/files`。
+
+---
+
+## CI 发布与自检
+
+### 自动化流水线（`.github/workflows/`）
+
+| 工作流 | 触发条件 | 执行内容与策略 |
 | --- | --- | --- |
-| `/login` 提交 | 30 次/分钟/来源 IP | 防刷页面、防脚本 |
-| `/api/device/start` | 30 次/分钟/来源 IP | 防刷设备码 |
-| 密码错误 | 5 次/5 分钟/(IP + 用户名) | **防爆破**，锁定期内即使密码正确也拒绝（**恢复码填错也记在这里**） |
+| **`server-ci.yml`** | Push / PR / 手动 | 在 `ubuntu-latest`（Python `3.11`）上依次运行 `compileall` 字节码编译、`scripts/check_imports.py` 依赖检查与 `pytest` 全量测试（**392** 个用例） |
+| **`build.yml`** | `v*` Tag / 指定版本提交标题 / 手动 | 1. **Apple**（`macos-15`）：运行 `xcodegen` 与 **44** 个 `swift test` 单测，产出 macOS Universal DMG 及 iOS / iPadOS 未签名 IPA<br>2. **Windows**（`windows-latest`，Node 22 + Rust stable）：同时编译 **`x64`** 与 **`arm64`** 双架构安装包及便携单文件<br>3. **发布与清理**：Actions 已升级兼容 Node 24（`checkout@v7` / `setup-node@v7` / `upload-artifact@v7` / `download-artifact@v8`），并集成 `ophub/delete-releases-workflows@main` 自动仅保留最近 **3 个 Release** 与 **3 天内 Workflow 运行记录** |
 
-超限返回 429 并带 `Retry-After`，网页上显示「密码错误次数过多，请在 N 秒后再试」。
+### Release 发行产物清单
 
-来源 IP 默认取反向代理写的 `X-Forwarded-For`（`TONICUISC_TRUST_PROXY=1`）。**如果把端口直接暴露到公网、前面没有反代，要设成 `0`**，否则可以伪造这个头绕过限速。
+每次正式发布会在 GitHub Releases 生成以下 **7 个**构建产物：
 
-关闭鉴权：`TONICUISC_AUTH=0`（任何人可调，仅限完全可信环境）。这时没有「设备 / 账户」概念，收藏类接口把数据归到固定的 `local` 账户下——否则中间件不写设备信息，`/api/library/*` 会一律 400。
-
-**这套东西的边界**（很重要）：
-
-- 它解决「谁能调接口」+「按设备吊销」。**HTTP 明文下，链路上抓包的人可以直接拿走 key**——要真安全必须上 HTTPS。
-- 设备被物理接触（越狱 / root / 调试器）就能读出 key，这是所有客户端凭据的共性。
-
-## HTTPS（自建部署：外部 v4 + v6 双栈 → 回环 IPv4）
-
-云主机或家里机器都行，外面**同时**用 IPv4 和 IPv6（哪个通用哪个），内部转发走 IPv4 回环：
-
-```
-手机 / 浏览器 ──公网 v4 或 v6 : 443──► Caddy（部署机）
-    ──IPv4 127.0.0.1:8000──► tonicuisc_server（/api、/login、音频、/、/music）
-```
-
-**服务只监听 IPv4 回环，永远不直接对外；外面只能从 Caddy 的 443 进来。**
-`deploy/Caddyfile` 由 `deploy/Caddyfile.template` 按当前环境生成（默认反代到
-`TONICUISC_PORT`；只有 `TONICUISC_WEB_BUILTIN=0` 的老拓扑才反代到 Node 的 8080）。
-
-**Caddy 会跟着服务端一起启动**（`TONICUISC_CADDY_AUTOSTART`，默认开），不用再开第二个窗口：
-
-```bash
-python -m tonicuisc_server            # 起服务端，顺手把 Caddy 也拉起来
-python -m tonicuisc_server caddy --start   # 或者单独起 Caddy（前台，日志更直观）
-```
-
-起不来**不影响服务端**，只打印原因（端口被占 / 入站没放行都能边跑边修）；
-服务端退出时会把 Caddy 一起收摊。只想局域网直连、不挂 HTTPS 就设 `TONICUISC_CADDY_AUTOSTART=0`。
-
-> **证书存在项目里**（`deploy/.caddy/`，已 gitignore），不是 `%AppData%\Caddy`。
-> 这是刻意的：受限环境下 `%AppData%` 建不了目录，Caddy 会**直接放弃申请证书**——
-> 表现是 443 握不了手、浏览器报 `ERR_SSL_PROTOCOL_ERROR`，看着像「证书不行」，其实压根没申请。
-> 放在项目里还能顺带让备份 / 搬机器 / 删干净都只动一个目录。
-
-### 证书：Let's Encrypt 签发，但走 DNS-01（不需要入站端口）
-
-**区别只在「怎么向 Let's Encrypt 证明域名是你的」**，证书本身都是 Let's Encrypt 签的：
-
-| 验证方式 | 谁来做 | 要求 |
+| 平台与架构 | 产物文件名 | 说明与安装提示 |
 | --- | --- | --- |
-| HTTP-01 / TLS-ALPN-01 | Caddy 自带 | **外网必须能连到 80 / 443**（要端口映射 + 运营商没封） |
-| **DNS-01**（默认） | lego（ACME 客户端） | 只要能往解析里写 TXT 记录——**有阿里云 AK 就行，零入站要求** |
+| **macOS**（Apple Silicon + Intel） | `tonicuisc-macos-universal.dmg` | Universal 通用二进制，ad-hoc 签名；首次打不开时执行 `xattr -cr /Applications/Tonicuisc.app` |
+| **iOS**（iPhone） | `tonicuisc-ios-unsigned.ipa` | 含 CarPlay 支持；未签名包，需使用 AltStore / SideStore / Sideloadly 或自签工具安装 |
+| **iPadOS**（iPad） | `tonicuisc-ipados-unsigned.ipa` | 未签名包，需自签后侧载安装 |
+| **Windows x64**（安装版） | `tonicuisc-windows-x64-setup.exe` | NSIS 安装程序；未购买商业代码签名证书，SmartScreen 弹窗点击「更多信息 → 仍要运行」 |
+| **Windows x64**（便携版） | `tonicuisc-windows-x64-portable.exe` | 单文件便携运行，音频缓存写入同级 `temp/audio/` 目录 |
+| **Windows ARM64**（安装版） | `tonicuisc-windows-arm64-setup.exe` | 针对 Snapdragon X / ARM64 Windows 设备原生编译的 NSIS 安装程序 |
+| **Windows ARM64**（便携版） | `tonicuisc-windows-arm64-portable.exe` | 原生 ARM64 单文件便携运行 |
 
-大陆家用宽带经常封 80/443，所以默认走 DNS-01：
-
-```bash
-python -m tonicuisc_server acme --status                   # 看证书 / lego / AK 状态
-python -m tonicuisc_server acme --issue                    # 签发（复用 deploy/.aliyun.env 的 AK）
-python -m tonicuisc_server acme --issue --force --staging   # 先用测试环境试流程
-```
-
-签好后 Caddy 只终止 TLS（Caddyfile 里写 `tls <crt> <key>`），**Caddy 不再自己跑 ACME**——
-顺带的好处是它那串 `challenge failed` + 几十行 Go 调用栈的日志彻底消失
-（另外 Caddyfile 里也加了 `stacktrace delete`，把这类噪音统一掐掉）。
-
-> **为什么不让 Caddy 直接做 DNS-01**：Caddy 官方发行版**不含任何 DNS 模块**
-> （`caddy list-modules` 里 `dns.providers` 是 0），要做就得自己编译一个。
-> **lego 不是 CA**，它只是 ACME 客户端（相当于 certbot 那个角色），
-> 证书仍然是 Let's Encrypt 签发的。
-
-### Caddy 的日志去哪了
-
-**默认写文件**（`deploy/.caddy/runtime.log`），不刷控制台——启动时会打十几行 INFO，
-最前面还有两行 `maxprocs` / `GOMEMLIMIT`，混在服务端横幅里很乱。
+### 本地测试与运维验证脚本
 
 ```bash
-python -m tonicuisc_server caddy --log      # 看运行时日志最后 40 行
-python -m tonicuisc_server caddy --start    # 前台启动（默认显示日志；加 --quiet 只写文件）
-```
-
-> 那两行 Go 运行时信息是**运行时直接写 stderr 的**，不经过 Caddy 的日志系统，
-> 所以只调 Caddyfile 里的日志级别**掐不掉**，必须重定向子进程的输出。
-> 想让后台启动也实时刷屏：设 `TONICUISC_CADDY_LOG=console`。
-> 起不来时会把日志尾部直接附在错误信息里，不用自己去翻文件。
-
-### 两个域名
-
-| 域名 | 用途 | 绑哪台机器 | 记录 |
-| --- | --- | --- | --- |
-| `uisc.tonicaphid.cn` | **正式**，App 全部访问走它 | 部署机（清凉那台） | **A = 中转节点 IP**（**手填**，必须是**境外**节点）+ **AAAA = 家里稳定 v6** |
-| `tuisc.tonicaphid.cn` | **测试**，自己调试用 | 这台测试机 | **目前一条记录都没有**（要用得先加 A / AAAA） |
-
-> `uisc` 是 **A + AAAA 混着用**，两族都走 **443**（客户端地址**不带端口**），但**走的路不一样**：
->
-> - **v6 → 直连家里**（`curl -6` 实测 `remote_ip=240e:318:3d2d:2900:4637:e6ff:fec1:c0c5`）
-> - **v4 → 进 frp 隧道**（连节点的 443，节点按 SNI 送进隧道 → 家里）
->
-> ⚠️ **A 现在指的是你自己的杭州 ECS `47.97.176.166`，而它被备案拦了**（2026-10-18 实测：
-> 明文 80 回 `403 Non-compliance ICP Filing`；443 对**不发 PQ 密钥共享**的客户端直接 RST）。
-> **备案批下来 A 就能用**；在那之前，没有 v6 的客户端（手机蜂窝）会连不上，
-> 而同一条路上的**浏览器可能照样能开**（Chrome 发 PQ，把 SNI 挤出第一个包，检查器读不到就放过）——
-> **别把「浏览器能开」当成「App 该能开」**。想立刻能用：A 换成**境外**节点。
->
-> **A 为什么直接写节点 IP、不用 CNAME**：因为 **CNAME 不能和 AAAA 共存**，而 AAAA 这条正是
-> 「v6 不过隧道、直连家里」的关键。`curl -4` 通也就顺带证明：家里 v4 的 443 被封**不影响**
-> 没 v6 的客户端 —— 它们走的是**节点**的 443。
->
-> 客户端只认 `uisc` 这一个名字；双栈顺序交给系统（Apple 用 URLSession，Windows 用 reqwest）。
-> 旧 Flutter 客户端是自己实现的 v6 优先、250ms 回落 v4（`app/lib/core/dual_stack.dart`）。
-> 想改成「纯直连 + 非标端口 8443」见下面「家里的两个坑」——**那是备选，没启用**。
-
-### 一次性准备
-
-1. **DNS（阿里云解析）**：`tonicaphid.cn` 的 NS 是 `dns13/dns14.hichina.com`，记录在**阿里云云解析 DNS** 里改。
-   `uisc` 现在是 **A 手填节点 IP + AAAA 脚本刷家里 v6**（见上表）——**A 不能写成 CNAME**，
-   否则 AAAA 加不上。要走「纯直连 + 8443」就两条都填家里地址（`--only both`）；
-   要退回「纯隧道」就删掉 AAAA（或改回 CNAME）。**CNAME 和 A/AAAA 不能共存**。
-2. **放行入站 443（和 80）**：
-   - Windows 防火墙：`pwsh -File deploy/open-firewall.ps1`（管理员），只加两条具名规则，可 `-Remove` 撤销；
-   - 光猫 / 路由器：**IPv6 防火墙放行 TCP 80/443** —— 现在 v6 是**直连家里**的，必须放行。
-     **IPv4 的 443 端口映射不需要**：家宽 443 入站本来就被运营商封，v4 客户端走的是 frp 隧道
-     （家里主动连出去，不依赖入站）。（哪天整体退成「纯隧道」，两族入站就都不需要了。）
-3. **服务端 `server/.env`**：
-   ```
-   TONICUISC_HOST=127.0.0.1                        # 只监听 IPv4 回环
-   TONICUISC_PUBLIC_URL=https://uisc.tonicaphid.cn  # 启动横幅 / 登录链接用它
-   ```
-4. **装 Caddy 并启动**（这台机器没有 winget/scoop/choco，手动下载）：
-   从 https://caddyserver.com/download 下 Windows amd64 的 `caddy.exe`，放到 `deploy/`（或加进 PATH），然后
-   ```
-   caddy run --config deploy/Caddyfile
-   ```
-   Caddy 会自动向 Let's Encrypt 申请证书并续期。
-
-验证：从手机（**走流量，别连家里 Wi-Fi**）打开 `https://uisc.tonicaphid.cn/api/health`。
-
-### 地址会变，要定期刷 DNS
-
-家宽的地址不是永久的：**IPv6 前缀**重播就可能换一段，**IPv4** 也可能变。所以记录要定期刷新：
-
-```bash
-python deploy/update_dns.py                                  # uisc，只探测并打印
-python deploy/update_dns.py --record tuisc.tonicaphid.cn      # 测试域名
-python deploy/update_dns.py --update                          # 真的写进阿里云解析
-python deploy/update_dns.py --only v6                         # 只维护 AAAA
-```
-
-**⚠ 要在托管那个域名的那台机器上跑**：脚本探测的是「本机」的公网地址。
-uisc 在部署机跑、tuisc 在这台测试机跑——两台机器的 IPv6 后缀不同（可能共用同一个 IPv4），
-在一台上跑另一个域名的更新会把记录写成那台机器的地址。
-
-阿里云 AK 放在 `deploy/.aliyun.env`（已 gitignore）。**一条命令填好并当场验证**：
-
-```bash
-python -m tonicuisc_server ddns set-key     # 交互输入 AK ID / Secret（Secret 不回显）
-python -m tonicuisc_server ddns check       # 只读：看这个域名现有记录（验证 AK + 权限）
-```
-
-`set-key` 写完会立刻用只读接口试一次，所以两类常见问题当场就能分清：
-`InvalidAccessKeyId` = ID/Secret 抄错了；`Forbidden` = 用户没给解析权限。
-
-去哪拿 AK：**RAM 控制台 → 用户 → 点你的用户 → 认证管理 → 创建 AccessKey**
-（Secret 只显示一次）；再去 **权限管理 → 新增授权 → 搜 `AliyunDNSFullAccess`**。
-建议用 **RAM 子账号**、权限只给云解析 DNS。脚本用阿里云 DNS API 的 HMAC-SHA1 签名，不需要装 SDK。
-
-> **定时任务必须用文件里的 AK**：Windows 计划任务 / systemd / cron 都看不到你 shell 里
-> 临时设的环境变量，所以 `ddns install` 会检查文件。密钥也不会被抄进计划任务定义或
-> crontab 里（脚本自己读文件），换 AK 不用重装任务。
-
-**⚠ 稳定地址 vs 临时地址（最容易填错的地方）**：Windows 开了隐私扩展后网卡上有两个全局 IPv6——
-**稳定地址**（`SuffixOrigin=Link`，如 `...:fe45:2163:abb8:c9c0`）接口标识固定，**对外服务要用它**；
-**临时地址**（`SuffixOrigin=Random`，如 `...:e95a:b195:7846:d960`）会轮换，而且**系统默认用它出网**，
-所以 `api6.ipify.org` 探测到的是临时地址。两者**前缀相同**（同一 `/64`）属于正常，**不代表挂了代理**；
-脚本以**本机网卡的稳定地址**为准，只有**前缀都不同**时才警告（那才是走了 VPN / 代理出口）。
-
-### 家里的两个坑
-
-- **80 / 443 入站被运营商封**：住宅宽带很常见（工信部政策——家宽开 443 得企业专线 + 备案，办不下来）。
-
-  **⚠️ 现状先说清楚（2026-10-18 实测）**：`uisc` 上是
-  **A = 中转节点 IP（手填）+ AAAA = 家里稳定 v6**，两族都走 **443**、**不带端口**：
-
-  - **有 IPv6** → 直连家里（`curl -6` 实测 `remote_ip=240e:318:3d2d:2900:4637:e6ff:fec1:c0c5`）✅
-  - **没有 IPv6** → 连节点的 `443`，节点按 SNI 送进隧道 → 家里。**取决于 A 指的是谁**：
-    **境外节点 ✅ / 大陆节点 ✗**（备案拦截，见 `deploy/free-frp-relay.md`）
-
-  这样「家里 v4 的 443 被封」就绕过去了 —— **没 v6 的客户端走的是节点的 443**，不是家里的。
-
-  > **维护要点**：DDNS 定时器只能用 **`--only v6`**（只刷 AAAA）：
-  > `python -m tonicuisc_server ddns install --only v6`。
-  > `ddns.py` 里也是这么写的：「家里没公网 v4 时可以 `ddns run --only v6`：只刷 AAAA、不碰 A」。
-  > 要是用默认的 `both` / `v4` 把 **A 刷成家里的 v4**，没 v6 的客户端会**全部连不上**。
-  > 节点 IP 换了要自己手改 A（TTL 600，10 分钟内生效）。
-
-  另一条路（**备选，没启用**）：**家里 v4 直连 + 非标端口 8443** —— 家里 v4 也有公网、而且
-  愿意开非标端口时才值得做。要切 8443，下面六步**缺一不可**：
-
-  1. `server/.env` 里加两行。**证书不用重签**——lego 走 DNS-01，跟端口无关：
-     ```
-     TONICUISC_HTTPS_PORT=8443
-     TONICUISC_PUBLIC_URL=https://uisc.tonicaphid.cn:8443
-     ```
-  2. 重新生成 + 重启 Caddy（站点地址会变成 `uisc.tonicaphid.cn:8443`）：
-     ```
-     python -m tonicuisc_server caddy --generate    # 先看一眼生成的 deploy/Caddyfile
-     python -m tonicuisc_server caddy --start
-     ```
-  3. **路由器 / 光猫：两件事，缺一不可**
-     - **IPv4**：端口映射（有的叫「虚拟服务器」）——`外部端口 8443` → `192.168.5.43` + `内部端口 8443`，
-       协议 **TCP**。只填 IP 不填端口不算数。
-     - **IPv6**：**不需要端口映射**（IPv6 没有 NAT，端到端直连），只要在路由器的 **IPv6 防火墙**里
-       放行**入站 TCP 8443** 到部署机那个 IPv6 地址。
-  4. **DNS**：把 A 从「节点 IP」改成「家里的公网 v4」，AAAA 保持家里 v6 —— 也就是 `--only both`：
-     ```
-     python deploy/update_dns.py --update --only both
-     ```
-     （不加 `--update` 只打印。）
-     > ⚠️ 改完 A 就不再是节点 IP → **隧道那条路从域名上消失了**（一个名字只能指一个地方）。
-     > 回滚 = 把 A 手改回那个能用的节点 IP（见 `deploy/free-frp-relay.md`）。
-     > ⚠️ DDNS 也要跟着换口径：现在跑的是 `--only v6`（只刷 AAAA），切 8443 要换成默认的 `both`：
-     > `python -m tonicuisc_server ddns install`（`ddns status` 确认）。
-  5. **改客户端地址**：lab 客户端没有写死的默认值，在登录页 / 设置里填 `https://uisc.tonicaphid.cn:8443` 即可；
-     旧 Flutter 客户端改 `app/lib/core/server_config.dart` 的 `kDefaultServerUrl` 后重新发版。
-  6. **从手机走流量验证**（别连家里 Wi-Fi，不然测的是内网）：`https://uisc.tonicaphid.cn:8443/api/health`。
-
-  > ⚠️ **顺序别搞反**：前 1–4 步没做完，**不要**先改客户端地址——隧道节点的 8443 是关的，
-  > 改了就是 App 全连不上（实测节点上的非标端口都是拒绝连接的）。
-
-  > ⚠️ **前提是有公网 IPv4**。路由器 WAN 口 IP 若落在 `100.64.x.x`（CGNAT）/ `10.x` /
-  > `172.16–31.x` / `192.168.x`，就是没有公网地址 —— 端口映射做了也没用，得先打客服要
-  > （说「家里装了监控 / NAS，要远程访问」，**别说建网站**，说了会直接进备案流程被拒）。
-  > 注意这跟云服务器上的「未备案域名拦截」不是一回事：那是云厂商自己的防火墙做的域名比对，
-  > 家里是 ISP 的 IP，ISP 只封端口、不做域名比对。
-  > 另外这套 8443 是**「全走家里」**的：切过去之后 A 不再是节点 IP，**没 v6 的客户端也只能走家里的
-  > v4:8443**，隧道就此不在域名上。回滚 = 把 A 改回**那个能用的境外节点**（隧道一直活着，可以用
-  > `curl --resolve` 单独测它）。
-- **纯 IPv4 或纯 IPv6 的网络**：双栈记录本身覆盖了两族，但如果你只放行了其中一族，另一族就连不上
-  （IPv4 需要路由器端口映射，IPv6 需要防火墙放行，两件事都要做）。
-
-### 不想让 Caddy 管证书（内网 / 纯局域网）
-
-服务端也能自己跑 HTTPS，两个环境变量都填上就开：
-
-```bash
-python -m tonicuisc_server cert 192.168.5.37     # 生成自签证书（.cache/tls/ 下）
-# 把打印出来的两行写进 server/.env：
-#   TONICUISC_TLS_CERT=...192.168.5.37.crt
-#   TONICUISC_TLS_KEY=...192.168.5.37.key
-python -m tonicuisc_server                        # 现在直接是 https://192.168.5.37:8000
-```
-
-- 用一个给一个不算数：**只填一个当作没配**，避免「以为开了 HTTPS，其实还是明文」；
-- 证书里会带上 `localhost` / `127.0.0.1` / `::1`，本机自测不用另开一张；
-- 自签证书手机 / 浏览器会提示不受信任，把 `.crt` 装到设备上并手动信任即可（iOS 还要在「关于本机 → 证书信任设置」里打开）；App 这边在「我的」页**长按版本号**的弹窗里打开「允许自签证书」（默认关，公网域名不需要）；
-- 生成优先用 `cryptography`（在 `requirements.txt` 里），没装就退回调 `openssl`。
-
-两种方式**不要同时用**：让 Caddy 终止 TLS 时，服务端跑明文 HTTP（只在 `127.0.0.1` 上）即可，套两层 TLS 只会更慢。
-
-公网暴露后注意：`/login` 是免鉴权的，80 只留给 Caddy 做跳转和证书校验（8000 别对公网开），密码别用弱口令。
-
-## 歌词（增强 LRC）
-
-音源自带的逐行 LRC 只够「整行高亮」，播放页现在用的是服务端补出来的逐字歌词：
-
-- 服务端按「歌名 + 歌手 + 时长」去酷狗找 KRC，解密（XOR + zlib）后解析成结构化时间轴；
-- KRC 自带 `type 0` 罗马音和 `type 1` 翻译，有就填；
-- 中文行没有罗马音时用 `pypinyin` 生成带声调的拼音（`qíng tiān`），**原文永远是主行，拼音只作为附加行**；
-- 注音有门槛，避免满屏噪音：一行至少 2 个汉字、汉字占有效字符 40% 以上才注（英语歌里夹一句中文不注）；
-  含假名的日文行不注（`pypinyin` 读的是中文音，日语歌该用 KRC 自带的 romaji）；
-- 头部只删「歌名 + 歌手」那一行，且**歌手按单个名字比**：`王力宏/谭维维`、`王力宏、谭维维`、
-  `王力宏 (Leehom Wang)/谭维维 (Sitar Tan)` 都认（整串比对会被中间的括号英文名卡住）；
-- **开头的制作名单整块不注音**（文字照留，一个字都不删）。判定不靠角色词表——`承制`、
-  `音乐发行`、`项目总统筹`、`海报设计团队` 这种词永远列不全——而是按结构：
-  「标签：内容」的短标签、`张三/李四` 名单行、`…工作团队` 小标题、整行带括号的声明，
-  并且**连续出现在最开头**（正文第一句就断）；旁证是 KRC 给「不唱的行」铺的是每字 ~27ms
-  的占位时间，而正文一行 3~9 秒；
-- **卡拉OK按「词」上色**，不是整行一条渐变：整行一条时，长句一旦折行，第二行会从左边重新填充，
-  看起来就像「一句歌词变成两段」（App 和网页都改成了逐词）；
-- 客户端**不再自己删歌词行**：网页以前有个 `dropCredits`，按正则把开头 10 行里像「词：xxx」的都丢掉，
-  经常连正文一起吞；现在统一由服务端处理（只删「歌名 - 歌手」那一行）；
-- Redis 缓存 30 天（key 带 `v4` 版本号，清洗规则改了就换 key，旧缓存自动失效），没找到的负缓存 6 小时；同一首歌并发只跑一个后台任务。
-
-`GET /api/lyric/{id}?format=enhanced` 是两段式：第一次通常返回 `ready: false`，App 隔 2 秒再问，拿到后替换逐行歌词。播放页的填充进度按**每个字自己的起止时间**算，不是整行匀速；所以短字扫得快、长字扫得慢，字间空隙会停住。
-
-## 封面（QQ 音乐）
-
-酷我给的封面经常是小图或者糊的，所以默认**用 QQ 音乐补一次**：拿「歌名 + 歌手」搜一下 QQ 音乐，从结果的 `albummid` 拼出 500×500 的专辑图 `https://y.gtimg.cn/music/photo_new/T002R500x500M000{albummid}.jpg`。
-
-**搜索接口不等封面**——先按音源原图把列表画出来，同一时间把这批歌丢给后台线程池（默认 8 路）并发查 QQ 封面并写进 Redis；已经查过的封面**直接写进搜索结果**，所以重复搜同一个词第一帧就是 QQ 封面。客户端渲染完再调 `POST /api/covers {"ids":[...]}`（`lib/shared/cover_cache.dart`）：要么命中缓存，要么就等同一批已经在跑的请求，**同一首歌绝不会问两遍 QQ**；服务端还没拿到定论的 id 会缺席，客户端隔两秒再问（最多 3 轮），查到就换上去。所以补封面慢一点也不会拖慢搜索。
-
-封面策略是「**先给能看的，再换成更好的**」：
-
-| `tonicuisc:qcover:<id>` | 返回给客户端的 `cover_url` |
-| --- | --- |
-| 有地址 | QQ 封面 |
-| `''`（查过、QQ 没有） | 音源原图兜底（原图也没有就返回**空串** = 查过了、确实没有） |
-| 不存在（还没查过） | **音源原图**（先画出来，后台查到 QQ 封面再换上） |
-| 这次没等到定论 | **不返回这个 id**（= 还在查），客户端过几秒再问一次 |
-
-> 查询**失败**（QQ 超时/挂了）和「查过、没有」是两回事：失败**不写缓存**，下次还会重试；
-> 只有真的查过并且没有，才会记成 `''`。否则一次网络抖动就让这首歌永远只剩糊图。
-> 所以 `/api/covers` 的返回值是「**有这个 key = 结论，没这个 key = 待定**」：
-> 把原图当成结论塞回去，客户端就再也不会重问，QQ 封面永远换不上。
-
-所以刚搜出来时列表显示音源原图（加载不出来就退回音源首字），几百毫秒后 QQ 封面到了就换上；列表和全屏播放页**共用同一个缓存**，里外一致。
-
-- 服务端并发查（默认 8 线程），失败或不匹配就走上面的兜底；
-- QQ 搜不到时会返回「最接近」的结果，所以做了匹配校验：歌名要相等、或短的那个（≥4 字）被长的包含，**并且歌手要对得上**——否则搜「不存在的歌名xyzabc」会被 `XY&Z` 这种短名字骗到；
-- 结果缓存在 `tonicuisc:qcover:<id>`：key 不存在 = 没查过、`''` = 查过没有、其它 = 地址。同一首歌只真的查一次（搜索预热和 `/api/covers` 共用同一批任务），重启也不丢；
-- 歌词里 `[by:]`、`[offset:0]`、`[ti:]` 这类 LRC 元信息标签会被丢掉，不会当歌词显示；
-- 不想要就设 `TONICUISC_QQ_COVER=0`。
-
-## 歌手主页
-
-列表里**点歌手名**（搜索结果、全屏播放页）进歌手主页：`GET /api/artist?name=<歌手>`。
-
-**先说清楚它能做到什么、做不到什么**：音源只有关键词搜索，**没有「歌手 → 专辑 → 全部作品」这种接口**，所以这里是「搜歌手名，再只留歌手字段里真的包含这个名字的结果」（人名支持 `/`、`、`、`&` 分隔），同一个人名会多抓一些（2 倍且至少 60 条）再过滤。因此：
-
-- ✅ 能拿到这个歌手在酷我上**关键词搜索排得比较靠前**的歌，比在搜索框里手打歌手名看到的多；
-- ❌ **不等于该歌手的完整曲库**。冷门歌、没上架的歌不会有，可能混进同名/翻唱，也可能因为音源只返回前 N 条而丢掉一部分。
-
-想要真·完整曲库，得接专门的歌手接口（比如 QQ 音乐的 `singer_mid` → 歌曲列表），但那些歌的**播放地址还得回酷我搜一遍**，成本和复杂度都上一个台阶，暂时没做。
-
-## 数据（Redis）
-
-所有数据都在 **Redis** 里，服务端启动时自动把本地实例拉起来（找不到就自动下载，见下面的「Redis」一节）。
-
-| key | 内容 |
-| --- | --- |
-| `tonicuisc:song:<id>` / `tonicuisc:songs` | 搜到的歌曲元信息 + musicdl `SongInfo` 的 JSON（zset 按 last_seen 排序，方便裁剪） |
-| `tonicuisc:search:<n>` / `tonicuisc:searchrecent` | 搜索历史与当时的结果列表（默认保留最近 500 条） |
-| `tonicuisc:user:<id>` / `tonicuisc:username:<名字>` | 账户（PBKDF2 密码哈希 + 恢复码哈希；用户名索引不区分大小写） |
-| `tonicuisc:device:<id>` / `tonicuisc:devicehash:<哈希>` | 设备与 `sha256(api_key)`、绑定账户 |
-| `tonicuisc:dreq:<码>` | 设备码登录的中间状态（自带 TTL） |
-| `tonicuisc:lib:<用户>:<类型>` / `tonicuisc:libmeta:*` | 喜欢 / 收藏 / 播放历史 |
-| `tonicuisc:sc:<sha1>` | 搜索结果缓存（默认 24 小时） |
-
-**直链不当长期有效**：酷我的 `download_url` 是带签名的临时 token，库里给它记了保守的 30 分钟有效期（`URL_TTL_SECONDS`）。重启服务后：
-
-1. 内存缓存空了 → 从 `tonicuisc:song:*` 恢复歌曲；
-2. 直链还在有效期 → 直接播；
-3. 直链过期 → 用「歌名 + 歌手」自动重搜一次换新链接；
-4. 重搜也失败（歌下架了）→ 返回 404/502，客户端重新搜索即可。
-
-自动裁剪：搜索历史保留最近 500 条、歌曲保留最近 5000 首，**被收藏/喜欢/历史引用的歌不会被裁掉**。
-
-**从旧 SQLite 迁移**：老版本的数据用 `python scripts/import_sqlite.py` 一次性搬过来（账户、设备、收藏、搜索历史都保留，可重复执行）。
-
-## Redis
-
-数据全在 Redis 里，所以服务端**自己管 Redis**，不用你另外装：
-
-- 启动 `python -m tonicuisc_server` 时：先试着连 `TONICUISC_REDIS_URL` / `127.0.0.1:6390`；连不上就按 `TONICUISC_REDIS_SERVER` → `redis/win/`（Linux 是 `redis/linux/`）→ `PATH` 里的 `redis-server` 依次找，**都没有就自动下载**到那个目录；
-- 拉起时用生成的 `redis.conf`（只 bind 本地、开 AOF 持久化、日志写 `.cache/redis/redis.log`），数据落在 `.cache/redis/`；
-- **Python 退出时把「自己拉起来的」Redis 一起关掉**（先发 `SHUTDOWN` 让它把 AOF 刷盘，刷不掉才 terminate/kill；另有 `atexit` + Job Object 兜底）；如果连的是你自己已经跑着的 Redis（或给了 `TONICUISC_REDIS_URL`），那就只连不管，绝不去关它；
-- `python -m tonicuisc_server redis` 可以看当前用的地址/版本/是不是托管实例；`clear-cache` 可以清掉搜索结果缓存。
-
-两个目录的分工：
-
-| 目录 | 谁用 | 里面是什么 |
-| --- | --- | --- |
-| `redis/win/` | Windows | 自动下载的 `redis-server.exe`（首次启动时出现） |
-| `redis/linux/` | Linux | 自动下载/解包的 `redis-server`（首次启动时出现） |
-
-仓库里只放脚本和说明（二进制不进版本库，`.gitignore` 已经排掉），离线部署可以提前手动把 `redis-server` 丢进对应目录，用 `TONICUISC_REDIS_SERVER` 指过去也行。
-
-## 搜索过程
-
-- **只请求选中的音源**：musicdl 的 `MusicClient.search()` 会把配置里所有音源都打一遍，所以服务端直接调用选中音源的 client；没勾的音源不会被请求。
-- **拆成并发请求**：`search_size_per_source = 要几条`、`search_size_per_page = ceil(要几条 / TONICUISC_SEARCH_THREADS)`，于是 musicdl 生成对应数量的 URL、用同样多的线程并发抓。**不要**把它压成 1 个请求：musicdl 一个请求内部是按结果**串行**解析的（酷我要逐首请求直链），实测「1 个请求拿 15 条」要 18~23s，拆开就好得多——**5 路（每页 3 条）3.6s、15 路（每页 1 条）2.0s**；上游抽风（单首要 4s）时 5 路会拖到 12.7s，15 路仍只要 ~5s。所以并发数是拿上游负载换稳定时延，默认 `10`（每页 2 条），需要更快就设 `15`。
-- **按音源分摊**：想要 15 条、开了 2 个音源 → 每个音源只拿 8 条（`ceil(15/2)`），不再各自都拉 15 条。`TONICUISC_SEARCH_SIZE`（默认 5）是下限。
-- **音源之间并行**：多个音源同时发，各自再铺满 `TONICUISC_SEARCH_THREADS` 个请求。
-- **搜索不等封面**：结果一出来就带**音源原图**返回，同一时间把这批歌丢给常驻的封面线程池（`TONICUISC_QQ_COVER_THREADS`，默认 8）在后台并发查 QQ 封面并写进 Redis。已经查过的封面会**直接写进搜索结果**，所以重复搜同一个词第一帧就是 QQ 封面。App 随后调 `POST /api/covers` 时，要么已命中缓存、要么就等**同一批正在跑的请求**（按歌曲 id 去重，绝不会问两遍 QQ）——`lib/shared/cover_cache.dart` 不用改。
-- **分页**：`GET /api/search?offset=&limit=` 返回一页 + `has_more`。App 滑到底自动再要 15 条，**按 id 去重**，不会出现重复的歌；同一关键词的结果在 Redis 里缓存 24 小时（`TONICUISC_SEARCH_TTL`），翻页和**重启服务**都不需要重新搜。客户端的 `offset` 按「服务端已经返回过多少条」推进，**不受去重影响**——去重只改显示条数，否则会反复要同一段、翻不动页。首页即使缓存里少几条也先给（后台补全），翻页时则必须凑够，不然那一页是空的。
-- **不打印进度条**：给 musicdl 传一个 `disable=True` 的 rich `Progress`，它就不再往控制台刷进度条。
-- **耗时可见**：服务端每个 `/api` 请求打一行 `[access] GET /api/search 200 5.482s`；`/api/search` 另外在响应里返回 `elapsed`（服务端耗时）。客户端自己再量一次总耗时（含网络往返），显示成「搜索完成 · 用时 5.5 秒（服务端 2.9 秒）· 共 20 首」。
-
-## 缓存
-
-- **搜索缓存**：相同关键词 + 音源直接返回 Redis 里的结果，不再联网（默认 24 小时，`TONICUISC_SEARCH_TTL`）；并发相同请求只会真正搜一次。重启服务也不会重新搜；翻页时缓存不够才重新抓。
-- **软刷新（App 不用改）**：App 每次搜索都带 `refresh=true`，真按「强制刷新」办就是每搜一次联网 5 秒。所以缓存比 `TONICUISC_SEARCH_SOFT_TTL`（默认 10 分钟）新就直接返回（几十毫秒），同时在后台重新搜一遍更新缓存；超过这个窗口才阻塞着真去搜。`python -m tonicuisc_server clear-cache` 可以立刻清空。
-- **QQ 封面**：`(歌名, 歌手) → albummid` 的 LRU 记 2048 条，同一首歌重复查直接命中（实测 3 首 7.56s → 0.000s）；拿到 albummid 就直接拼 URL，不发第二次请求；网络失败不写缓存，下次还会重试。查过的结果同时写进 `tonicuisc:qcover:*`，重启也不丢。
-- **音频缓存**：下载后的文件统一放在 `.cache/files/<对外哈希 id>.<ext>`（对外 id 是 `t` + 20 位 sha1，和 musicdl 的 `<音源>_<id>` 脱钩；老文件在被读到时会顺手改名收编），同一首歌不会重复下载。
-- **缓存查询接口（`/api/cache`）**：让客户端自己决定要不要用服务端缓存。3M 出口的机器从服务端发文件远慢于客户端直连 CDN，局域网 / 大带宽部署则相反，所以这个选择留给部署方。`POST /api/cache/{id}` 补缓存走独立有界池（`TONICUISC_CACHE_PLAYBACK_WORKERS`），有流正在中转时直接回 409 不插队；`GET /api/cache/{id}` 命中时带 `X-Tonicuisc-Stream: cache`、`X-Tonicuisc-Cached: 1` 和 7 天 `Cache-Control`。
-- musicdl 每次搜索都会新建 `.cache/music/<音源>/<时间戳> <关键词>/`，服务端下载完会把文件搬走、顺手清掉 `search_results.pkl` 之类的记录文件（搜索前也会清理闲置 10 分钟以上的空壳目录）。
-
-## 播放链路
-
-0. **可选**：点歌前先 `GET /api/cache/{id}`（列表页用 `GET /api/cache?ids=` 批量问）。命中就直接播这个地址——服务端不再解析直链、也不受 CDN 链接过期影响；未命中再走下面的 1。想让它顺便存一份就 `POST /api/cache/{id}`，它会立刻返回 202，下载在后台。
-1. 先请求 `/api/url/{id}` 拿音源直链，直接连 CDN 播放（最快出声，服务端不中转）；请求时带上返回的 headers（部分 CDN 需要 UA / Cookie）。
-2. 直链拿不到、或播放器报错，自动回退 `/api/stream/{id}`；**回退请求要带 `X-API-Key`**（Apple 端用 `AVURLAsset` 的 HTTP 头，Windows 端走本地网关；不带的话开着鉴权的服务端会回 401，整首歌放不出来）。
-3. `/api/stream/{id}` 未缓存时**边下边播**：从音源拉数据的同时写缓存并吐给播放器（实测首字节 ~0.5s）；中断会丢掉半截文件；缓存完成后转为按 Range 读本地文件。
-4. **未缓存时也能拖进度条**：播放器发来的 `Range` 会原样透给音源，直接从中途开始拉（`206 Partial Content` 透传，这段不写缓存——从中间开始的字节拼进去会错位）。只有 `bytes=0-`（播放器的第一个请求）才走「整段 + 写缓存」那条路。以前这里不管 `Range` 一律返回 200 + `Accept-Ranges: none`，播放器跳不动，拖一下就被弹回开头。
-
-播放后端：Apple 用 `AVPlayer`（`lab/apple/Sources/TonicCore/Player/AudioPlayer.swift`）；Windows 用 HTML `<audio>` + 本地网关的 `/s/{token}/audio/{id}`。
-
-iOS 后台播放依赖 `lab/apple/Apps/iOS` 里的 `UIBackgroundModes: audio`。
-
-## 客户端界面
-
-**Apple（`lab/apple`）**
-
-- SwiftUI 一套代码三端：iPhone 用底部 tab（推荐 / 列表 / 我的）+ 迷你播放条；iPad / Mac 用左侧栏 + 内容区。
-- 搜索不占 tab，入口在推荐页右上角。
-- 全屏播放页左右翻页：左控制（封面 / 进度 / 上一首 / 播放 / 下一首 / 播放模式 / 队列），右歌词。
-- 歌词按 iOS 那套排版：逐字扫光、翻译、间奏三点、22% 锚点、整块平滑移动、无滚动条。
-- 迷你播放条除搜索 / 设置外常驻底部。
-
-**Windows（`lab/win`）**
-
-- Tauri 2 + React：自绘标题栏（搜索框 + 最小化 / 最大化 / 关闭），左侧边栏（推荐 / 搜索 / 列表 / 我的），设置收在「我的」。
-- 迷你播放条常驻；点开是全窗口播放页：左控制 / 右歌词，歌词与 Apple 同一套（逐字扫光 / 翻译 / 间奏 / 翻看 3 秒回位）。
-- 「我的」里有账号、设备管理、听歌热力图。
-- 本地网关（Rust）负责设备码登录、API Key、音频代理；WebView 里不直接拿 API Key。
-
-**共同**
-
-- 播放模式四种、队列、红心 / 收藏 / 历史。
-- 封面优先 QQ 音乐，搜索结果返回后自动替换，不用再搜一次。
-- 播放链路见下面「播放链路」。
-
-## CI
-
-- **`server-ci.yml`**：安装依赖 → `compileall` → 模块 import 检查 → `pytest`（264 个用例，不联网、不需要 musicdl）。
-- **`build.yml`** 只构建 lab 客户端：
-  1. 每个分支 push 都会进 `gate`：**手动触发 / tag / 提交标题最前面是 `vX.Y.Z(fix)`** 才完整构建；普通 push 几秒就结束。
-  2. `apple`（macos-15）：`swift test` + `xcodegen` → macOS 通用二进制（arm64 + x86_64）→ ad-hoc 签名 → DMG；再编译 iOS / iPadOS 模拟器，最后尝试出未签名 ipa。
-  3. `windows`（windows-latest）：`npm ci` + `npm run tauri build` → NSIS 安装包 + portable exe。
-  4. `release`：汇总两个 job 的产物，按提交标题里的 `vX.Y.Z`（或 tag）建 Release 并上传。
-
-### 产物
-
-| 文件 | 说明 |
-| --- | --- |
-| `tonicuisc-macos-universal.dmg` | macOS 通用二进制，ad-hoc 签名 |
-| `tonicuisc-ios-unsigned.ipa` | iOS 未签名 ipa（Sideloadly / AltStore 用） |
-| `tonicuisc-ipados-unsigned.ipa` | iPadOS 未签名 ipa |
-| `tonicuisc-windows-x64-setup.exe` | NSIS 安装包 |
-| `tonicuisc-windows-x64-portable.exe` | 免安装版 |
-
-- 版本号：tag / 提交标题 → 注入 Apple 的 `MARKETING_VERSION`、Windows 的 `tauri.conf.json` 与 `package.json`；都没有时回退 `lab/win/src-tauri/tauri.conf.json` 里的版本。
-- Apple 只有 ad-hoc 签名，没有公证：macOS 首次打开可能提示「已损坏」，执行一次即可：
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Tonicuisc.app
-```
-
-- Windows 安装包没有代码签名，SmartScreen 会提示「未知发布者」，点「更多信息 → 仍要运行」。
-- iOS / iPadOS 的 ipa 没签名，装不上是正常的，需要自己重签。
-
-## 本地自检
-
-改完代码推之前先跑这几条：
-
-```bash
-# 服务端测试（264 个用例，秒级，不联网）
-cd server && python -m pytest -q
-
-# 包里每个模块都要能 import（compileall 只查语法，查不出「import 的模块被搬走了」）
-cd server && python scripts/check_imports.py
-
-# Apple：SwiftPM 单元测试（歌词解析 / 模型 / 播放器）
-cd lab/apple && swift test
-
-# Windows：前端类型检查 + 打包
-cd lab/win && npm run build
-
-# Windows：Rust 网关（离线也能编）
-cd lab/win/src-tauri && cargo build --offline
-```
-
-手动冒烟脚本（需要联网 + musicdl）：
-
-```bash
+# 1. 后端完整测试（23 个测试文件，392 个用例）与模块导入检查
 cd server
-python scripts/smoke.py 周杰伦        # 只搜一次，看看能不能出结果
-python scripts/smoke_api.py 莫问归期   # 搜索 → 边下边播 → Range → 下载
-python scripts/smoke_db.py            # 验证重启后还能从 Redis 恢复并播放
-python scripts/import_sqlite.py       # 老版本：把 .cache/tonicuisc.db 里的数据搬到 Redis
+python -m compileall -q tonicuisc_server
+python scripts/check_imports.py
+python -m pytest -q
+
+# 2. Apple 核心包单元测试（4 个文件，44 个用例）
+cd lab/apple
+swift test
+
+# 3. Windows 客户端编译验证
+cd lab/win
+npm run build
+cd src-tauri && cargo build --offline
 ```
 
-## 备注
+**附加运维与烟雾脚本（位于 `server/scripts/`）：**
 
-- 服务端不要同时跑两个实例（会抢同一个 Redis 的 key 命名空间；端口也会冲突，会看到 `error while attempting to bind on address ('0.0.0.0', 8000)`）。要共用同一个 Redis 就让两个实例错开端口 + `TONICUISC_REDIS_PORT`。
-- `lab/win` 的 `npm run tauri dev` 自己会起 Vite，不要同时再跑 `npm run dev`（1420 会冲突）。
-- `Tonicuisc.xcodeproj` 是 `xcodegen generate` 的生成物，改了 `project.yml` 要重新生成；生成的工程不入库。
-- Apple 端最低系统版本由 `Package.swift` / `project.yml` 决定（CI 用 macOS 15 runner 是因为钉了 `.macOS(.v15)`）。
+- `python scripts/fetch_redis.py`：离线环境提前预下载指定平台（`--platform win|linux`）的 Redis 可执行文件；
+- `python scripts/import_sqlite.py`：从早期的本地 SQLite 库无损迁移用户、设备、歌单与收藏至 Redis；
+- `python scripts/smoke.py` / `smoke_api.py` / `smoke_db.py`：快速验证真实音源拉流、API 主链路及持久化层读写健康状态。
+
+---
+
+## 备注与已知限制
+
+- **音质与可用性**：上游源主要提供标准 MP3 / FLAC 试听链接，如单曲因版权下架或临时抽风会导致直链 410 / 超时，请以实际返回为准；
+- **个人非商用定位**：Apple 端暂无苹果开发者账号签名与上架计划，Windows 端未购置 EV 代码签名证书，均依赖自建侧载或本地放行信任。
