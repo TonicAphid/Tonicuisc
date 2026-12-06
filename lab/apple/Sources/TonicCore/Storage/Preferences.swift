@@ -10,6 +10,12 @@ public struct Preferences: Sendable, Equatable {
     public var audioCacheEnabled: Bool
     /// 缓存上限，单位 MB
     public var audioCacheLimitMB: Int
+    /// 忽略系统的「减弱动态效果」。
+    ///
+    /// 这个 App 的观感大半靠动效撑着：歌词逐行波浪、卡拉OK 扫光、远景模糊层次、
+    /// 封面呼吸……系统开关一开，这些会被系统级全部关掉，看起来像「坏了」。
+    /// 所以默认在 App 内覆盖系统开关；真想省电 / 怕晃眼，去设置里关掉这一项。
+    public var ignoreSystemReduceMotion: Bool
 
     public static let maximumRecentSearches = 10
     public static let cacheLimitChoices = [256, 512, 1024, 2048]
@@ -19,13 +25,15 @@ public struct Preferences: Sendable, Equatable {
         playbackMode: PlaybackMode = .sequential,
         recentSearches: [String] = [],
         audioCacheEnabled: Bool = true,
-        audioCacheLimitMB: Int = 512
+        audioCacheLimitMB: Int = 512,
+        ignoreSystemReduceMotion: Bool = true
     ) {
         self.serverAddress = serverAddress
         self.playbackMode = playbackMode
         self.recentSearches = recentSearches
         self.audioCacheEnabled = audioCacheEnabled
         self.audioCacheLimitMB = audioCacheLimitMB
+        self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
     }
 
     /// 把一个关键词插到历史最前面：去重、限长。
@@ -55,6 +63,7 @@ public enum PreferencesStorage {
         static let recentSearches = "tonic.preferences.recentSearches"
         static let cacheEnabled = "tonic.preferences.cacheEnabled"
         static let cacheLimit = "tonic.preferences.cacheLimitMB"
+        static let ignoreReduceMotion = "tonic.preferences.ignoreSystemReduceMotion"
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> Preferences {
@@ -64,12 +73,15 @@ public enum PreferencesStorage {
         // object(forKey:) 才能区分「没设过」和「设成 false」，不然默认值会被读成关
         let cacheEnabled = defaults.object(forKey: Key.cacheEnabled) as? Bool ?? true
         let cacheLimit = defaults.object(forKey: Key.cacheLimit) as? Int ?? 512
+        // 旧版本没有这个键：没设过时按「忽略系统减弱动态效果」处理（App 内默认开满动效）
+        let ignoreReduceMotion = defaults.object(forKey: Key.ignoreReduceMotion) as? Bool ?? true
         return Preferences(
             serverAddress: address,
             playbackMode: mode,
             recentSearches: searches,
             audioCacheEnabled: cacheEnabled,
-            audioCacheLimitMB: cacheLimit
+            audioCacheLimitMB: cacheLimit,
+            ignoreSystemReduceMotion: ignoreReduceMotion
         )
     }
 
@@ -79,5 +91,6 @@ public enum PreferencesStorage {
         defaults.set(preferences.recentSearches, forKey: Key.recentSearches)
         defaults.set(preferences.audioCacheEnabled, forKey: Key.cacheEnabled)
         defaults.set(preferences.audioCacheLimitMB, forKey: Key.cacheLimit)
+        defaults.set(preferences.ignoreSystemReduceMotion, forKey: Key.ignoreReduceMotion)
     }
 }

@@ -207,6 +207,18 @@ public final class AppSession {
         return "\(cacheStats.count) 首 · \(size)"
     }
 
+    // MARK: - 动效
+
+    /// 歌词动效是否忽略系统的「减弱动态效果」。
+    ///
+    /// 系统那个开关是给「全系统」用的，但本 App 的歌词波浪、卡拉OK 扫光、模糊层次
+    /// 都属于核心体验；开着「减弱动态效果」时这些会整体消失。所以在 App 内默认覆盖，
+    /// 想真正省电 / 防晃眼可以关掉。
+    public func setIgnoreSystemReduceMotion(_ ignored: Bool) {
+        preferences.ignoreSystemReduceMotion = ignored
+        PreferencesStorage.save(preferences)
+    }
+
     // MARK: - 播放模式
 
     public func setPlaybackMode(_ mode: PlaybackMode) {

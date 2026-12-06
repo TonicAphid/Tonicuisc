@@ -610,16 +610,18 @@ struct LyricsScroller: View {
         #endif
     }
 
-    /// 上下边缘渐隐蒙版，和 Apple Music 一样：顶部留出呼吸感，底部从约 2/3 处开始柔和淡出，
-    /// 不会在屏幕底边 / 悬浮按钮处硬生生切掉一截。
+    /// 上下边缘渐隐蒙版，和 Apple Music 一样：顶部留出呼吸感，底部从约 3/4 处开始柔和淡出。
+    ///
+    /// 以前底部 0.68 就开始压暗、0.97 才完全透明，再叠上远景行的透明度，
+    /// 屏幕下面两三句基本读不出来，看起来像被「遮挡」了。这里把可读区放到 0.80。
     private var edgeFade: some View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.10),
-                .init(color: .black, location: 0.68),
-                .init(color: .black.opacity(0.45), location: 0.85),
-                .init(color: .clear, location: 0.97)
+                .init(color: .black, location: 0.08),
+                .init(color: .black, location: 0.80),
+                .init(color: .black.opacity(0.55), location: 0.93),
+                .init(color: .clear, location: 1.0)
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -1278,27 +1280,31 @@ private struct LyricRowView: View {
         if row.isInterlude { return isCurrent ? 1 : 0.5 }
         if isCurrent { return 1.0 }
         if isBrowsing { return 0.96 }
-        return 0.90
+        // 远景行只做轻微缩小就够；以前缩到 0.90，配合下面的模糊会显得又小又糊
+        return 0.93
     }
 
     private var rowOpacity: Double {
         if row.isInterlude { return isCurrent ? 1 : 0 }
         if isCurrent { return 1 }
-        if isBrowsing { return 0.88 }
+        if isBrowsing { return 0.9 }
         // Apple Music：已唱过的行更快淡出让位，下面待唱的行保持柔和渐隐层次
         if relative < 0 {
-            return relative == -1 ? 0.38 : 0.18
+            return relative == -1 ? 0.42 : 0.20
         }
-        return max(0.22, 0.76 - 0.14 * Double(relative - 1))
+        // 下面这几行是给眼睛提前看下一句的，必须还能读出来：
+        // 以前每行掉 0.14 透明度，到第 4 行只剩 0.34，再叠上底部渐隐就糊成一片了。
+        return max(0.34, 0.82 - 0.10 * Double(relative - 1))
     }
 
     private var blurRadius: CGFloat {
         if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
         let dist = abs(relative)
+        // 模糊只做「远景」提示，不能压到看不清字：上限从 5.5 收到 3.2 / 2.4
         if relative < 0 {
-            return min(1.8 + 1.1 * CGFloat(dist - 1), 5.5)
+            return min(1.0 + 0.7 * CGFloat(dist - 1), 3.2)
         }
-        return min(1.3 + 1.0 * CGFloat(dist - 1), 5.5)
+        return min(0.6 + 0.45 * CGFloat(dist - 1), 2.4)
     }
 
     private var cascadeDelay: Double {

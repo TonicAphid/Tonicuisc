@@ -120,7 +120,7 @@ struct SettingsView: View {
     // MARK: - 播放
 
     private var playbackSection: some View {
-        Section("播放") {
+        Section {
             Picker(
                 "播放模式",
                 selection: Binding(
@@ -132,6 +132,19 @@ struct SettingsView: View {
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
                 }
             }
+
+            Toggle(
+                "忽略系统「减弱动态效果」",
+                isOn: Binding(
+                    get: { session.preferences.ignoreSystemReduceMotion },
+                    set: { session.setIgnoreSystemReduceMotion($0) }
+                )
+            )
+        } header: {
+            Text("播放")
+        } footer: {
+            Text("歌词的逐行波浪、卡拉OK 扫光、远景模糊和封面呼吸都靠动效实现；系统开着「减弱动态效果」时这些会被系统级关掉，勾上这一项就按 App 自己的设置走（默认勾选）。")
+                .font(.caption)
         }
     }
 

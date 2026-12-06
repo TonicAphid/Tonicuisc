@@ -249,7 +249,15 @@ private struct PressableButtonStyle: ButtonStyle {
 
 private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Binding var isLyricsDragging: Bool
+
+    /// 系统「减弱动态效果」和 App 内「忽略」开关合成后的实际值。
+    /// 只在歌词页做覆盖：系统开关是为省电 / 防晃眼设的，而歌词波浪、扫光、模糊层次
+    /// 是这个 App 的核心观感，被系统一并关掉就像功能坏了（设置里可以关掉这个覆盖）。
+    private var effectiveReduceMotion: Bool {
+        systemReduceMotion && !session.preferences.ignoreSystemReduceMotion
+    }
 
     var body: some View {
         if let song = session.player.current {
@@ -273,6 +281,7 @@ private struct LyricsPane: View {
                         player: session.player,
                         isDraggingLyrics: $isLyricsDragging
                     )
+                    .environment(\.accessibilityReduceMotion, effectiveReduceMotion)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
