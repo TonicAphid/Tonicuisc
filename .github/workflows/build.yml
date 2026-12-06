@@ -4,16 +4,21 @@ name: Build
 run-name: ${{ github.event.head_commit.message || github.ref_name }}
 
 on:
-  # 普通提交只跑 gate，不构建；只有「版本提交」/ tag / 手动触发才出包。
+  # 普通提交只跑 gate，不构建；出包靠下面任一条件：
+  #   - 提交标题以 v / release / 发版 / 发布 开头（数字随意，只当「请发版」的开关）
+  #   - 提交说明里带 [release]
+  #   - 推 tag（v*）
+  #   - 在 Actions 里手动触发
+  #
+  # 版本号 / 构建号都不再手写，取「构建开始的时间」（UTC+8）：
+  #   版本  2026.1206.2202  = 年.MMDD.HHMM
+  #   构建  202612062202    = 年MMDDHHMM
+  # 三段全是纯数字、无前导零，Apple 的 MARKETING_VERSION、Tauri / package.json 的 semver、
+  # Windows NSIS 的版本资源三方都能直接用。
   push:
     branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 发布标签（留空则用提交标题或 lab/win 里的版本号）
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -32,51 +37,68 @@ jobs:
     outputs:
       full: ${{ steps.check.outputs.full }}
       version: ${{ steps.check.outputs.version }}
+      build: ${{ steps.check.outputs.build }}
+      time: ${{ steps.check.outputs.time }}
+      sha: ${{ steps.check.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: 检查触发条件与版本号
+      - name: 检查触发条件并计算构建时间版本号
         id: check
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
           MESSAGE: ${{ github.event.head_commit.message }}
-          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
-          # 取提交标题第一行与去掉首尾空白后的手动输入
+          # 提交标题第一行（去掉首尾空白）
           title=$(printf '%s' "$MESSAGE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-          input_tag=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-          title_tag=$(printf '%s' "$title" | grep -oiE '^v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z' || true)
 
-          # 只认提交标题**最前面**的 vX.Y.Z / vX.Y.Zfix；
-          # 手动触发 / tag 一律全平台。
+          # 出完整包的条件：tag / 手动触发 / 标题以 v、release、发版、发布 开头 / 说明里带 [release]
           full=false
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ] || [ -n "$input_tag" ] || [ -n "$title_tag" ]; then
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$REF_TYPE" = "tag" ]; then
+            full=true
+          elif printf '%s' "$title" | grep -qiE '^(v[0-9]|release|发版|发布)'; then
+            full=true
+          elif printf '%s' "$MESSAGE" | grep -qiE '\[release\]'; then
             full=true
           fi
 
-          # 版本号优先级：tag > 手动输入 > 提交标题 > lab/win 的 tauri.conf.json
-          version=""
-          if [ "$REF_TYPE" = "tag" ]; then
-            version=$(printf '%s' "$REF_NAME" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV' || true)
-          elif [ -n "$input_tag" ]; then
-            version=$(printf '%s' "$input_tag" | grep -oiE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 | tr -d 'vV' || true)
-          elif [ -n "$title_tag" ]; then
-            version=$(printf '%s' "$title_tag" | sed -E 's/^v//; s/fix$//')
-          fi
-          if [ -z "$version" ]; then
-            version=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' \
-              lab/win/src-tauri/tauri.conf.json | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/' || true)
-          fi
-          [ -n "$version" ] || version="0.1.0"
+          # 版本号 = 构建时间（UTC+8）：2026.1206.2202（年.MMDD.HHMM）
+          # 构建号 = 202612062202（年MMDDHHMM）
+          now=$(TZ=Asia/Shanghai date '+%Y-%m-%dT%H:%M')
+          year=${now:0:4}
+          month=${now:5:2}
+          day=${now:8:2}
+          hour=${now:11:2}
+          minute=${now:14:2}
+          version="${year}.${month}${day}.${hour}${minute}"
+          build="${year}${month}${day}${hour}${minute}"
+          human=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')
+          sha=$(git rev-parse --short HEAD)
 
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "time=$human" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 构建信息"
+            echo ""
+            echo "- 触发：$EVENT（$REF_TYPE）"
+            echo "- 出完整包：$full"
+            echo "- 版本号：\`$version\`"
+            echo "- 构建号：\`$build\`"
+            echo "- 构建时间：$human（UTC+8）"
+            echo "- 提交：\`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           echo "完整构建: $full"
           echo "版本号  : $version"
+          echo "构建号  : $build"
+          echo "构建时间: $human"
 
   # ---------------------------------------------------------------- 1. Apple
   apple:
@@ -89,6 +111,8 @@ jobs:
     env:
       PROJECT: Tonicuisc.xcodeproj
       VERSION: ${{ needs.gate.outputs.version }}
+      # CFBundleVersion / 内部构建号：同样是构建时间戳
+      BUILD_NUMBER: ${{ needs.gate.outputs.build }}
     defaults:
       run:
         working-directory: lab/apple
@@ -127,7 +151,7 @@ jobs:
             -destination 'generic/platform=macOS' \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             MARKETING_VERSION="$VERSION" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             -quiet build
 
@@ -223,7 +247,7 @@ jobs:
               -sdk iphoneos \
               -derivedDataPath "$data" \
               MARKETING_VERSION="$VERSION" \
-              CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
               -quiet build || return 1
 
@@ -376,6 +400,10 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 生成 Release 说明要读历史提交和上一个 Release 的 tag
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/download-artifact@v8
         with:
@@ -383,53 +411,55 @@ jobs:
           merge-multiple: true
 
       - name: 计算标签与标题
-        id: version
+        id: meta
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          FALLBACK_VERSION: ${{ needs.gate.outputs.version }}
+          VERSION: ${{ needs.gate.outputs.version }}
         run: |
           set -euo pipefail
-
-          # 提交标题的第一行，作为 Release 标题
-          title=$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-          input_tag=$(printf '%s' "$INPUT_TAG" | tr -d '\r' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-          title_tag=$(printf '%s' "$title" | grep -oiE '^v[0-9]+\.[0-9]+(\.[0-9]+)?(fix)?' | head -n 1 | tr 'A-Z' 'a-z' || true)
-
-          # 与 gate 保持一致的优先级：tag > 手动输入 > 提交标题 > lab/win 的版本号
-          if [ "$REF_TYPE" = "tag" ]; then
-            tag="$REF_NAME"; source="推送的 tag"
-          elif [ -n "$input_tag" ]; then
-            tag="$input_tag"; source="手动输入"
-          elif [ -n "$title_tag" ]; then
-            tag="$title_tag"; source="提交标题"
-          else
-            tag="v${FALLBACK_VERSION}"; source="lab/win 的版本号"
-          fi
-
-          [ -n "$title" ] || title="Tonicuisc $tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "title=$title" >> "$GITHUB_OUTPUT"
-          echo "Release 标签: $tag（来源：$source）"
-          echo "Release 标题: $title"
+          # 标签就是版本号本身（构建时间）；标题带上项目名
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "title=Tonicuisc ${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release 标签: v${VERSION}"
 
       - name: 列出产物
         run: find dist -type f | sort
 
+      - name: 生成 Release 说明
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          BUILD: ${{ needs.gate.outputs.build }}
+          BUILD_TIME: ${{ needs.gate.outputs.time }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA_SHORT: ${{ needs.gate.outputs.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          DIST_DIR: dist
+          OUT: release-notes.md
+        run: |
+          set -euo pipefail
+
+          # 上一个 Release 的 tag：排掉本次这个（同一分钟重跑时它可能已经存在）
+          prev=$(git describe --tags --abbrev=0 --exclude "$TAG" HEAD 2>/dev/null || true)
+          echo "上一个版本: ${prev:-（无，按首个版本处理）}"
+
+          PREV_TAG="$prev" python3 .github/scripts/release_notes.py
+
+          echo "---- release-notes.md ----"
+          cat release-notes.md
+
       - name: 上传到 Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          TITLE: ${{ steps.version.outputs.title }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.title }}
         run: |
           set -euo pipefail
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE"
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
           else
-            gh release create "$TAG" --title "$TITLE" --generate-notes
+            gh release create "$TAG" --title "$TITLE" --notes-file release-notes.md
           fi
 
           mapfile -d '' assets < <(find dist -type f -print0)

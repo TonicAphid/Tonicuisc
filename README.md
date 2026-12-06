@@ -133,9 +133,11 @@ Tonicuisc/
 │   ├── free-frp-relay.md              # 无公网 IPv4 时的 ChmlFrp/OpenFrp 双栈穿透方案
 │   └── cloudflare-tunnel.md           # Cloudflare Tunnel 零开放端口穿透文档
 ├── redis/                             # 托管 Redis 二进制目录（按 win/ 与 linux/ 存放，首次启动自动填充）
-└── .github/workflows/
-    ├── server-ci.yml                  # 服务端编译检查、导入检查与 387 个 pytest 自动化测试
-    └── build.yml                      # Apple（macOS Universal + iOS/iPadOS）与 Windows（x64 + ARM64）构建发布
+└── .github/
+    ├── workflows/
+    │   ├── server-ci.yml              # 服务端编译检查、导入检查与 387 个 pytest 自动化测试
+    │   └── build.yml                  # Apple（macOS Universal + iOS/iPadOS）与 Windows（x64 + ARM64）构建发布
+    └── scripts/release_notes.py       # 按提交记录与构建产物自动写 Release 说明
 ```
 
 > [!NOTE]
@@ -549,7 +551,22 @@ flowchart LR
 | 工作流 | 触发条件 | 执行内容与策略 |
 | --- | --- | --- |
 | **`server-ci.yml`** | Push / PR / 手动 | 在 `ubuntu-latest`（Python `3.11`）上依次运行 `compileall` 字节码编译、`scripts/check_imports.py` 依赖检查与 `pytest` 全量测试（**392** 个用例） |
-| **`build.yml`** | `v*` Tag / 指定版本提交标题 / 手动 | 1. **Apple**（`macos-15`）：运行 `xcodegen` 与 **44** 个 `swift test` 单测，产出 macOS Universal DMG 及 iOS / iPadOS 未签名 IPA<br>2. **Windows**（`windows-latest`，Node 22 + Rust stable）：同时编译 **`x64`** 与 **`arm64`** 双架构安装包及便携单文件<br>3. **发布与清理**：Actions 已升级兼容 Node 24（`checkout@v7` / `setup-node@v7` / `upload-artifact@v7` / `download-artifact@v8`），并集成 `ophub/delete-releases-workflows@main` 自动仅保留最近 **3 个 Release** 与 **3 天内 Workflow 运行记录** |
+| **`build.yml`** | `v*` Tag / 提交标题以 `v`·`release`·`发版`·`发布` 开头 / 说明含 `[release]` / 手动 | 1. **Apple**（`macos-15`）：运行 `xcodegen` 与 **44** 个 `swift test` 单测，产出 macOS Universal DMG 及 iOS / iPadOS 未签名 IPA<br>2. **Windows**（`windows-latest`，Node 22 + Rust stable）：同时编译 **`x64`** 与 **`arm64`** 双架构安装包及便携单文件<br>3. **发布与清理**：Actions 已升级兼容 Node 24（`checkout@v7` / `setup-node@v7` / `upload-artifact@v7` / `download-artifact@v8`），并集成 `ophub/delete-releases-workflows@main` 自动仅保留最近 **3 个 Release** 与 **3 天内 Workflow 运行记录** |
+
+### 版本号与 Release 说明
+
+版本号不再手写：**`build.yml` 在构建开始时用 UTC+8 时间生成**，三段都是纯数字、无前导零，
+Apple 的 `MARKETING_VERSION`、Tauri / `package.json` 的 semver、Windows NSIS 的版本资源都能直接吃：
+
+| 名称 | 格式 | 示例 | 用途 |
+| --- | --- | --- | --- |
+| 版本号 | `年.MMDD.HHMM` | `2026.1206.2202` | App 内显示、`MARKETING_VERSION`、`tauri.conf.json`、Release 标签 `v2026.1206.2202` |
+| 构建号 | `年MMDDHHMM` | `202612062202` | `CURRENT_PROJECT_VERSION`（iOS / macOS 的 CFBundleVersion） |
+
+Release 说明由 [`.github/scripts/release_notes.py`](.github/scripts/release_notes.py) 自动生成：
+读上一个 Release 以来的提交（按修复 / 新增 / 优化 / 播放歌词 / 界面 / 构建 / 文档分类）、
+上一版对比链接、以及 `dist/` 里真实产物的体积，输出「本次更新 + 提交明细 + 下载表格 + 安装步骤」。
+同一个提交重复发版会得到不同版本号；同一分钟内重跑落在同一个 Release 上并覆盖资产。
 
 ### Release 发行产物清单
 
