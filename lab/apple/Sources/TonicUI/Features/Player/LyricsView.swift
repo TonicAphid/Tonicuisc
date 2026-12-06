@@ -405,7 +405,18 @@ struct LyricsScroller: View {
 
         // 波浪负责「一行接一行」的结构感：即使系统开了「减弱动态效果」也要保留，
         // 只走克制版（步进 ×0.65、临界阻尼不弹，见 `transitionTo` 的 `quiet` 参数）。
-        let shouldCascade = new != old && abs(new - old) <= 4
+        //
+        // 但波浪要么走得完才有意义：上一波浪还没落地、或者这一句本身只唱不到 1 秒
+        // （快歌 / 说唱），再叠一层级联会让下面几行被延迟反复「重新武装」、偏移累加，
+        // 最后被顶出屏幕消失、等慢下来又冒回来。这两种情况退回整块平滑弹簧，先跟上播放。
+        let rows = timeline.rows
+        let untilNextLine: TimeInterval = {
+            guard rows.indices.contains(new) else { return .infinity }
+            guard new + 1 < rows.count else { return .infinity }
+            return rows[new + 1].start - rows[new].start
+        }()
+        let hasRoomForWave = untilNextLine >= 1.0
+        let shouldCascade = !motion.isWaving && hasRoomForWave && new != old && abs(new - old) <= 4
         staggered = shouldCascade
         armStaggerReset()
         currentIndex = index
@@ -584,9 +595,10 @@ struct LyricsScroller: View {
             : (currentIndex ?? row.id)
 
         // 离得近的跳转带「一行接一行」的波浪；跳太远就整块弹簧平滑到位。
-        // 点选是用户主动操作，减弱动态效果时也保留级联（走克制版 `quiet`）。
+        // 点选是用户主动操作，减弱动态效果时也保留级联（走克制版 `quiet`）；
+        // 但上一波浪还在飞的时候不级联，免得偏移叠起来。
         let distance = abs(row.id - oldRef)
-        let shouldCascade = distance > 0 && distance <= 6
+        let shouldCascade = !motion.isWaving && distance > 0 && distance <= 6
         staggered = shouldCascade
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
@@ -713,6 +725,13 @@ private final class LyricsMotionEngine {
         return false
     }
 
+    /// 上一次的逐行波浪还没走完（还有延迟 / 回弹）。
+    ///
+    /// 快歌里换行可能比波浪还密：这时再叠一层级联，下面几行的延迟会被反复重新武装、
+    /// 偏移不断累加，表现就是「下面的歌词跟不上 → 被顶出屏幕消失 → 等慢下来又冒回来」。
+    /// 有波浪在飞时不要再级联，退回整块平滑弹簧。
+    var isWaving: Bool { !rowWaves.isEmpty }
+
     func waveOffset(for rowID: Int) -> CGFloat {
         rowWaves[rowID]?.offset ?? 0
     }
@@ -799,7 +818,10 @@ private final class LyricsMotionEngine {
             let rowDamping: Double = quiet ? 1.0 : min(0.84, max(0.72, dampingFraction - (clampedRank == 1 ? 0.06 : 0.03)))
 
             if var existing = rowWaves[id] {
-                existing.offset += delta
+                // 理论上不会叠出超过一行的偏移（上面的 `isWaving` 已经挡掉了），
+                // 这里再兜一道底：偏移最多到一行半的距离，绝不无限往下漂。
+                let limit = delta * 1.5
+                existing.offset = delta >= 0 ? min(existing.offset + delta, limit) : max(existing.offset + delta, limit)
                 existing.response = rowResponse
                 existing.dampingFraction = rowDamping
                 // 已经在高速运动的行（快节奏连切）保持连贯，不重新冻在半空
