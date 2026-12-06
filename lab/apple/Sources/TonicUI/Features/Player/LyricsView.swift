@@ -74,7 +74,17 @@ struct LyricsScroller: View {
     @State private var macDidEngage = false
     #endif
     @GestureState private var touching = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    /// App 内「忽略系统减弱动态效果」开关（设置 → 播放，默认开）。
+    private let ignoreSystemReduceMotion: Bool
+
+    /// 实际生效的「减弱动态效果」：系统开了、并且 App 内没忽略时才为 true。
+    ///
+    /// 系统的 `accessibilityReduceMotion` 是**只读**环境值，没法用 `.environment` 覆盖，
+    /// 所以在这里自己合成，再显式传给每一行。
+    private var reduceMotion: Bool {
+        systemReduceMotion && !ignoreSystemReduceMotion
+    }
 
     private static let anchorRatio: CGFloat = 0.22
     private static let sidePadding: CGFloat = 30
@@ -82,11 +92,13 @@ struct LyricsScroller: View {
     init(
         timeline: LyricsTimeline,
         player: AudioPlayer,
-        isDraggingLyrics: Binding<Bool> = .constant(false)
+        isDraggingLyrics: Binding<Bool> = .constant(false),
+        ignoreSystemReduceMotion: Bool = false
     ) {
         self.timeline = timeline
         self.player = player
         self._isDraggingLyrics = isDraggingLyrics
+        self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
     }
 
     /// 点击跳转后钉住的那一行。
@@ -260,6 +272,7 @@ struct LyricsScroller: View {
                     relative: relative,
                     isBrowsing: isBrowsing,
                     staggered: staggered,
+                    reduceMotion: reduceMotion,
                     player: player,
                     offset: timeline.offset,
                     onTap: { select(row) }
@@ -1174,12 +1187,14 @@ private struct LyricRowView: View {
     let relative: Int
     let isBrowsing: Bool
     let staggered: Bool
+    /// 合成后的「减弱动态效果」（系统开了且 App 内没忽略）。由 `LyricsScroller` 显式传下来：
+    /// 系统的 `accessibilityReduceMotion` 是只读环境值，覆盖不了。
+    let reduceMotion: Bool
     /// 传引用而不是传时间：这样只有「当前行」会订阅 `elapsed`，别的行不会被 0.25s 的进度叫醒。
     let player: AudioPlayer
     let offset: TimeInterval
     let onTap: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 手指按在这一行上（Apple Music：按下时整行垫一块圆角底色）。
     @State private var isPressed = false
 
@@ -1322,6 +1337,7 @@ extension LyricRowView: Equatable {
             && lhs.relative == rhs.relative
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.staggered == rhs.staggered
+            && lhs.reduceMotion == rhs.reduceMotion
             && lhs.player === rhs.player
             && lhs.offset == rhs.offset
     }
