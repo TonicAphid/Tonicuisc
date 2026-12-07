@@ -18,7 +18,7 @@ from ..storage import redis_runtime
 from ..web.sessions import SESSIONS
 from . import middleware as mw
 from .deps import get_auth, get_service
-from .routes import account, cache, discover, health, library, login, media, search, site, update
+from .routes import account, cache, discover, health, importer, library, login, media, search, site, update
 
 #: 网页会话多久清一次过期项（秒）。会话本身按 TTL 判过期，这里只是别让字典一直涨。
 SESSION_SWEEP_SECONDS = 10 * 60
@@ -106,12 +106,17 @@ async def lifespan(app: FastAPI):
             get_service().close_lyrics()
         except Exception:
             pass
+        # 导入任务也收掉：跑到一半的歌单导入不该拖住退出（已经写进歌单的歌曲不受影响）
+        try:
+            importer.reset_manager()
+        except Exception:
+            pass
         shutdown_thread_pool()
         redis_runtime.shutdown_redis()
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Tonicuisc API", version="1.0.0", description="酷我 音源代理", lifespan=lifespan)
+    app = FastAPI(title="Tonicuisc API", version="2026.1207.1858", description="酷我 音源代理", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -133,7 +138,7 @@ def create_app() -> FastAPI:
     app.middleware("http")(mw.auth_guard)
     app.middleware("http")(mw.web_session)
     app.middleware("http")(mw.access_log)
-    for module in (health, account, library, media, cache, search, update, login, discover):
+    for module in (health, account, library, media, cache, search, update, login, discover, importer):
         app.include_router(module.router)
     # 内置网页：/、/music、/music/api/session、/download/*
     # 静态文件走 404 处理器（不是兜底路由），这样「路径对、方法不对」还能正常回 405
