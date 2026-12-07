@@ -258,7 +258,9 @@ struct LibraryView: View {
     private var playlistRows: some View {
         ForEach(orderedPlaylists) { playlist in
             NavigationLink {
-                PlaylistDetailView(playlist: playlist)
+                PlaylistDetailView(playlist: playlist) {
+                    Task { await loadPlaylists() }
+                }
             } label: {
                 playlistRow(playlist)
             }

@@ -79,7 +79,7 @@ struct DeviceLoginSheet: View {
 
     private func awaiting(_ challenge: DeviceChallenge) -> some View {
         VStack(spacing: 16) {
-            Text("在浏览器里打开下面的地址，输入这个码并在网页上批准：")
+            Text("在浏览器里打开登录页，设备码已经帮你填好了；登录后在网页上批准这台设备：")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

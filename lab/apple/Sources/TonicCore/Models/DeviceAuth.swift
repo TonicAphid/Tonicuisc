@@ -44,9 +44,17 @@ public struct DeviceChallenge: Sendable, Equatable {
     }
 
     /// 浏览器里要打开的地址。
+    ///
+    /// 直接把设备码当 `?code=` 带过去：服务端的 `/login` 收到后会跳过「输入设备码」
+    /// 那一步，直接停在账号 / 密码表单上，少让用户在手机和电脑之间抄一遍码。
     public func loginURL(baseURL: URL) -> URL {
         let path = loginPath.hasPrefix("/") ? String(loginPath.dropFirst()) : loginPath
-        return baseURL.appending(path: path)
+        let base = baseURL.appending(path: path)
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base
+        }
+        components.queryItems = [URLQueryItem(name: "code", value: userCode)]
+        return components.url ?? base
     }
 
     /// `A1B1-C1D1` → `A1B1 C1D1`，读起来更顺。

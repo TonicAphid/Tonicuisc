@@ -172,6 +172,18 @@ struct PreferencesAndCodeTests {
         #expect(DeviceCodeGenerator.pollSecret() != DeviceCodeGenerator.pollSecret())
     }
 
+    @Test("设备码登录链接直接带 ?code=，省得在手机和电脑之间再抄一遍")
+    func loginURLCarriesCode() {
+        let challenge = DeviceChallenge(userCode: "A1B1-C1D1", pollSecret: "secret", expiresIn: 600)
+
+        let plain = challenge.loginURL(baseURL: URL(string: "http://192.168.1.10:8000")!)
+        #expect(plain.absoluteString == "http://192.168.1.10:8000/login?code=A1B1-C1D1")
+
+        // 服务器挂在子路径上时也要拼对
+        let nested = challenge.loginURL(baseURL: URL(string: "https://music.example.com/tonic")!)
+        #expect(nested.absoluteString == "https://music.example.com/tonic/login?code=A1B1-C1D1")
+    }
+
     @Test("置顶歌单：本机偏好落盘后还在")
     func pinnedPlaylistsPersist() {
         let suite = "tonic.tests.pinnedPlaylists"

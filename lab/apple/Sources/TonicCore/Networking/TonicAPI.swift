@@ -208,6 +208,11 @@ public struct TonicAPI: Sendable {
         try await client.deleteIgnoringResponse("/api/playlists/\(id)")
     }
 
+    /// 从歌单里移除一首歌。只删歌单条目，歌曲本身和别的歌单不受影响。
+    public func removeFromPlaylist(playlistID: String, songID: String) async throws {
+        try await client.deleteIgnoringResponse("/api/playlists/\(playlistID)/items/\(songID)")
+    }
+
     // MARK: - 导入歌单
 
     /// 从 QQ 音乐公开歌单导入：立即返回任务，用 `importJob(id:)` 轮询进度。
