@@ -14,13 +14,21 @@ struct LibraryView: View {
 
     @State private var playlists: [Playlist] = []
     @State private var playlistsPhase: Phase = .idle
-    @State private var showCreatePlaylist = false
+    @State private var activeSheet: Sheet?
 
     private enum Phase: Equatable {
         case idle
         case loading
         case loaded
         case failed(String)
+    }
+
+    /// 列表页能弹的面板。用一个枚举管：同一个视图上别挂两个 `.sheet`。
+    private enum Sheet: String, Identifiable, Equatable {
+        case createPlaylist
+        case importPlaylist
+
+        var id: String { rawValue }
     }
 
     /// 手写 init：`@State` 是 private 的，自动生成的逐成员初始化器会跟着变成 private，
@@ -46,10 +54,21 @@ struct LibraryView: View {
         .navigationTitle(AppSection.library.title)
         .tonicInlineTitle()
         .task { await refresh() }
-        .sheet(isPresented: $showCreatePlaylist) {
-            CreatePlaylistSheet { playlist in
-                playlists.insert(playlist, at: 0)
-                playlistsPhase = .loaded
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .createPlaylist:
+                CreatePlaylistSheet { playlist in
+                    playlists.insert(playlist, at: 0)
+                    playlistsPhase = .loaded
+                }
+            case .importPlaylist:
+                ImportPlaylistSheet()
+            }
+        }
+        // 导入是后台任务：面板关掉时它可能刚跑完，回来重新拉一遍歌单列表
+        .onChange(of: activeSheet) { _, sheet in
+            if sheet == nil {
+                Task { await loadPlaylists() }
             }
         }
         .onChange(of: session.isAuthenticated) { _, isAuthenticated in
@@ -107,7 +126,18 @@ struct LibraryView: View {
 
                 if session.isAuthenticated {
                     Button {
-                        showCreatePlaylist = true
+                        activeSheet = .importPlaylist
+                    } label: {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(TonicColor.accent)
+                    .accessibilityLabel("导入歌单")
+                    .help("从 QQ 音乐导入歌单")
+
+                    Button {
+                        activeSheet = .createPlaylist
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 13, weight: .semibold))
@@ -154,7 +184,7 @@ struct LibraryView: View {
                     compactHint(
                         symbol: "music.note.list",
                         title: "还没有创建歌单",
-                        message: "点右上角的「+」建一个，创建后会在这里显示。"
+                        message: "点右上角的「+」建一个；也可以点旁边的下载图标，从 QQ 音乐导入一张公开歌单。"
                     )
                 } else {
                     playlistRows

@@ -203,6 +203,41 @@ public struct TonicAPI: Sendable {
         )
     }
 
+    // MARK: - 导入歌单
+
+    /// 从 QQ 音乐公开歌单导入：立即返回任务，用 `importJob(id:)` 轮询进度。
+    ///
+    /// `url` 只接受 `y.qq.com` 的歌单分享链接或纯数字歌单 id（服务端会校验，
+    /// 私密歌单 / 不存在的歌单会变成任务失败，而不是这里抛错）。
+    public func importPlaylist(url: String, isPublic: Bool = false) async throws -> ImportJob {
+        let payload: ImportJobPayload = try await client.post(
+            "/api/import/qq",
+            body: ImportRequest(url: url, isPublic: isPublic)
+        )
+        return payload.job
+    }
+
+    /// 导入进度。`job.state` 进入终态（done / failed / cancelled）就不用再问了。
+    public func importJob(id: String) async throws -> ImportJob {
+        let payload: ImportJobPayload = try await client.get("/api/import/\(id)")
+        return payload.job
+    }
+
+    /// 最近的导入任务，最新的在前。
+    public func recentImports(limit: Int = 20) async throws -> [ImportJob] {
+        let payload: ImportListPayload = try await client.get(
+            "/api/import",
+            query: [URLQueryItem(name: "limit", value: String(limit))]
+        )
+        return payload.items
+    }
+
+    /// 取消导入；已经写进歌单的歌曲会留着（服务端刻意不删数据）。
+    public func cancelImport(id: String) async throws -> ImportJob {
+        let payload: ImportJobPayload = try await client.delete("/api/import/\(id)")
+        return payload.job
+    }
+
     // MARK: - 推荐与统计
 
     /// 推荐：服务端按全局收听热度随机打散，每次调用结果都不一样。
@@ -278,6 +313,17 @@ public struct TonicAPI: Sendable {
 
 private struct CoversRequest: Encodable {
     let ids: [String]
+}
+
+/// 导入任务请求体：`sources` 留空就是走服务端默认音源。
+private struct ImportRequest: Encodable {
+    let url: String
+    let isPublic: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case isPublic = "public"
+    }
 }
 
 private struct CoversPayload: Decodable {
