@@ -417,7 +417,7 @@ struct LyricsScroller: View {
             guard rows.indices.contains(new), new + 1 < rows.count else { return .infinity }
             return rows[new + 1].start - rows[new].start
         }()
-        let hasRoomForWave = untilNextLine >= 1.0
+        let hasRoomForWave = untilNextLine >= 1.2
         let stepped = hasRoomForWave && !motion.isAnimating && new != old && abs(new - old) <= 4
         staggered = stepped && !reduceMotion
         armStaggerReset()
@@ -430,7 +430,8 @@ struct LyricsScroller: View {
             oldIndex: old,
             newIndex: new,
             visibleRowIDs: visible,
-            stepped: stepped
+            stepped: stepped,
+            resetBrowse: true
         )
     }
 
@@ -595,10 +596,11 @@ struct LyricsScroller: View {
             ? nearestRowIndex(to: motion.scrollPosition, tops: tops)
             : (currentIndex ?? row.id)
 
-        // 离得近的跳转带「一行接一行」的波浪；跳太远就整块平滑到位。
-        // 上一段动画还在走时也整块走，保证绝不再叠。
+        // 离得近的跳转带「一行接一行」的波浪；跳太远（> 6 行）直接瞬移，
+        // 让几十行一起飞过屏幕反而更晕。上一段动画还在走时也整块走，保证绝不再叠。
         let distance = abs(row.id - oldRef)
-        let stepped = !motion.isAnimating && distance > 0 && distance <= 6
+        let farJump = distance > 6
+        let stepped = !farJump && !motion.isAnimating && distance > 0
         staggered = stepped && !reduceMotion
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
@@ -610,15 +612,22 @@ struct LyricsScroller: View {
         currentIndex = row.id
 
         let targetPos = tops[row.id]
-        let visible = visibleRowIDs(tops: tops, toPos: targetPos)
-        motion.transition(
-            to: targetPos,
-            oldIndex: oldRef,
-            newIndex: row.id,
-            visibleRowIDs: visible,
-            stepped: stepped,
-            duration: 0.40
-        )
+        if farJump {
+            // 瞬移：顺手把浏览偏移和未走完的动画一起清掉，落点就是被点的那一行
+            motion.reset(to: targetPos)
+        } else {
+            let visible = visibleRowIDs(tops: tops, toPos: targetPos)
+            motion.transition(
+                to: targetPos,
+                oldIndex: oldRef,
+                newIndex: row.id,
+                visibleRowIDs: visible,
+                stepped: stepped,
+                // 点选是「直接去这一句」，浏览时留下的拖动偏移必须一起收回来，
+                // 不然动画结束后整页还偏着（看上去就是点完「往下跳」了一截）。
+                resetBrowse: true
+            )
+        }
         // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
         // 那样高亮会先落回上一行、过一会儿再跳回来。
         player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) + 0.05, 0))
@@ -712,15 +721,14 @@ private final class LyricsMotionEngine {
     // MARK: 手感参数（只改这里）
 
     /// 一次换行，单行从旧位置走到新位置要多久（秒）。
-    static let moveDuration: Double = 0.40
-    /// 波浪：相邻两行启动的时间差（秒）。
-    static let waveStep: Double = 0.10
+    static let moveDuration: Double = 0.42
+    /// 波浪：相邻两行启动的时间差（秒）。太小看不出「一行一行」，
+    /// 太大又会把行距拉得太开，0.13 是能看出波纹又不至于脱节的位置。
+    static let waveStep: Double = 0.13
     /// 波浪最多排到第几行；再往下的行一起走，免得尾巴拖太长。
     static let waveMaxRank: Int = 6
     /// 每往后一行，动画时长再长一点，做出手风琴式的层次。
     static let waveRankDuration: Double = 0.012
-    /// 过冲强度：0 = 纯缓出（不回弹），1.1 ≈ 轻微回弹。
-    static let overshoot: Double = 1.1
 
     init() {
         now = Self.clock
@@ -892,12 +900,17 @@ private final class LyricsMotionEngine {
 
     // MARK: - 缓动
 
-    /// easeOutBack：末尾轻微过冲再回到 1，位移有弹性又不会超出目标太多。
+    /// easeInOutCubic：起步慢、中段快、收尾慢，**没有回弹**。
+    ///
+    /// 不能用 easeOut（起步就冲出去）：那样一行 80% 的路程都挤在前 0.1 秒里，
+    /// 看着就是「一瞬间弹上去」，波浪也显得生硬。这里要的是「慢慢升起来」。
     private static func ease(_ progress: Double) -> Double {
-        let c1 = overshoot
-        let c3 = c1 + 1
-        let q = progress - 1
-        return 1 + c3 * q * q * q + c1 * q * q
+        let p = min(max(progress, 0), 1)
+        if p < 0.5 {
+            return 4 * p * p * p
+        }
+        let q = -2 * p + 2
+        return 1 - q * q * q / 2
     }
 
     // MARK: - 帧循环
@@ -1135,7 +1148,9 @@ private struct LyricRowView: View {
             .opacity(rowOpacity)
             .blur(radius: blurRadius)
             // 缩放 / 透明度 / 模糊使用带轻微弹性的弹簧，并与每行位置的级联波浪保持同一节拍
-            .animation(.spring(response: 0.54, dampingFraction: 0.78).delay(cascadeDelay), value: relative)
+            // 缩放 / 透明度 / 模糊用的是和位置同一套缓动与节拍：
+            // 起步慢、收尾慢，配合每行的级联延迟做出「一行一行上来」的层次。
+            .animation(.easeInOut(duration: LyricsMotionEngine.moveDuration).delay(cascadeDelay), value: relative)
             .animation(.easeOut(duration: 0.28), value: isBrowsing)
             // 底色画在模糊 / 淡出之外：远处的行被压得很淡，按下去的反馈却要清清楚楚
             .background {
@@ -1333,12 +1348,12 @@ private struct LyricWordView: View {
                         .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
                         // 离开当前行时亮色整体淡出（而不是遮罩瞬间收回去）
                         .opacity(active ? 1 : 0)
-                        .animation(.easeOut(duration: 0.45), value: active)
+                        .animation(.easeInOut(duration: 0.35), value: active)
                 }
             }
             .scaleEffect(wordScale, anchor: .bottom)
             .offset(y: liftY)
-            .animation(.easeOut(duration: 0.45), value: active)
+            .animation(.easeInOut(duration: 0.35), value: active)
     }
 }
 
