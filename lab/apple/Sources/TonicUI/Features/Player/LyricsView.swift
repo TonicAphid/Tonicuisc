@@ -712,9 +712,9 @@ private final class LyricsMotionEngine {
     // MARK: 手感参数（只改这里）
 
     /// 一次换行，单行从旧位置走到新位置要多久（秒）。
-    static let moveDuration: Double = 0.34
+    static let moveDuration: Double = 0.40
     /// 波浪：相邻两行启动的时间差（秒）。
-    static let waveStep: Double = 0.09
+    static let waveStep: Double = 0.10
     /// 波浪最多排到第几行；再往下的行一起走，免得尾巴拖太长。
     static let waveMaxRank: Int = 6
     /// 每往后一行，动画时长再长一点，做出手风琴式的层次。
@@ -769,6 +769,10 @@ private final class LyricsMotionEngine {
         duration: Double = LyricsMotionEngine.moveDuration,
         resetBrowse: Bool = false
     ) {
+        // 帧循环停着的时候 `now` 停在「上一次动画结束的那一刻」，可能已经是几十秒前。
+        // 直接拿它当起点，第一帧算出来的进度就是 33 —— 整段动画被跳过，表现就是
+        // 「啪」地直接跳上去。所以每次开始新动画前先把时钟对到当下。
+        now = Self.clock
         let startedAt = now
         var next: [Int: RowLag] = [:]
         next.reserveCapacity(visibleRowIDs.count)
