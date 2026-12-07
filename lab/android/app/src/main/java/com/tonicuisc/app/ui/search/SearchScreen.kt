@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
  * 搜索页（对标 iOS `SearchView`）：关键字搜索 + 最近搜索 + 封面补齐 + 分页「加载更多」。
  */
 @Composable
-fun SearchScreen(onPlay: (Song) -> Unit) {
+fun SearchScreen(onPlay: (Song, List<Song>) -> Unit) {
     val app = LocalAppModel.current
     val scope = rememberCoroutineScope()
 
@@ -154,7 +154,7 @@ fun SearchScreen(onPlay: (Song) -> Unit) {
                     SongRow(
                         song = song,
                         liked = app.isLiked(song.id),
-                        onPlay = { onPlay(song) },
+                        onPlay = { onPlay(song, items) },
                         onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                     )
                 }

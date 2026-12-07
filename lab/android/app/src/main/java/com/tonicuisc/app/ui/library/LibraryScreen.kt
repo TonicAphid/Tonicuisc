@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
  * 喜欢 / 收藏 / 最近 三个列表 + 我创建的歌单；点歌单进入详情。
  */
 @Composable
-fun LibraryScreen(onPlay: (Song) -> Unit) {
+fun LibraryScreen(onPlay: (Song, List<Song>) -> Unit) {
     val app = LocalAppModel.current
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
 
@@ -180,7 +180,7 @@ fun LibraryScreen(onPlay: (Song) -> Unit) {
                         SongRow(
                             song = song,
                             liked = app.isLiked(song.id),
-                            onPlay = { onPlay(song) },
+                            onPlay = { onPlay(song, items) },
                             onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                         )
                     }
@@ -196,7 +196,7 @@ private fun PlaylistDetailScreen(
     playlistId: String,
     fallbackName: String,
     onBack: () -> Unit,
-    onPlay: (Song) -> Unit,
+    onPlay: (Song, List<Song>) -> Unit,
 ) {
     val app = LocalAppModel.current
     val scope = rememberCoroutineScope()
@@ -245,7 +245,7 @@ private fun PlaylistDetailScreen(
                     SongRow(
                         song = song,
                         liked = app.isLiked(song.id),
-                        onPlay = { onPlay(song) },
+                        onPlay = { onPlay(song, songs) },
                         onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                     )
                 }

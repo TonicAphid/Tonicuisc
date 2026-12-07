@@ -38,7 +38,7 @@ import com.tonicuisc.app.ui.components.SongRow
  * 不需要登录也能刷；点红心时才提示去登录。
  */
 @Composable
-fun DiscoverScreen(onPlay: (Song) -> Unit) {
+fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit) {
     val app = LocalAppModel.current
     var items by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -105,7 +105,7 @@ fun DiscoverScreen(onPlay: (Song) -> Unit) {
                     SongRow(
                         song = song,
                         liked = app.isLiked(song.id),
-                        onPlay = { onPlay(song) },
+                        onPlay = { onPlay(song, items) },
                         onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                     )
                 }

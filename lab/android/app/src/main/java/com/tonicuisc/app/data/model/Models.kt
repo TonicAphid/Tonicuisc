@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * 后端 `/api/*` 返回的领域模型。
+ * 后端 API 返回的领域模型。
  *
  * 字段与 iOS 端 TonicCore/Models 一一对应：iOS 的 `CodingKeys` 就是这里的 `@SerialName`。
  * 服务端偶尔会把数字写成字符串、或者把布尔写成 0/1，所以所有字段都给了默认值，

@@ -11,6 +11,8 @@ import com.tonicuisc.app.data.net.TonicApi
 import com.tonicuisc.app.data.store.CredentialStore
 import com.tonicuisc.app.data.store.PreferencesStore
 import com.tonicuisc.app.data.store.ServerAddress
+import com.tonicuisc.app.playback.AudioPlayer
+import com.tonicuisc.app.playback.PlaybackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +45,16 @@ class AppModel(context: Context) {
     var credentials: DeviceCredentials? by mutableStateOf(credentialStore.load())
         private set
 
+    /**
+     * 进程内唯一的播放器（ExoPlayer 由 media3 的 MediaSessionService 复用同一份）。
+     * AppModel 建好就把 API 和偏好注入进去，切服务器 / 登录后重新注入。
+     */
+    val player: AudioPlayer = AudioPlayer.get(appContext, api).also { player ->
+        player.setCacheEnabled(preferences.audioCacheEnabled)
+        player.setCacheLimitMb(preferences.audioCacheLimitMb)
+        player.setMode(PlaybackMode.fromRaw(preferences.playbackMode))
+    }
+
     var serverStatus: ServerStatus by mutableStateOf(ServerStatus.UNKNOWN)
         private set
 
@@ -70,6 +82,7 @@ class AppModel(context: Context) {
         serverAddress = normalized
         preferences.serverAddress = normalized
         api = TonicApi(normalized, credentials?.apiKey)
+        player.attachApi(api)
         serverStatus = ServerStatus.UNKNOWN
         librarySummary = null
         scope.launch { refreshServerStatus() }
@@ -88,6 +101,7 @@ class AppModel(context: Context) {
     fun updateCredentials(newCredentials: DeviceCredentials?) {
         credentials = newCredentials
         api = TonicApi(serverAddress, newCredentials?.apiKey)
+        player.attachApi(api)
         if (newCredentials == null) {
             credentialStore.clear()
             librarySummary = null
@@ -153,14 +167,17 @@ class AppModel(context: Context) {
 
     fun setCacheEnabled(enabled: Boolean) {
         preferences.audioCacheEnabled = enabled
+        player.setCacheEnabled(enabled)
     }
 
     fun setCacheLimitMb(megabytes: Int) {
         preferences.audioCacheLimitMb = megabytes
+        player.setCacheLimitMb(megabytes)
     }
 
     fun setPlaybackMode(raw: String) {
         preferences.playbackMode = raw
+        player.setMode(PlaybackMode.fromRaw(raw))
     }
 
     fun setIgnoreSystemReduceMotion(ignored: Boolean) {
