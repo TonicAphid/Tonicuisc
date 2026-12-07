@@ -99,8 +99,9 @@ data class Playlist(
     @SerialName("public") val isPublic: Boolean = false,
     @SerialName("mine") val isMine: Boolean = false,
     val count: Int = 0,
-    @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null,
+    /** Unix 时间戳（秒，浮点），服务端存的是 `time.time()`。 */
+    @SerialName("created_at") val createdAt: Double? = null,
+    @SerialName("updated_at") val updatedAt: Double? = null,
     val items: List<Song> = emptyList(),
 )
 
@@ -116,8 +117,9 @@ data class AccountProfile(
     @SerialName("device_name") val deviceName: String? = null,
     val username: String? = null,
     @SerialName("user_id") val userId: String? = null,
-    @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("last_seen") val lastSeen: String? = null,
+    /** Unix 时间戳（秒，浮点）——服务端存的是 `time.time()`，不是 ISO 字符串。 */
+    @SerialName("created_at") val createdAt: Double? = null,
+    @SerialName("last_seen") val lastSeen: Double? = null,
 )
 
 @Serializable
@@ -125,8 +127,9 @@ data class DeviceInfo(
     val id: String = "",
     val name: String = "",
     val username: String? = null,
-    @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("last_seen") val lastSeen: String? = null,
+    /** Unix 时间戳（秒，浮点），和 iOS 的 `tonicDate` 一样兼容数字形式。 */
+    @SerialName("created_at") val createdAt: Double? = null,
+    @SerialName("last_seen") val lastSeen: Double? = null,
     val revoked: Boolean = false,
     val current: Boolean = false,
     val blocked: Boolean = false,

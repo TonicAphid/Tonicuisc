@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,6 +25,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +35,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.tonicuisc.app.data.model.LibraryKind
 import com.tonicuisc.app.data.model.Song
@@ -39,12 +46,16 @@ import com.tonicuisc.app.ui.components.SongRow
 import kotlinx.coroutines.launch
 
 /**
- * 搜索页（对标 iOS `SearchView`）：关键字搜索 + 最近搜索 + 封面补齐 + 分页「加载更多」。
+ * 搜索页（对标 iOS `SearchView`）：关键字搜索 + 最近搜索 + 封面补齐 + 分页自动续页。
+ *
+ * [onClose] 非空时右上角显示关闭按钮（从发现页以覆盖层打开时使用）。
  */
 @Composable
-fun SearchScreen(onPlay: (Song, List<Song>) -> Unit) {
+fun SearchScreen(onPlay: (Song, List<Song>) -> Unit, onClose: (() -> Unit)? = null) {
     val app = LocalAppModel.current
     val scope = rememberCoroutineScope()
+    val playerState by app.player.state.collectAsState()
+    val keyboard = LocalSoftwareKeyboardController.current
 
     var keyword by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -90,9 +101,26 @@ fun SearchScreen(onPlay: (Song, List<Song>) -> Unit) {
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 placeholder = { Text("搜歌名 / 歌手 / 专辑") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboard?.hide()
+                        load(0, append = false)
+                    },
+                ),
             )
-            IconButton(onClick = { load(0, append = false) }) {
+            IconButton(
+                onClick = {
+                    keyboard?.hide()
+                    load(0, append = false)
+                },
+            ) {
                 Icon(Icons.Filled.Search, contentDescription = "搜索")
+            }
+            if (onClose != null) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "关闭搜索")
+                }
             }
         }
 
@@ -154,12 +182,18 @@ fun SearchScreen(onPlay: (Song, List<Song>) -> Unit) {
                     SongRow(
                         song = song,
                         liked = app.isLiked(song.id),
+                        isCurrent = playerState.current?.id == song.id,
+                        isPlaying = playerState.isPlaying,
                         onPlay = { onPlay(song, items) },
                         onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                     )
                 }
                 if (hasMore) {
-                    item {
+                    item(key = "load-more") {
+                        // 滚到页脚自动续页（对标 iOS `onAppear { loadMore() }`）
+                        LaunchedEffect(items.size, hasMore) {
+                            if (!loading) load(items.size, append = true)
+                        }
                         Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                             TextButton(onClick = { load(items.size, append = true) }) {
                                 Text(if (loading) "加载中…" else "加载更多")

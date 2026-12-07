@@ -1,25 +1,28 @@
 package com.tonicuisc.app.ui.profile
 
+import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,55 +31,72 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.tonicuisc.app.BuildConfig
-import com.tonicuisc.app.data.model.DeviceInfo
 import com.tonicuisc.app.data.model.ListenHeatmap
-import com.tonicuisc.app.data.store.ServerAddress
-import com.tonicuisc.app.session.ServerStatus
 import com.tonicuisc.app.ui.LocalAppModel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+
+private const val HEATMAP_DAYS = 200
 
 /**
- * 「我的」（对标 iOS `ProfileView` + `SettingsView` 的基础部分）。
+ * 「我的」（对标 iOS `ProfileView`）：只放账号与听歌数据。
  *
- * 第一版包含：服务器地址与连接状态、设备码登录 / 退出、缓存设置、动效覆盖开关、版本信息。
- * 听歌热力图、设备列表随后接入。
+ * 服务器、播放模式、设备、关于全部挪到 [SettingsScreen]（右上角齿轮进入）。
  */
 @Composable
-fun ProfileScreen() {
+fun ProfileScreen(onOpenSettings: () -> Unit) {
     val app = LocalAppModel.current
-    val scope = rememberCoroutineScope()
-    var addressDraft by remember { mutableStateOf(ServerAddress.display(app.serverAddress)) }
-    var addressError by remember { mutableStateOf<String?>(null) }
+    val playerState by app.player.state.collectAsState()
     var showLogin by remember { mutableStateOf(false) }
     var heatmap by remember { mutableStateOf<ListenHeatmap?>(null) }
-    var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
-    var cacheText by remember { mutableStateOf("统计中…") }
+    var heatmapError by remember { mutableStateOf<String?>(null) }
+    var heatmapLoading by remember { mutableStateOf(false) }
 
-    LaunchedEffect(app.serverAddress) {
-        addressDraft = ServerAddress.display(app.serverAddress)
+    suspend fun loadHeatmap(silent: Boolean = false) {
+        if (!app.isAuthenticated) {
+            heatmap = null
+            heatmapError = null
+            return
+        }
+        if (!silent || heatmap == null) heatmapLoading = true
+        runCatching { app.api.listenHeatmap(HEATMAP_DAYS) }
+            .onSuccess {
+                heatmap = it
+                heatmapError = null
+            }
+            .onFailure { error ->
+                // 轮询失败不把已有数据换成错误页
+                if (!silent || heatmap == null) {
+                    heatmapError = error.message ?: "加载失败"
+                }
+            }
+        heatmapLoading = false
     }
 
-    // 登录后拉「听歌热力图 + 设备列表」；退出登录清空
-    LaunchedEffect(app.isAuthenticated, app.serverAddress) {
+    LaunchedEffect(app.isAuthenticated) {
         if (app.isAuthenticated) {
-            heatmap = runCatching { app.api.listenHeatmap(180) }.getOrNull()
-            devices = runCatching { app.api.devices() }.getOrDefault(emptyList())
+            app.refreshAccount()
+            loadHeatmap()
         } else {
             heatmap = null
-            devices = emptyList()
+            heatmapError = null
         }
     }
 
-    // 本机缓存统计（异步，首帧先显示省略号）
-    LaunchedEffect(Unit) {
-        val (count, bytes) = app.player.cacheStats()
-        cacheText = "${count} 首 · ${bytes / 1024 / 1024} MB"
+    // 播放中每 10 秒静默刷一次：播放端每 20 秒上报，看着接近实时。
+    LaunchedEffect(app.isAuthenticated, playerState.isPlaying) {
+        if (!app.isAuthenticated || !playerState.isPlaying) return@LaunchedEffect
+        while (true) {
+            delay(10_000)
+            loadHeatmap(silent = true)
+        }
     }
 
     if (showLogin) {
@@ -88,254 +108,273 @@ fun ProfileScreen() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("我的", style = MaterialTheme.typography.headlineMedium)
-
-        // ---------------------------------------------------------- 服务器
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("服务器", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = addressDraft,
-                onValueChange = {
-                    addressDraft = it
-                    addressError = null
-                },
-                label = { Text("地址（如 192.168.1.10:8000）") },
-                singleLine = true,
-                isError = addressError != null,
-                modifier = Modifier.fillMaxWidth(),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "我的",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f),
             )
-            addressError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = {
-                        if (app.applyServerAddress(addressDraft)) {
-                            addressError = null
-                            addressDraft = ServerAddress.display(app.serverAddress)
-                        } else {
-                            addressError = "地址格式不对，示例：192.168.1.10:8000"
-                        }
-                    },
-                ) { Text("应用") }
-                TextButton(onClick = { app.refreshServerStatus() }) { Text("测试连接") }
-                Text(
-                    text = when (app.serverStatus) {
-                        ServerStatus.ONLINE -> "已连接"
-                        ServerStatus.OFFLINE -> "连不上"
-                        ServerStatus.CHECKING -> "正在连接…"
-                        ServerStatus.UNKNOWN -> "未检测"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = when (app.serverStatus) {
-                        ServerStatus.ONLINE -> MaterialTheme.colorScheme.primary
-                        ServerStatus.OFFLINE -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = "设置")
             }
         }
 
-        HorizontalDivider()
+        AccountCard(onLogin = { showLogin = true })
 
-        // ---------------------------------------------------------- 账号
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("账号", style = MaterialTheme.typography.titleMedium)
-            if (app.isAuthenticated) {
-                Text(app.credentials?.username ?: "已登录设备")
-                Text(
-                    "设备 ID：${app.credentials?.deviceId.orEmpty().take(12)}…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TextButton(onClick = { app.signOut() }) { Text("退出登录") }
-            } else {
-                Text(
-                    "登录后可以同步喜欢 / 收藏 / 播放历史。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = { showLogin = true }) { Text("设备码登录") }
-            }
-        }
+        HeatmapCard(
+            heatmap = heatmap,
+            error = heatmapError,
+            loading = heatmapLoading,
+            authenticated = app.isAuthenticated,
+            onRetry = { loadHeatmap() },
+        )
+    }
+}
 
-        HorizontalDivider()
+@Composable
+private fun AccountCard(onLogin: () -> Unit) {
+    val app = LocalAppModel.current
+    val authenticated = app.isAuthenticated
+    val displayName = when {
+        !authenticated -> "未登录"
+        else -> listOfNotNull(app.account?.username, app.credentials?.username)
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?: "Tonicuisc 用户"
+    }
+    val deviceName = app.account?.deviceName?.takeIf { it.isNotBlank() }
+        ?: "${Build.MODEL}（Android）"
 
-        // ---------------------------------------------------------- 设置
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("设置", style = MaterialTheme.typography.titleMedium)
-            SettingSwitch(
-                title = "边听边存",
-                subtitle = "本机存一份，断网也能听；同时让服务端也缓存一份。",
-                checked = app.preferences.audioCacheEnabled,
-                onCheckedChange = { app.setCacheEnabled(it) },
-            )
-            SettingSwitch(
-                title = "忽略系统「减弱动态效果」",
-                subtitle = "歌词波浪、逐字扫光靠动效实现；开着这一项时按 App 自己的设置走。",
-                checked = app.preferences.ignoreSystemReduceMotion,
-                onCheckedChange = { app.setIgnoreSystemReduceMotion(it) },
-            )
-            // 播放模式：和 iOS 一样按「顺序 → 列表循环 → 单曲循环 → 随机」轮换
-            val playbackMode = app.player.state.collectAsState().value.mode
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("播放模式", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        playbackMode.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        app.player.cycleMode()
-                        app.setPlaybackMode(app.player.state.value.mode.name)
-                    },
-                ) { Text("切换") }
-            }
-
-            // 缓存上限：和 iOS 的 4 个档位一致
-            Text("缓存上限", style = MaterialTheme.typography.bodyLarge)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            ),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                listOf(256, 512, 1024, 2048).forEach { megabytes ->
-                    FilterChip(
-                        selected = app.preferences.audioCacheLimitMb == megabytes,
-                        onClick = { app.setCacheLimitMb(megabytes) },
-                        label = { Text("$megabytes MB") },
+                if (authenticated) {
+                    Text(
+                        displayName.take(1).uppercase(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
                     )
                 }
             }
-            Text(
-                "版本 ${BuildConfig.VERSION_NAME}（Android）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (app.isAuthenticated) {
-            HorizontalDivider()
-
-            // ---------------------------------------------------------- 听歌统计
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("听歌统计", style = MaterialTheme.typography.titleMedium)
-                val stats = heatmap
-                if (stats == null) {
-                    Text(
-                        "正在加载…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    ListeningHeatmapView(stats)
-                }
-            }
-
-            HorizontalDivider()
-
-            // ---------------------------------------------------------- 设备
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("设备", style = MaterialTheme.typography.titleMedium)
-                if (devices.isEmpty()) {
-                    Text(
-                        "没有其它设备",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    devices.forEach { device ->
-                        DeviceRow(
-                            device = device,
-                            onRevoke = {
-                                scope.launch {
-                                    runCatching { app.api.revokeDevice(device.id) }
-                                    devices = runCatching { app.api.devices() }.getOrDefault(devices)
-                                }
-                            },
-                        )
-                    }
-                }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    displayName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (authenticated) "已同步喜欢、收藏和播放历史" else "登录后同步喜欢、收藏和播放历史",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
-        HorizontalDivider()
-
-        // ---------------------------------------------------------- 缓存
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("缓存", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "本机已缓存 $cacheText",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            val (count, bytes) = app.player.cacheStats()
-                            cacheText = "${count} 首 · ${bytes / 1024 / 1024} MB"
-                        }
-                    },
-                ) { Text("刷新") }
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            app.player.clearCache()
-                            cacheText = "0 首 · 0 MB"
-                        }
-                    },
-                ) { Text("清除缓存") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (authenticated) {
+                InfoPill(deviceName)
+                app.account?.createdAt?.takeIf { it > 0 }?.let { InfoPill("加入于 ${formatEpochDate(it)}") }
             }
+        }
+
+        if (authenticated) {
+            OutlinedButton(
+                onClick = { app.signOut() },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("退出登录") }
+        } else {
+            Button(
+                onClick = onLogin,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("设备码登录") }
         }
     }
 }
 
 @Composable
-private fun DeviceRow(device: DeviceInfo, onRevoke: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(device.name.ifBlank { device.id.take(12) }, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                buildString {
-                    append(device.lastSeen ?: "从未活跃")
-                    if (device.current) append(" · 本机")
-                    if (device.blocked) append(" · 未绑定账户")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (!device.current) {
-            TextButton(onClick = onRevoke) { Text("吊销") }
-        }
-    }
+private fun InfoPill(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
 }
 
 @Composable
-private fun SettingSwitch(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun HeatmapCard(
+    heatmap: ListenHeatmap?,
+    error: String?,
+    loading: Boolean,
+    authenticated: Boolean,
+    onRetry: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                subtitle,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("听歌热力图", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    heatmapSubtitle(heatmap, authenticated, error),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+
+        when {
+            !authenticated -> Text(
+                "配对设备后，这里会显示你每天的听歌时长。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            heatmap != null -> {
+                StatsRow(heatmap)
+                ListeningHeatmapView(heatmap)
+                Text(
+                    "累计按账户统计，包含其他已登录客户端；播放中约每 20 秒同步一次。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRetry) { Text("重试") }
+            }
+
+            else -> Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+@Composable
+private fun StatsRow(heatmap: ListenHeatmap) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StatTile("总时长", formatDuration(heatmap.totalSeconds), Modifier.weight(1f))
+        StatTile("今天", formatDuration(todaySeconds(heatmap)), Modifier.weight(1f))
+        StatTile("连续", "${heatmap.streakDays} 天", Modifier.weight(1f))
+        StatTile("单日最多", formatDuration(heatmap.peakSeconds), Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun StatTile(title: String, value: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+private fun heatmapSubtitle(heatmap: ListenHeatmap?, authenticated: Boolean, error: String?): String {
+    if (!authenticated) return "登录后开始记录"
+    if (heatmap != null) {
+        val listenedDays = heatmap.items.count { it.seconds > 0 }
+        return "$listenedDays 天有记录 · 单日最多 ${formatDuration(heatmap.peakSeconds)}"
+    }
+    if (error != null) return "加载失败"
+    return "正在加载…"
+}
+
+/** 今天已经听了多久：用本机日期去对服务端的 `yyyyMMdd`。 */
+private fun todaySeconds(heatmap: ListenHeatmap): Int {
+    val today = java.time.LocalDate.now()
+    val key = "%04d%02d%02d".format(today.year, today.monthValue, today.dayOfMonth)
+    return heatmap.items.firstOrNull { it.date == key }?.seconds ?: 0
+}
+
+/** Unix 秒 → 本地日期（`2026-01-31`）。 */
+private fun formatEpochDate(seconds: Double): String =
+    java.time.Instant.ofEpochSecond(seconds.toLong())
+        .atZone(java.time.ZoneId.systemDefault())
+        .toLocalDate()
+        .toString()
+
+private fun formatDuration(seconds: Int): String {
+    if (seconds <= 0) return "0"
+    if (seconds >= 3600) {
+        val hours = seconds / 3600.0
+        return if (hours >= 10) "%.0f 小时".format(hours) else "%.1f 小时".format(hours)
+    }
+    return "${maxOf(1, seconds / 60)} 分钟"
 }

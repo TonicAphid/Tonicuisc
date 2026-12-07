@@ -10,14 +10,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,11 +39,12 @@ import com.tonicuisc.app.ui.components.SongRow
 /**
  * 发现页（对标 iOS `DiscoverView`）：服务端全局热度随机打散，每次刷新都不一样。
  *
- * 不需要登录也能刷；点红心时才提示去登录。
+ * 不需要登录也能刷；点红心时才提示去登录。搜索入口收在右上角。
  */
 @Composable
-fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit) {
+fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit, onOpenSearch: () -> Unit) {
     val app = LocalAppModel.current
+    val playerState by app.player.state.collectAsState()
     var items by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -65,7 +70,7 @@ fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -76,24 +81,47 @@ fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            IconButton(onClick = onOpenSearch) {
+                Icon(Icons.Filled.Search, contentDescription = "搜索")
+            }
             IconButton(onClick = { reload++ }) {
                 Icon(Icons.Filled.Refresh, contentDescription = "换一批")
             }
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "推荐歌曲",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (items.isNotEmpty()) {
+                TextButton(onClick = { onPlay(items.first(), items) }) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Text("播放全部")
+                }
+            }
+        }
+
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
 
-            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            error != null && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
                     Text(
-                        "检查一下「我的」里的服务器地址和网络",
+                        "检查一下「设置」里的服务器地址和网络",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = { reload++ }) { Text("重试") }
                 }
             }
 
@@ -105,6 +133,8 @@ fun DiscoverScreen(onPlay: (Song, List<Song>) -> Unit) {
                     SongRow(
                         song = song,
                         liked = app.isLiked(song.id),
+                        isCurrent = playerState.current?.id == song.id,
+                        isPlaying = playerState.isPlaying,
                         onPlay = { onPlay(song, items) },
                         onToggleLike = { app.toggle(LibraryKind.LIKE, song.id) },
                     )

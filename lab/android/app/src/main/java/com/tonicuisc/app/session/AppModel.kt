@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.tonicuisc.app.data.model.AccountProfile
 import com.tonicuisc.app.data.model.DeviceCredentials
+import com.tonicuisc.app.data.model.DeviceInfo
 import com.tonicuisc.app.data.model.LibraryKind
 import com.tonicuisc.app.data.model.LibrarySummary
+import com.tonicuisc.app.data.net.ApiException
 import com.tonicuisc.app.data.net.TonicApi
 import com.tonicuisc.app.data.store.CredentialStore
 import com.tonicuisc.app.data.store.PreferencesStore
@@ -61,6 +64,14 @@ class AppModel(context: Context) {
     var librarySummary: LibrarySummary? by mutableStateOf(null)
         private set
 
+    /** `/api/me`：当前账户与本设备信息（头像首字母、设备名、加入日期用）。 */
+    var account: AccountProfile? by mutableStateOf(null)
+        private set
+
+    /** `/api/devices`：账户下的所有设备（设置页的管理列表用）。 */
+    var devices: List<DeviceInfo> by mutableStateOf(emptyList())
+        private set
+
     /** 最近搜索：从偏好里读一份到 Compose 状态里，改完立刻能重组。 */
     var recentSearches: List<String> by mutableStateOf(preferences.recentSearches)
         private set
@@ -72,6 +83,7 @@ class AppModel(context: Context) {
 
     init {
         scope.launch { refreshServerStatus() }
+        if (isAuthenticated) scope.launch { refreshAccount() }
     }
 
     // ------------------------------------------------------------ 服务器
@@ -85,7 +97,10 @@ class AppModel(context: Context) {
         player.attachApi(api)
         serverStatus = ServerStatus.UNKNOWN
         librarySummary = null
+        account = null
+        devices = emptyList()
         scope.launch { refreshServerStatus() }
+        if (isAuthenticated) scope.launch { refreshAccount() }
         return true
     }
 
@@ -105,13 +120,43 @@ class AppModel(context: Context) {
         if (newCredentials == null) {
             credentialStore.clear()
             librarySummary = null
+            account = null
+            devices = emptyList()
         } else {
             credentialStore.save(newCredentials)
             scope.launch { refreshLibrary() }
+            scope.launch { refreshAccount() }
         }
     }
 
     fun signOut() = updateCredentials(null)
+
+    /**
+     * 拉当前账户 + 设备列表，并顺手刷新资料库摘要。
+     *
+     * 401/403 说明本机密钥已经被吊销（服务端换库、在别处退出）：直接清凭证，
+     * 免得每个页面都卡在「设备未授权」。
+     */
+    suspend fun refreshAccount() {
+        if (!isAuthenticated) {
+            account = null
+            devices = emptyList()
+            return
+        }
+        try {
+            account = api.profile()
+            devices = api.devices()
+            runCatching { api.librarySummary() }.onSuccess { librarySummary = it }
+        } catch (error: ApiException) {
+            if (error.isUnauthorized) {
+                signOut()
+            } else {
+                lastError = error.message
+            }
+        } catch (error: Exception) {
+            lastError = error.message
+        }
+    }
 
     // ------------------------------------------------------------ 资料库
 

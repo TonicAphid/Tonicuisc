@@ -20,14 +20,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.tonicuisc.app.data.model.ListenHeatmap
-import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+
+/** 服务端返回的日期 key 是 `yyyyMMdd`（无分隔符），这里统一格式化，避免跨时区/格式错位。 */
+private val HEATMAP_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
 
 /**
  * 听歌热力图（对标 iOS `ListeningHeatmapView`）：GitHub 贡献图那种「每天一格」。
  *
- * 数据来自 `/api/stats/heatmap`：`items[i].date` 是 `YYYY-MM-DD`，`seconds` 是当天累计听歌秒数。
+ * 数据来自 `/api/stats/heatmap`：`items[i].date` 是 `yyyyMMdd`，`seconds` 是当天累计听歌秒数。
  * 格子的深浅按峰值分 5 档；星期一行在上、依次往下排，横向按周滚动。
  */
 @Composable
@@ -65,7 +68,7 @@ fun ListeningHeatmapView(heatmap: ListenHeatmap, modifier: Modifier = Modifier) 
                         val seconds = when {
                             date.isAfter(today) -> -1
                             date.isBefore(first) -> -1
-                            else -> byDate[date.toString()] ?: 0
+                            else -> byDate[HEATMAP_DATE_FORMAT.format(date)] ?: 0
                         }
                         HeatCell(seconds = seconds, peak = peak)
                     }

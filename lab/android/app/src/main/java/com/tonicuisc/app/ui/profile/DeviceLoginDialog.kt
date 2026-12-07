@@ -2,6 +2,7 @@ package com.tonicuisc.app.ui.profile
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,7 +61,7 @@ fun DeviceLoginDialog(onDismiss: () -> Unit) {
         val handshake = DeviceHandshake(
             userCode = generateUserCode(),
             pollSecret = generatePollSecret(),
-            name = "Android",
+            name = "${Build.MODEL}（Android）",
             deviceId = app.credentials?.deviceId,
         )
         // 注意：不要在 runCatching/onFailure 这类内联 lambda 里 break ——

@@ -1,5 +1,7 @@
 package com.tonicuisc.app.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -32,13 +33,14 @@ import com.tonicuisc.app.ui.library.LibraryScreen
 import com.tonicuisc.app.ui.player.MiniPlayerBar
 import com.tonicuisc.app.ui.player.NowPlayingScreen
 import com.tonicuisc.app.ui.profile.ProfileScreen
+import com.tonicuisc.app.ui.profile.SettingsScreen
 import com.tonicuisc.app.ui.search.SearchScreen
 
 /**
- * App 外壳（对标 iOS `AppShell`）：底部四个标签 + 迷你播放条 + 全屏播放页 + 全局错误提示。
+ * App 外壳（对标 iOS `AppShell`）：底部三个标签 + 迷你播放条 + 全屏播放页 + 全局错误提示。
  *
- * 全屏播放页暂时用状态覆盖（不做导航栈）：iOS 端也是一个全屏弹层，Android 上
- * 等页面多了再换成 Navigation 的模态路由。
+ * 搜索不再占一个 tab：从发现页右上角打开，以全屏覆盖层的形式呈现。
+ * 全屏播放页 / 搜索 / 设置都用状态覆盖（不做导航栈），系统返回键逐层关闭。
  */
 @Composable
 fun AppRoot() {
@@ -46,6 +48,8 @@ fun AppRoot() {
     val playerState by app.player.state.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(app.lastError) {
@@ -56,8 +60,30 @@ fun AppRoot() {
         }
     }
 
+    BackHandler(enabled = showNowPlaying || showSearch || showSettings) {
+        when {
+            showNowPlaying -> showNowPlaying = false
+            showSearch -> showSearch = false
+            showSettings -> showSettings = false
+        }
+    }
+
     if (showNowPlaying) {
         NowPlayingScreen(onClose = { showNowPlaying = false })
+        return
+    }
+
+    if (showSearch) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            SearchScreen(
+                onPlay = { song, songs -> app.player.playSong(song, songs) },
+                onClose = { showSearch = false },
+            )
+        }
         return
     }
 
@@ -71,29 +97,24 @@ fun AppRoot() {
                     onOpen = { showNowPlaying = true },
                     onToggle = { app.player.toggle() },
                     onNext = { app.player.next() },
+                    onPrevious = { app.player.previous() },
                 )
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     NavigationBarItem(
                         selected = tab == 0,
-                        onClick = { tab = 0 },
+                        onClick = { tab = 0; showSettings = false },
                         icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                         label = { Text("发现") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
-                        onClick = { tab = 1 },
-                        icon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        label = { Text("搜索") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
+                        onClick = { tab = 1; showSettings = false },
                         icon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null) },
                         label = { Text("资料库") },
                     )
                     NavigationBarItem(
-                        selected = tab == 3,
-                        onClick = { tab = 3 },
+                        selected = tab == 2,
+                        onClick = { tab = 2; showSettings = false },
                         icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                         label = { Text("我的") },
                     )
@@ -106,11 +127,14 @@ fun AppRoot() {
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            when (tab) {
-                0 -> DiscoverScreen(onPlay = { song, songs -> app.player.playSong(song, songs) })
-                1 -> SearchScreen(onPlay = { song, songs -> app.player.playSong(song, songs) })
-                2 -> LibraryScreen(onPlay = { song, songs -> app.player.playSong(song, songs) })
-                else -> ProfileScreen()
+            when {
+                showSettings -> SettingsScreen(onBack = { showSettings = false })
+                tab == 0 -> DiscoverScreen(
+                    onPlay = { song, songs -> app.player.playSong(song, songs) },
+                    onOpenSearch = { showSearch = true },
+                )
+                tab == 1 -> LibraryScreen(onPlay = { song, songs -> app.player.playSong(song, songs) })
+                else -> ProfileScreen(onOpenSettings = { showSettings = true })
             }
         }
     }
