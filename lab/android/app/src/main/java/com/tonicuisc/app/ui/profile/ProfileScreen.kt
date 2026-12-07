@@ -1,0 +1,197 @@
+package com.tonicuisc.app.ui.profile
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.tonicuisc.app.BuildConfig
+import com.tonicuisc.app.data.store.ServerAddress
+import com.tonicuisc.app.session.ServerStatus
+import com.tonicuisc.app.ui.LocalAppModel
+import kotlinx.coroutines.launch
+
+/**
+ * 「我的」（对标 iOS `ProfileView` + `SettingsView` 的基础部分）。
+ *
+ * 第一版包含：服务器地址与连接状态、设备码登录 / 退出、缓存设置、动效覆盖开关、版本信息。
+ * 听歌热力图、设备列表随后接入。
+ */
+@Composable
+fun ProfileScreen() {
+    val app = LocalAppModel.current
+    val scope = rememberCoroutineScope()
+    var addressDraft by remember { mutableStateOf(ServerAddress.display(app.serverAddress)) }
+    var addressError by remember { mutableStateOf<String?>(null) }
+    var showLogin by remember { mutableStateOf(false) }
+
+    LaunchedEffect(app.serverAddress) {
+        addressDraft = ServerAddress.display(app.serverAddress)
+    }
+
+    if (showLogin) {
+        DeviceLoginDialog(onDismiss = { showLogin = false })
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Text("我的", style = MaterialTheme.typography.headlineMedium)
+
+        // ---------------------------------------------------------- 服务器
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("服务器", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = addressDraft,
+                onValueChange = {
+                    addressDraft = it
+                    addressError = null
+                },
+                label = { Text("地址（如 192.168.1.10:8000）") },
+                singleLine = true,
+                isError = addressError != null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            addressError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = {
+                        if (app.applyServerAddress(addressDraft)) {
+                            addressError = null
+                            addressDraft = ServerAddress.display(app.serverAddress)
+                        } else {
+                            addressError = "地址格式不对，示例：192.168.1.10:8000"
+                        }
+                    },
+                ) { Text("应用") }
+                TextButton(onClick = { app.refreshServerStatus() }) { Text("测试连接") }
+                Text(
+                    text = when (app.serverStatus) {
+                        ServerStatus.ONLINE -> "已连接"
+                        ServerStatus.OFFLINE -> "连不上"
+                        ServerStatus.CHECKING -> "正在连接…"
+                        ServerStatus.UNKNOWN -> "未检测"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (app.serverStatus) {
+                        ServerStatus.ONLINE -> MaterialTheme.colorScheme.primary
+                        ServerStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+
+        HorizontalDivider()
+
+        // ---------------------------------------------------------- 账号
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("账号", style = MaterialTheme.typography.titleMedium)
+            if (app.isAuthenticated) {
+                Text(app.credentials?.username ?: "已登录设备")
+                Text(
+                    "设备 ID：${app.credentials?.deviceId.orEmpty().take(12)}…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { app.signOut() }) { Text("退出登录") }
+            } else {
+                Text(
+                    "登录后可以同步喜欢 / 收藏 / 播放历史。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = { showLogin = true }) { Text("设备码登录") }
+            }
+        }
+
+        HorizontalDivider()
+
+        // ---------------------------------------------------------- 设置
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("设置", style = MaterialTheme.typography.titleMedium)
+            SettingSwitch(
+                title = "边听边存",
+                subtitle = "本机存一份，断网也能听；同时让服务端也缓存一份。",
+                checked = app.preferences.audioCacheEnabled,
+                onCheckedChange = { app.setCacheEnabled(it) },
+            )
+            SettingSwitch(
+                title = "忽略系统「减弱动态效果」",
+                subtitle = "歌词波浪、逐字扫光靠动效实现；开着这一项时按 App 自己的设置走。",
+                checked = app.preferences.ignoreSystemReduceMotion,
+                onCheckedChange = { app.setIgnoreSystemReduceMotion(it) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("缓存上限：${app.preferences.audioCacheLimitMb} MB", Modifier.weight(1f))
+                IconButton(onClick = { /* 具体上限选择随后接入 */ }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                }
+            }
+            Text(
+                "版本 ${BuildConfig.VERSION_NAME}（Android）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        HorizontalDivider()
+        Text(
+            "听歌热力图、设备管理、歌单编辑随后接入。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitch(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

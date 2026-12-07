@@ -1,0 +1,9 @@
+<resources>
+    <!-- Compose 负责画全部界面，这里只把系统窗口弄成深色、去掉 ActionBar -->
+    <style name="Theme.Tonicuisc" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0B0F</item>
+        <item name="android:statusBarColor">#00000000</item>
+        <item name="android:navigationBarColor">#00000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

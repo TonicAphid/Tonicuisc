@@ -123,6 +123,9 @@ Tonicuisc/
 │       ├── package.json               # Vite 6 + React 18 + Zustand 5 + Fluent UI 9
 │       ├── src/                       # pages（Discover / Library / Playlist / Search / Profile / Settings）与 components
 │       └── src-tauri/src/             # Rust 网关（gateway.rs）、本机缓存（cache.rs）、凭据与系统命令
+│   └── android/                       # Android 客户端（Kotlin + Jetpack Compose，功能对标 iOS）
+│       ├── app/src/main/java/         # data（模型 / API / 存储）/ playback / session / ui（Compose 页面）
+│       └── app/build.gradle.kts       # AGP 8.7 + Kotlin 2.0 + Compose，Media3 播放与通知栏控制
 ├── webapp/                            # 网页落地页 & 网页播放器静态资源
 │   ├── public/                        # index.html / music/index.html（默认由 Python 进程直接托管）
 │   └── server.js                      # 零依赖 Node 18+ 独立旧入口（TONICUISC_WEB_BUILTIN=0 时使用）
@@ -136,12 +139,13 @@ Tonicuisc/
 └── .github/
     ├── workflows/
     │   ├── server-ci.yml              # 服务端编译检查、导入检查与 387 个 pytest 自动化测试
-    │   └── build.yml                  # Apple（macOS Universal + iOS/iPadOS）与 Windows（x64 + ARM64）构建发布
+    │   ├── android-ci.yml             # 动了 lab/android 时快速编译 Debug APK
+    │   └── build.yml                  # Apple（macOS/iOS/iPadOS）、Windows（x64+ARM64）与 Android（APK）构建发布
     └── scripts/release_notes.py       # 按提交记录与构建产物自动写 Release 说明
 ```
 
 > [!NOTE]
-> 仓库根目录下可能仍保留历史迭代遗留目录（如早期 Flutter 客户端原型 `app/` 与辅助工具 `tool/`），日常开发、构建与发行均以上述 `server/`、`lab/apple/`、`lab/win/` 与 `webapp/` 为准。
+> 仓库根目录下可能仍保留历史迭代遗留目录（如早期 Flutter 客户端原型 `app/` 与辅助工具 `tool/`），日常开发、构建与发行均以上述 `server/`、`lab/apple/`、`lab/win/`、`lab/android/` 与 `webapp/` 为准。
 
 ---
 
@@ -207,7 +211,18 @@ npm run tauri build    # 打包发布版（NSIS 安装器 + 单文件）
 > [!TIP]
 > 个人自用或公网直连可直接前往 [GitHub Releases](https://github.com/TonicAphid/Tonicuisc/releases) 下载已编译好的安装包（支持 macOS 通用版与 Windows x64 / ARM64）。
 
-### 5. 首次配对登录
+### 5. 编译 Android 客户端
+
+需要 JDK 17+ 与 Android SDK 35（`ANDROID_HOME` 指向 SDK 目录即可）：
+
+```bash
+cd lab/android
+gradle assembleDebug        # 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+> 版本号与其它端一致：CI 里通过 `TONIC_VERSION` / `TONIC_BUILD` 注入构建时间版本号。
+
+### 6. 首次配对登录
 
 1. 打开任一客户端，填写服务端地址（支持 `https://域名`、局域网 IP 或 `域名:端口`），点击**登录**获得 **6 位设备码**（例如 `ABCD-12`）；
 2. 在手机或电脑浏览器打开 `https://你的服务端/login`（网页端可直接点击提示中的一键链接）；
@@ -550,6 +565,7 @@ flowchart LR
 
 | 工作流 | 触发条件 | 执行内容与策略 |
 | --- | --- | --- |
+| **`android-ci.yml`** | 修改 `lab/android/**` / PR / 手动 | 在 `ubuntu-latest`（JDK 17）上跑 `gradle assembleDebug`，产出 Debug APK 作为构建门禁 |
 | **`server-ci.yml`** | Push / PR / 手动 | 在 `ubuntu-latest`（Python `3.11`）上依次运行 `compileall` 字节码编译、`scripts/check_imports.py` 依赖检查与 `pytest` 全量测试（**392** 个用例） |
 | **`build.yml`** | `v*` Tag / 提交标题以 `v`·`release`·`发版`·`发布` 开头 / 说明含 `[release]` / 手动 | 1. **Apple**（`macos-15`）：运行 `xcodegen` 与 **44** 个 `swift test` 单测，产出 macOS Universal DMG 及 iOS / iPadOS 未签名 IPA<br>2. **Windows**（`windows-latest`，Node 22 + Rust stable）：同时编译 **`x64`** 与 **`arm64`** 双架构安装包及便携单文件<br>3. **发布与清理**：Actions 已升级兼容 Node 24（`checkout@v7` / `setup-node@v7` / `upload-artifact@v7` / `download-artifact@v8`），并集成 `ophub/delete-releases-workflows@main` 自动仅保留最近 **3 个 Release** 与 **3 天内 Workflow 运行记录** |
 
