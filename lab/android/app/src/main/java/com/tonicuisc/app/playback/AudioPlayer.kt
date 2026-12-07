@@ -1062,10 +1062,16 @@ class AudioPlayer private constructor(private val appContext: Context) {
      * 来源级别，ordinal 顺序就是回退顺序：
      * 本机缓存 → 服务端缓存 → 音源直链 → 服务端中转。
      */
+    /**
+     * 来源回退顺序（声明顺序即优先级，和 iOS `SourceKind` 完全一致）：
+     * 本机缓存 → 音源直链 → 服务端缓存 → 服务端中转。
+     *
+     * 直链排在服务端缓存前面：能直连 CDN 时出声最快，服务端缓存只是「已验证存得下」的兜底。
+     */
     private enum class SourceKind(val cacheable: Boolean) {
         LOCAL(false),
-        SERVER_CACHE(true),
         DIRECT(true),
+        SERVER_CACHE(true),
         RELAY(false),
         ;
 

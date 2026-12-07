@@ -587,11 +587,12 @@ Release 说明由 [`.github/scripts/release_notes.py`](.github/scripts/release_n
 
 ### Release 发行产物清单
 
-每次正式发布会在 GitHub Releases 生成以下 **7 个**构建产物：
+每次正式发布会在 GitHub Releases 生成以下 **8 个**构建产物：
 
 | 平台与架构 | 产物文件名 | 说明与安装提示 |
 | --- | --- | --- |
 | **macOS**（Apple Silicon + Intel） | `tonicuisc-macos-universal.dmg` | Universal 通用二进制，ad-hoc 签名；首次打不开时执行 `xattr -cr /Applications/Tonicuisc.app` |
+| **Android**（8.0+） | `tonicuisc-android.apk` | Kotlin + Compose 客户端；debug keystore 自签名，可直接安装（允许「安装未知来源应用」） |
 | **iOS**（iPhone） | `tonicuisc-ios-unsigned.ipa` | 含 CarPlay 支持；未签名包，需使用 AltStore / SideStore / Sideloadly 或自签工具安装 |
 | **iPadOS**（iPad） | `tonicuisc-ipados-unsigned.ipa` | 未签名包，需自签后侧载安装 |
 | **Windows x64**（安装版） | `tonicuisc-windows-x64-setup.exe` | NSIS 安装程序；未购买商业代码签名证书，SmartScreen 弹窗点击「更多信息 → 仍要运行」 |

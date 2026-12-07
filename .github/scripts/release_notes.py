@@ -49,6 +49,7 @@ PLATFORM_ORDER = {
     "Windows ARM64": 2,
     "iOS / iPhone": 3,
     "iPadOS / iPad": 4,
+    "Android": 5,
     "其他": 9,
 }
 
@@ -149,6 +150,8 @@ def describe_asset(name: str) -> tuple[str, str, str]:
         return ("Windows ARM64", "免安装便携版", "EXE")
     if "ipados" in lowered and lowered.endswith(".ipa"):
         return ("iPadOS / iPad", "未签名 ipa，需要自己签名", "IPA")
+    if "android" in lowered and lowered.endswith(".apk"):
+        return ("Android", "自签名 APK，可直接安装（需允许「安装未知来源应用」）", "APK")
     if "ios" in lowered and lowered.endswith(".ipa"):
         return ("iOS / iPhone", "未签名 ipa，需要自己签名", "IPA")
     return ("其他", "见文件名", Path(name).suffix.lstrip(".").upper() or "文件")
@@ -297,6 +300,13 @@ def build_notes() -> str:
             lines.append("2. 用 Sideloadly / AltStore / TrollStore 之类工具用自己的证书签一次名再装；")
             lines.append("3. 装完同样先填服务器地址、设备码登录。")
             lines.append("")
+        if "Android" in platforms:
+            lines.append("### Android（8.0+）")
+            lines.append("")
+            lines.append("1. 下载 `tonicuisc-android.apk`；")
+            lines.append("2. 允许浏览器 / 文件管理器「安装未知来源应用」后安装；")
+            lines.append("3. 打开 App，在「我的」里填服务器地址，再用设备码登录。")
+            lines.append("")
 
     # ---- 系统要求 / 页脚 ----
     lines.append("## 系统要求")
@@ -304,6 +314,7 @@ def build_notes() -> str:
     lines.append("- macOS 15+（Intel / Apple Silicon 通用）")
     lines.append("- Windows 10/11（x64、ARM64）")
     lines.append("- iOS / iPadOS 18+")
+    lines.append("- Android 8.0+")
     lines.append("")
     lines.append("---")
     lines.append("")

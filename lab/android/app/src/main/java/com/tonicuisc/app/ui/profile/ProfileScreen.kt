@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -22,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,10 +154,37 @@ fun ProfileScreen() {
                 checked = app.preferences.ignoreSystemReduceMotion,
                 onCheckedChange = { app.setIgnoreSystemReduceMotion(it) },
             )
+            // 播放模式：和 iOS 一样按「顺序 → 列表循环 → 单曲循环 → 随机」轮换
+            val playbackMode = app.player.state.collectAsState().value.mode
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("缓存上限：${app.preferences.audioCacheLimitMb} MB", Modifier.weight(1f))
-                IconButton(onClick = { /* 具体上限选择随后接入 */ }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+                Column(Modifier.weight(1f)) {
+                    Text("播放模式", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        playbackMode.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        app.player.cycleMode()
+                        app.setPlaybackMode(app.player.state.value.mode.name)
+                    },
+                ) { Text("切换") }
+            }
+
+            // 缓存上限：和 iOS 的 4 个档位一致
+            Text("缓存上限", style = MaterialTheme.typography.bodyLarge)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(256, 512, 1024, 2048).forEach { megabytes ->
+                    FilterChip(
+                        selected = app.preferences.audioCacheLimitMb == megabytes,
+                        onClick = { app.setCacheLimitMb(megabytes) },
+                        label = { Text("$megabytes MB") },
+                    )
                 }
             }
             Text(

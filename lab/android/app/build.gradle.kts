@@ -23,6 +23,9 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // CI 没有发布证书：Release 包用 debug keystore 自签名，这样子载 APK 能直接安装
+            // （对标 macOS 端的 ad-hoc 签名）。以后上架 / 分发再换正式签名。
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
