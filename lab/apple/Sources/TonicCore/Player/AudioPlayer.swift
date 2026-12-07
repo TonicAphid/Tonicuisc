@@ -46,7 +46,12 @@ public final class AudioPlayer {
     /// 由 AppSession 注入：当前这一句歌词。控制中心 / CarPlay 的第二行显示它。
     public var lyricProvider: (@MainActor () -> String?)?
 
-    private let player = AVPlayer()
+    private let player: AVPlayer = {
+        let player = AVPlayer()
+        // 产品固定的输出音量上限：最高 85%，不作为用户可调项。
+        player.volume = 0.85
+        return player
+    }()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?

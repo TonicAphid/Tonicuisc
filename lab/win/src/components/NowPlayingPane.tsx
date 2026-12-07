@@ -14,7 +14,7 @@ import {
 } from '@fluentui/react-icons';
 import { formatTime } from '../lib/format';
 import { MODE_META, MODE_ORDER } from './PlayerBar';
-import { usePlayerStore } from '../stores/player';
+import { MAX_VOLUME, usePlayerStore } from '../stores/player';
 import { toast } from '../stores/toast';
 import LyricsPane from './LyricsPane';
 import WindowControls from './WindowControls';
@@ -164,10 +164,10 @@ export default function NowPlayingPane() {
                 className="range np-volume"
                 type="range"
                 min={0}
-                max={1}
+                max={MAX_VOLUME}
                 step={0.01}
                 value={shownVolume}
-                style={{ '--fill': `${shownVolume * 100}%` } as CSSProperties}
+                style={{ '--fill': `${(shownVolume / MAX_VOLUME) * 100}%` } as CSSProperties}
                 aria-label="音量"
                 onChange={(event) => {
                   const value = Number(event.target.value);

@@ -9,12 +9,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -22,15 +26,20 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,14 +65,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.tonicuisc.app.data.model.Song
 import com.tonicuisc.app.playback.AudioPlayer
+import com.tonicuisc.app.playback.PlaybackMode
 import com.tonicuisc.app.playback.PlaybackState
 import com.tonicuisc.app.ui.LocalAppModel
 import com.tonicuisc.app.ui.components.CoverImage
@@ -111,21 +123,14 @@ fun NowPlayingScreen(onClose: () -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起")
                 }
-                Text(
-                    "正在播放",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                )
-                IconButton(onClick = { showQueue = true }) {
-                    Icon(Icons.Filled.PlaylistPlay, contentDescription = "播放列表")
-                }
+                Spacer(Modifier.weight(1f))
             }
 
             HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
@@ -152,24 +157,52 @@ fun NowPlayingScreen(onClose: () -> Unit) {
                 }
             }
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { app.player.cycleMode() }) {
-                    Text(state.mode.title, style = MaterialTheme.typography.bodySmall)
-                }
-                Text(
-                    if (pager.currentPage == 0) "封面" else "歌词",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 30.dp),
+                    thickness = 0.5.dp,
+                    color = Color.White.copy(alpha = 0.18f),
                 )
-                TextButton(onClick = { showQueue = true }) {
-                    Text("播放列表", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 30.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { app.player.cycleMode() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            modeIcon(state.mode),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            state.mode.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = { showQueue = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            Icons.Filled.PlaylistPlay,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "播放列表",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -185,6 +218,13 @@ fun NowPlayingScreen(onClose: () -> Unit) {
             },
         )
     }
+}
+
+private fun modeIcon(mode: PlaybackMode): ImageVector = when (mode) {
+    PlaybackMode.SEQUENTIAL -> Icons.AutoMirrored.Filled.ArrowForward
+    PlaybackMode.REPEAT_ALL -> Icons.Filled.Repeat
+    PlaybackMode.REPEAT_ONE -> Icons.Filled.RepeatOne
+    PlaybackMode.SHUFFLE -> Icons.Filled.Shuffle
 }
 
 /** 播放页背景：封面放大、模糊、压暗，保证上面的白字始终看得清。 */
@@ -239,7 +279,7 @@ private fun ControlsPage(
     Column(
         Modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp),
+            .padding(horizontal = 30.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -254,11 +294,21 @@ private fun ControlsPage(
                 .clip(RoundedCornerShape(18.dp)),
         )
 
-        Column(Modifier.fillMaxWidth().padding(top = 24.dp)) {
-            Text(song.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.fillMaxWidth().padding(top = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                song.name,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 27.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 song.artistLine,
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 19.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

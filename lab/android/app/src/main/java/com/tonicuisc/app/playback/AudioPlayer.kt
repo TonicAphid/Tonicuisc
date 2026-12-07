@@ -96,6 +96,12 @@ class AudioPlayer private constructor(private val appContext: Context) {
         /** 缓存上限的单位换算。 */
         private const val BYTES_PER_MB = 1024L * 1024L
 
+        /**
+         * 产品固定的输出音量上限：最高只到系统音量的 85%，界面和偏好都不暴露这个值。
+         * 放在播放层（含后台播放 Service）统一生效，避免各入口各调一份。
+         */
+        private const val MAX_VOLUME = 0.85f
+
         @Volatile
         private var instanceRef: AudioPlayer? = null
 
@@ -510,6 +516,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
             .build()
         player.addListener(listener)
         player.repeatMode = repeatModeFor(queue.mode)
+        player.volume = MAX_VOLUME
         return player
     }
 

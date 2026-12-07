@@ -9,6 +9,9 @@ import { toast } from './toast';
 const VOLUME_KEY = 'tonicuisc.volume';
 const MODE_KEY = 'tonicuisc.mode';
 
+/** 产品固定的输出音量上限：最高 85%，界面上不提供放开到 100% 的入口。 */
+export const MAX_VOLUME = 0.85;
+
 const audio = new Audio();
 audio.preload = 'auto';
 
@@ -28,7 +31,7 @@ function savedVolume(): number {
   const stored = localStorage.getItem(VOLUME_KEY);
   if (stored === null) return 0.8;
   const raw = Number(stored);
-  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0.8;
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, MAX_VOLUME) : 0.8;
 }
 
 function savedMode(): PlaybackMode {
@@ -149,7 +152,7 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   },
 
   setVolume(volume) {
-    const clamped = Math.max(0, Math.min(1, volume));
+    const clamped = Math.max(0, Math.min(MAX_VOLUME, volume));
     audio.volume = clamped;
     localStorage.setItem(VOLUME_KEY, String(clamped));
     set({ volume: clamped });

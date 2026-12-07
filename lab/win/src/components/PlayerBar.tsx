@@ -16,7 +16,7 @@ import {
 } from '@fluentui/react-icons';
 import { formatTime } from '../lib/format';
 import type { PlaybackMode } from '../types';
-import { usePlayerStore } from '../stores/player';
+import { MAX_VOLUME, usePlayerStore } from '../stores/player';
 import { toast } from '../stores/toast';
 
 export const MODE_META: Record<PlaybackMode, { label: string; icon: ReactNode }> = {
@@ -149,10 +149,10 @@ export default function PlayerBar() {
             className="range"
             type="range"
             min={0}
-            max={1}
+            max={MAX_VOLUME}
             step={0.01}
             value={shownVolume}
-            style={{ '--fill': `${shownVolume * 100}%` } as CSSProperties}
+            style={{ '--fill': `${(shownVolume / MAX_VOLUME) * 100}%` } as CSSProperties}
             aria-label="音量"
             onChange={(event) => {
               const value = Number(event.target.value);
