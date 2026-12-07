@@ -203,6 +203,11 @@ public struct TonicAPI: Sendable {
         )
     }
 
+    /// 删除自己的歌单（连同歌单里的曲目，服务端不可恢复）。
+    public func deletePlaylist(id: String) async throws {
+        try await client.deleteIgnoringResponse("/api/playlists/\(id)")
+    }
+
     // MARK: - 导入歌单
 
     /// 从 QQ 音乐公开歌单导入：立即返回任务，用 `importJob(id:)` 轮询进度。

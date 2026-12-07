@@ -15,6 +15,8 @@ struct LibraryView: View {
     @State private var playlists: [Playlist] = []
     @State private var playlistsPhase: Phase = .idle
     @State private var activeSheet: Sheet?
+    /// 点「删除」后先弹确认，别让一滑手把歌单删了。
+    @State private var pendingDelete: Playlist?
 
     private enum Phase: Equatable {
         case idle
@@ -38,22 +40,38 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                tiles
-                playlistsSection
-            }
-            .padding(.horizontal, TonicMetrics.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 16)
-            .tonicReadableWidth()
+        // 歌单行要在 List 里才吃得到系统的左滑操作，所以整页换成 List；
+        // 方块和标题各占一行，行间距/分隔线自己控制，观感和原来的 ScrollView 一致。
+        List {
+            tiles
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            playlistsHeader
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            playlistsContent
         }
-        .refreshable { await refresh() }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        // 宽屏上别把行拉到整窗宽：和别的页面共用同一套可读宽度
+        .frame(maxWidth: TonicMetrics.maxContentWidth)
+        .frame(maxWidth: .infinity)
         .playerBarInset()
         .background(TonicColor.canvas)
         .navigationTitle(AppSection.library.title)
         .tonicInlineTitle()
         .task { await refresh() }
+        .refreshable { await refresh() }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .createPlaylist:
@@ -78,6 +96,14 @@ struct LibraryView: View {
                 playlists = []
                 playlistsPhase = .idle
             }
+        }
+        .alert("删除歌单？", isPresented: deleteConfirmation, presenting: pendingDelete) { playlist in
+            Button("删除", role: .destructive) {
+                Task { await delete(playlist) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { playlist in
+            Text("「\(playlist.displayName)」里的 \(playlist.count) 首歌会一起删掉，不能恢复。")
         }
     }
 
@@ -106,49 +132,45 @@ struct LibraryView: View {
 
     // MARK: - 我的歌单
 
-    private var playlistsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("我的歌单")
-                    .font(TonicFont.sectionTitle)
+    private var playlistsHeader: some View {
+        HStack(spacing: 8) {
+            Text("我的歌单")
+                .font(TonicFont.sectionTitle)
 
-                if playlistsPhase == .loading {
-                    ProgressView().controlSize(.small)
-                }
-
-                Spacer()
-
-                if !playlists.isEmpty {
-                    Text("\(playlists.count) 个")
-                        .font(TonicFont.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if session.isAuthenticated {
-                    Button {
-                        activeSheet = .importPlaylist
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(TonicColor.accent)
-                    .accessibilityLabel("导入歌单")
-                    .help("从 QQ 音乐导入歌单")
-
-                    Button {
-                        activeSheet = .createPlaylist
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(TonicColor.accent)
-                    .accessibilityLabel("新建歌单")
-                }
+            if playlistsPhase == .loading {
+                ProgressView().controlSize(.small)
             }
 
-            playlistsContent
+            Spacer()
+
+            if !playlists.isEmpty {
+                Text("\(playlists.count) 个")
+                    .font(TonicFont.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if session.isAuthenticated {
+                Button {
+                    activeSheet = .importPlaylist
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(TonicColor.accent)
+                .accessibilityLabel("导入歌单")
+                .help("从 QQ 音乐导入歌单")
+
+                Button {
+                    activeSheet = .createPlaylist
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(TonicColor.accent)
+                .accessibilityLabel("新建歌单")
+            }
         }
     }
 
@@ -162,11 +184,17 @@ struct LibraryView: View {
                 actionTitle: "去登录",
                 action: onRequestLogin
             )
+            .listRowInsets(hintInsets)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         } else {
             switch playlistsPhase {
             case .idle, .loading:
                 if playlists.isEmpty {
                     LoadingRowsView(count: 2)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } else {
                     playlistRows
                 }
@@ -179,6 +207,9 @@ struct LibraryView: View {
                 ) {
                     Task { await loadPlaylists() }
                 }
+                .listRowInsets(hintInsets)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             case .loaded:
                 if playlists.isEmpty {
                     compactHint(
@@ -186,6 +217,9 @@ struct LibraryView: View {
                         title: "还没有创建歌单",
                         message: "点右上角的「+」建一个；也可以点旁边的下载图标，从 QQ 音乐导入一张公开歌单。"
                     )
+                    .listRowInsets(hintInsets)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 } else {
                     playlistRows
                 }
@@ -193,25 +227,112 @@ struct LibraryView: View {
         }
     }
 
-    private var playlistRows: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(playlists) { playlist in
-                NavigationLink {
-                    PlaylistDetailView(playlist: playlist)
-                } label: {
-                    playlistRow(playlist)
-                }
-                .buttonStyle(.plain)
+    /// 置顶的排在前面（最近置顶的最前），其余保持服务端「最近更新」的顺序。
+    private var orderedPlaylists: [Playlist] {
+        let pinned = session.preferences.pinnedPlaylistIDs
+        guard !pinned.isEmpty else { return playlists }
 
-                Divider()
-                    .opacity(0.3)
-                    .padding(.leading, 58)
+        var pinRank: [String: Int] = [:]
+        for (index, id) in pinned.enumerated() where pinRank[id] == nil {
+            pinRank[id] = index
+        }
+        var serverRank: [String: Int] = [:]
+        for (index, playlist) in playlists.enumerated() where serverRank[playlist.id] == nil {
+            serverRank[playlist.id] = index
+        }
+
+        return playlists.sorted { lhs, rhs in
+            switch (pinRank[lhs.id], pinRank[rhs.id]) {
+            case let (left?, right?):
+                return left < right
+            case (.some, .none):
+                return true
+            case (.none, .some):
+                return false
+            case (.none, .none):
+                return (serverRank[lhs.id] ?? 0) < (serverRank[rhs.id] ?? 0)
+            }
+        }
+    }
+
+    private var playlistRows: some View {
+        ForEach(orderedPlaylists) { playlist in
+            NavigationLink {
+                PlaylistDetailView(playlist: playlist)
+            } label: {
+                playlistRow(playlist)
+            }
+            .listRowInsets(EdgeInsets(
+                top: 0,
+                leading: TonicMetrics.pagePadding,
+                bottom: 0,
+                trailing: TonicMetrics.pagePadding
+            ))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    pendingDelete = playlist
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        session.togglePinnedPlaylist(playlist.id)
+                    }
+                } label: {
+                    Label(
+                        session.isPlaylistPinned(playlist.id) ? "取消置顶" : "置顶",
+                        systemImage: session.isPlaylistPinned(playlist.id) ? "pin.slash.fill" : "pin.fill"
+                    )
+                }
+                .tint(.orange)
             }
         }
     }
 
     private func playlistRow(_ playlist: Playlist) -> some View {
-        HStack(spacing: 12) {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                playlistArtwork(playlist)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Text(playlist.displayName)
+                            .font(TonicFont.trackTitle)
+                            .lineLimit(1)
+
+                        if session.isPlaylistPinned(playlist.id) {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    Text(playlistSubtitle(playlist))
+                        .font(TonicFont.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+            }
+            .padding(.vertical, 7)
+
+            Divider()
+                .opacity(0.3)
+                .padding(.leading, 58)
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// 封面用第一首歌的图；空歌单 / 旧服务端没有封面字段时退回原来的渐变占位。
+    @ViewBuilder
+    private func playlistArtwork(_ playlist: Playlist) -> some View {
+        if let cover = playlist.coverURL {
+            AsyncCover(url: cover, size: 46)
+        } else {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(
                     LinearGradient(
@@ -226,29 +347,45 @@ struct LibraryView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
                 }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(playlist.displayName)
-                    .font(TonicFont.trackTitle)
-                    .lineLimit(1)
-                Text(playlistSubtitle(playlist))
-                    .font(TonicFont.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 7)
-        .contentShape(Rectangle())
     }
 
     private func playlistSubtitle(_ playlist: Playlist) -> String {
         "\(playlist.count) 首 · \(playlist.isPublic ? "公开" : "私密")"
+    }
+
+    private var hintInsets: EdgeInsets {
+        EdgeInsets(
+            top: 0,
+            leading: TonicMetrics.pagePadding,
+            bottom: 4,
+            trailing: TonicMetrics.pagePadding
+        )
+    }
+
+    private var deleteConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )
+    }
+
+    private func delete(_ playlist: Playlist) async {
+        do {
+            try await session.api.deletePlaylist(id: playlist.id)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                playlists.removeAll { $0.id == playlist.id }
+            }
+            playlistsPhase = .loaded
+            // 置顶记录跟着一起清掉，避免 Preferences 里越攒越多
+            if session.isPlaylistPinned(playlist.id) {
+                session.togglePinnedPlaylist(playlist.id)
+            }
+        } catch let error as APIError where error == .cancelled {
+            return
+        } catch {
+            session.reportError("删除歌单失败：\(error.localizedDescription)")
+        }
     }
 
     // MARK: - 空 / 错误提示

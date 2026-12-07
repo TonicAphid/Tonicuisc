@@ -175,6 +175,22 @@ def test_playlist_items_are_idempotent(storage) -> None:
     assert storage.remove_playlist_item("u1", pid, "kuwo:9") is False
 
 
+def test_playlist_cover_uses_first_song(storage) -> None:
+    """歌单封面 = 第一首歌的封面，列表接口直接带上，客户端不用再拉详情。"""
+    pid = storage.create_playlist("u1", "封面")["id"]
+    assert storage.get_playlist(pid, viewer_id="u1")["cover"] == ""
+
+    storage.add_playlist_item("u1", pid, {"id": "kuwo:1", "name": "第一首", "cover_url": "https://cover/1.jpg"})
+    storage.add_playlist_item("u1", pid, {"id": "kuwo:2", "name": "第二首", "cover_url": "https://cover/2.jpg"})
+
+    playlist = storage.get_playlist(pid, viewer_id="u1")
+    assert playlist["cover"] == "https://cover/1.jpg", "封面取第一首，不随后加的歌变"
+    assert storage.user_playlists("u1")[0]["cover"] == "https://cover/1.jpg", "列表接口也要带封面"
+
+    storage.remove_playlist_item("u1", pid, "kuwo:1")
+    assert storage.get_playlist(pid, viewer_id="u1")["cover"] == "https://cover/2.jpg"
+
+
 def test_only_owner_can_modify(storage) -> None:
     pid = storage.create_playlist("u1", "私密")["id"]
     assert storage.update_playlist("u2", pid, name="改名") is None

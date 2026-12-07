@@ -64,6 +64,22 @@ struct ModelDecodingTests {
         #expect(payload.counts.history == 88)
     }
 
+    @Test("歌单封面取服务端给的第一首封面")
+    func playlistCoverDecodes() throws {
+        let json = """
+        {"id":"000001","name":"通勤","cover":"https://cover/x.jpg","public":true,"mine":true,"count":2}
+        """
+        let playlist = try JSONDecoder().decode(Playlist.self, from: Data(json.utf8))
+        #expect(playlist.coverURL == URL(string: "https://cover/x.jpg"))
+        #expect(playlist.isPublic)
+        #expect(playlist.isMine)
+        #expect(playlist.count == 2)
+
+        let empty = try JSONDecoder().decode(Playlist.self, from: Data("{\"id\":\"1\"}".utf8))
+        #expect(empty.cover == "")
+        #expect(empty.coverURL == nil, "空封面不能变成一个空 URL")
+    }
+
     @Test("歌词按毫秒解，转成秒再给播放器")
     func lyricDecoding() throws {
         let json = """
@@ -154,5 +170,19 @@ struct PreferencesAndCodeTests {
     func pollSecretLength() {
         #expect(DeviceCodeGenerator.pollSecret().count == 64)
         #expect(DeviceCodeGenerator.pollSecret() != DeviceCodeGenerator.pollSecret())
+    }
+
+    @Test("置顶歌单：本机偏好落盘后还在")
+    func pinnedPlaylistsPersist() {
+        let suite = "tonic.tests.pinnedPlaylists"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        var preferences = Preferences()
+        preferences.pinnedPlaylistIDs = ["p2", "p1"]
+        PreferencesStorage.save(preferences, to: defaults)
+        #expect(PreferencesStorage.load(from: defaults).pinnedPlaylistIDs == ["p2", "p1"])
+
+        defaults.removePersistentDomain(forName: suite)
     }
 }

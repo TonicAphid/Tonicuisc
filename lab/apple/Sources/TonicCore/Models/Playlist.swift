@@ -8,6 +8,8 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
     public let id: String
     public let name: String
     public let description: String
+    /// 封面：服务端直接给「第一首歌的封面」，空歌单 / 旧服务端是空串。
+    public let cover: String
     public let owner: String
     /// 公开歌单会出现在别人的搜索结果里；私密歌单只有自己能看到。
     public let isPublic: Bool
@@ -23,6 +25,7 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
         id: String,
         name: String,
         description: String = "",
+        cover: String = "",
         owner: String = "",
         isPublic: Bool = false,
         isMine: Bool = false,
@@ -34,6 +37,7 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
         self.id = id
         self.name = name
         self.description = description
+        self.cover = cover
         self.owner = owner
         self.isPublic = isPublic
         self.isMine = isMine
@@ -47,6 +51,7 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
         case id
         case name
         case description
+        case cover
         case owner
         case isPublic = "public"
         case isMine = "mine"
@@ -61,6 +66,7 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
         id = container.tonicString(.id)
         name = container.tonicString(.name)
         description = container.tonicString(.description)
+        cover = container.tonicString(.cover)
         owner = container.tonicString(.owner)
         isPublic = container.tonicBool(.isPublic)
         isMine = container.tonicBool(.isMine)
@@ -68,6 +74,14 @@ public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
         createdAt = container.tonicDate(.createdAt)
         updatedAt = container.tonicDate(.updatedAt)
         items = (try? container.decodeIfPresent([Song].self, forKey: .items)) ?? []
+    }
+
+    /// 封面地址；空串 / 非法地址返回 nil，列表里就退回渐变占位图。
+    public var coverURL: URL? {
+        guard !cover.isEmpty,
+              let url = URL(string: cover),
+              url.scheme != nil else { return nil }
+        return url
     }
 
     public var displayName: String {

@@ -71,12 +71,26 @@ class PlaylistMixin:
             "name": _text(meta.get("name")),
             "description": _text(meta.get("description")),
             "public": _text(meta.get("public")) == "1",
+            "cover": self._first_item_cover(playlist_id),
             "owner": _text(meta.get("owner")),
             "mine": bool(viewer_id) and _text(meta.get("owner")) == viewer_id,
             "count": int(self.client.llen(self._pl_items_key(playlist_id))),
             "created_at": _number(meta.get("created")) or 0.0,
             "updated_at": _number(meta.get("updated")) or 0.0,
         }
+
+    def _first_item_cover(self, playlist_id: str) -> str:
+        """歌单封面 = 第一首歌的封面；空歌单 / 老快照没有封面时返回空串。
+
+        列表接口（``user_playlists`` / 公开歌单搜索）直接带上，客户端不用为了
+        一张缩略图去逐首拉歌单详情。
+        """
+        raw = self.client.lindex(self._pl_items_key(playlist_id), 0)
+        entry = _json_dict(raw)
+        song = entry.get("song")
+        if not isinstance(song, dict):
+            return ""
+        return _text(song.get("cover_url"))
 
     def _raw_items(self, playlist_id: str) -> list[dict[str, Any]]:
         raw = self.client.lrange(self._pl_items_key(playlist_id), 0, MAX_ITEMS - 1)

@@ -16,6 +16,11 @@ public struct Preferences: Sendable, Equatable {
     /// 封面呼吸……系统开关一开，这些会被系统级全部关掉，看起来像「坏了」。
     /// 所以默认在 App 内覆盖系统开关；真想省电 / 怕晃眼，去设置里关掉这一项。
     public var ignoreSystemReduceMotion: Bool
+    /// 置顶的歌单 id（最近置顶的在前）。
+    ///
+    /// 只在本机排序，不同步服务端：服务端没有「置顶」字段，而且歌单列表本来就按
+    /// 「最近更新」排序——为了置顶去改 `updated` 会让歌单显示成「刚刚更新」，更怪。
+    public var pinnedPlaylistIDs: [String]
 
     public static let maximumRecentSearches = 10
     public static let cacheLimitChoices = [256, 512, 1024, 2048]
@@ -26,7 +31,8 @@ public struct Preferences: Sendable, Equatable {
         recentSearches: [String] = [],
         audioCacheEnabled: Bool = true,
         audioCacheLimitMB: Int = 512,
-        ignoreSystemReduceMotion: Bool = true
+        ignoreSystemReduceMotion: Bool = true,
+        pinnedPlaylistIDs: [String] = []
     ) {
         self.serverAddress = serverAddress
         self.playbackMode = playbackMode
@@ -34,6 +40,7 @@ public struct Preferences: Sendable, Equatable {
         self.audioCacheEnabled = audioCacheEnabled
         self.audioCacheLimitMB = audioCacheLimitMB
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
+        self.pinnedPlaylistIDs = pinnedPlaylistIDs
     }
 
     /// 把一个关键词插到历史最前面：去重、限长。
@@ -64,6 +71,7 @@ public enum PreferencesStorage {
         static let cacheEnabled = "tonic.preferences.cacheEnabled"
         static let cacheLimit = "tonic.preferences.cacheLimitMB"
         static let ignoreReduceMotion = "tonic.preferences.ignoreSystemReduceMotion"
+        static let pinnedPlaylists = "tonic.preferences.pinnedPlaylists"
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> Preferences {
@@ -75,13 +83,15 @@ public enum PreferencesStorage {
         let cacheLimit = defaults.object(forKey: Key.cacheLimit) as? Int ?? 512
         // 旧版本没有这个键：没设过时按「忽略系统减弱动态效果」处理（App 内默认开满动效）
         let ignoreReduceMotion = defaults.object(forKey: Key.ignoreReduceMotion) as? Bool ?? true
+        let pinned = defaults.stringArray(forKey: Key.pinnedPlaylists) ?? []
         return Preferences(
             serverAddress: address,
             playbackMode: mode,
             recentSearches: searches,
             audioCacheEnabled: cacheEnabled,
             audioCacheLimitMB: cacheLimit,
-            ignoreSystemReduceMotion: ignoreReduceMotion
+            ignoreSystemReduceMotion: ignoreReduceMotion,
+            pinnedPlaylistIDs: pinned
         )
     }
 
@@ -92,5 +102,6 @@ public enum PreferencesStorage {
         defaults.set(preferences.audioCacheEnabled, forKey: Key.cacheEnabled)
         defaults.set(preferences.audioCacheLimitMB, forKey: Key.cacheLimit)
         defaults.set(preferences.ignoreSystemReduceMotion, forKey: Key.ignoreReduceMotion)
+        defaults.set(preferences.pinnedPlaylistIDs, forKey: Key.pinnedPlaylists)
     }
 }

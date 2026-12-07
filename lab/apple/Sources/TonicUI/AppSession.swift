@@ -173,6 +173,28 @@ public final class AppSession {
         }
     }
 
+    // MARK: - 歌单置顶
+
+    /// 歌单是否被置顶（本机排序偏好，不同步服务端）。
+    public func isPlaylistPinned(_ id: String) -> Bool {
+        preferences.pinnedPlaylistIDs.contains(id)
+    }
+
+    /// 置顶 / 取消置顶；新置顶的排在最前。
+    public func togglePinnedPlaylist(_ id: String) {
+        if let index = preferences.pinnedPlaylistIDs.firstIndex(of: id) {
+            preferences.pinnedPlaylistIDs.remove(at: index)
+        } else {
+            preferences.pinnedPlaylistIDs.insert(id, at: 0)
+        }
+        PreferencesStorage.save(preferences)
+    }
+
+    /// 让顶部全局错误横幅显示一条错误（页面里的写操作失败时用）。
+    public func reportError(_ message: String) {
+        lastError = message
+    }
+
     // MARK: - 缓存
 
     public func setCacheEnabled(_ enabled: Bool) {
