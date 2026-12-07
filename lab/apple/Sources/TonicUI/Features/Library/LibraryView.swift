@@ -17,6 +17,9 @@ struct LibraryView: View {
     @State private var activeSheet: Sheet?
     /// 点「删除」后先弹确认，别让一滑手把歌单删了。
     @State private var pendingDelete: Playlist?
+    /// 点方块后要 push 的列表类型。方块在 List 行里，不能用 NavigationLink，
+    /// 否则 List 会把整行当成一个链接（三角号 + 点一个同时开三个）。
+    @State private var selectedKind: LibraryKind?
 
     private enum Phase: Equatable {
         case idle
@@ -70,6 +73,9 @@ struct LibraryView: View {
         .background(TonicColor.canvas)
         .navigationTitle(AppSection.library.title)
         .tonicInlineTitle()
+        .navigationDestination(item: $selectedKind) { kind in
+            LibraryKindView(kind: kind, onRequestLogin: onRequestLogin)
+        }
         .task { await refresh() }
         .refreshable { await refresh() }
         .sheet(item: $activeSheet) { sheet in
@@ -115,8 +121,11 @@ struct LibraryView: View {
             spacing: 12
         ) {
             ForEach(LibraryKind.allCases) { kind in
-                NavigationLink {
-                    LibraryKindView(kind: kind, onRequestLogin: onRequestLogin)
+                // 这里不能用 NavigationLink：List 会把「一行里的 NavigationLink」当成
+                // 整行可点，还会加一个三角号，点任意一个方块会同时触发三个链接。
+                // 改成 Button + navigationDestination(item:)，三个方块各点各的。
+                Button {
+                    selectedKind = kind
                 } label: {
                     LibraryTile(
                         kind: kind,
