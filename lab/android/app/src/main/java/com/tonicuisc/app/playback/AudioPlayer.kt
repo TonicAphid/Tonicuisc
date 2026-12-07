@@ -11,6 +11,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -487,8 +488,10 @@ class AudioPlayer private constructor(private val appContext: Context) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
+        // 必须再包一层 DefaultDataSource：本机缓存是 `file://`，只给 HTTP 数据源放不了。
+        val baseFactory = DefaultDataSource.Factory(appContext, httpFactory)
         val resolvingFactory = ResolvingDataSource.Factory(
-            httpFactory,
+            baseFactory,
             object : ResolvingDataSource.Resolver {
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
                     val headers = requestHeaders[dataSpec.uri.toString()]
@@ -702,7 +705,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         val player = exoPlayer
         resolved[song.id] = source
         attemptedKind[song.id] = source.kind
-        if (source.headers.isNotEmpty()) requestHeaders[source.url] = source.headers
+        registerHeaders(source.url, source.headers)
         val index = queue.slotOf(song.id) ?: return
         if (index >= player.mediaItemCount) {
             syncPlaylist(index, 0L)
@@ -764,7 +767,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
                 val source = resolveSource(song, SourceKind.LOCAL, api) ?: return@launch
                 if (queue.current?.id == song.id) return@launch
                 resolved[song.id] = source
-                if (source.headers.isNotEmpty()) requestHeaders[source.url] = source.headers
+                registerHeaders(source.url, source.headers)
                 val index = queue.slotOf(song.id) ?: return@launch
                 val player = engine ?: return@launch
                 if (index < player.mediaItemCount && player.currentMediaItemIndex != index) {
@@ -868,10 +871,21 @@ class AudioPlayer private constructor(private val appContext: Context) {
             return mediaItem(song, source.url, source.ext)
         }
         val url = apiOrNull()?.streamUrl(song.id).orEmpty()
-        val headers = authHeaders()
-        if (url.isNotEmpty() && headers.isNotEmpty()) requestHeaders[url] = headers
+        registerHeaders(url, authHeaders())
         placedUrls[song.id] = url
         return mediaItem(song, url, song.ext)
+    }
+
+    /**
+     * 记下某个 URL 需要的请求头。
+     *
+     * ExoPlayer 会把 `MediaItem` 里的 URL 再解析成 `Uri`，`toString()` 可能和原始字符串
+     * 差一点（编码 / 规范化），所以两个形式都登记一份，`ResolvingDataSource` 才能命中。
+     */
+    private fun registerHeaders(url: String, headers: Map<String, String>) {
+        if (url.isEmpty() || headers.isEmpty()) return
+        requestHeaders[url] = headers
+        runCatching { requestHeaders[Uri.parse(url).toString()] = headers }
     }
 
     private fun mediaItem(song: Song, url: String, ext: String): MediaItem {

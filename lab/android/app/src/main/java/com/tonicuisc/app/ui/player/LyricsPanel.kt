@@ -190,13 +190,13 @@ fun LyricsPanel(
             if (!state.initialized) {
                 state.reset(target ?: 0, tops)
                 state.markInitialized()
-                state.setCurrentIndex(target)
+                state.updateCurrentIndex(target)
                 return@LaunchedEffect
             }
 
             // 用户正在翻看：只更新高亮，绝不碰滚动引擎
             if (state.dragging || state.coasting || state.isBrowsing) {
-                state.setCurrentIndex(target)
+                state.updateCurrentIndex(target)
                 return@LaunchedEffect
             }
 
@@ -206,7 +206,7 @@ fun LyricsPanel(
             val to = target ?: 0
             if (from == to) {
                 // 行号没变（同一时间点出现两行 / 回到第一行前）：只更新高亮
-                state.setCurrentIndex(target)
+                state.updateCurrentIndex(target)
                 return@LaunchedEffect
             }
 
@@ -236,7 +236,7 @@ fun LyricsPanel(
                 stepped = stepped,
                 resetBrowse = true,
             )
-            state.setCurrentIndex(target)
+            state.updateCurrentIndex(target)
         }
 
         // ---- 帧循环：只在动画 / 惯性期间跑，静止时立即停 -------------------------
@@ -257,7 +257,7 @@ fun LyricsPanel(
         LaunchedEffect(state.staggered) {
             if (state.staggered) {
                 delay(1_000L)
-                state.setStaggered(false)
+                state.updateStaggered(false)
             }
         }
 
@@ -291,7 +291,7 @@ fun LyricsPanel(
                         durationNanos = 450_000_000L,
                     )
                 }
-                state.setBrowsing(false)
+                state.updateBrowsing(false)
             },
         )
         LaunchedEffect(state.isBrowsing, state.dragging, state.coasting) {
@@ -307,7 +307,7 @@ fun LyricsPanel(
             delay(1_200L)
             if (state.seekLockIndex == lock) {
                 state.setSeekLock(null)
-                state.setCurrentIndex(latestRawIndex.value)
+                state.updateCurrentIndex(latestRawIndex.value)
             }
         }
 
@@ -322,8 +322,8 @@ fun LyricsPanel(
                     accumulatedTranslation = 0f
                     velocityY = 0f
                     lastEventNanos = System.nanoTime()
-                    state.setBrowsing(true)
-                    state.setStaggered(false)
+                    state.updateBrowsing(true)
+                    state.updateStaggered(false)
                     state.beginDrag()
                 },
                 onDragEnd = {
@@ -370,8 +370,8 @@ fun LyricsPanel(
                         abs(row.id - from) <= 6 &&
                         !state.isAnimating(now)
                     state.setSeekLock(row.id)
-                    state.setBrowsing(false)
-                    state.setCurrentIndex(row.id)
+                    state.updateBrowsing(false)
+                    state.updateCurrentIndex(row.id)
                     state.transition(
                         fromIndex = from,
                         toIndex = row.id,
@@ -545,15 +545,15 @@ private class LyricsPanelState {
         initialized = true
     }
 
-    fun setCurrentIndex(index: Int?) {
+    fun updateCurrentIndex(index: Int?) {
         currentIndex = index
     }
 
-    fun setBrowsing(value: Boolean) {
+    fun updateBrowsing(value: Boolean) {
         isBrowsing = value
     }
 
-    fun setStaggered(value: Boolean) {
+    fun updateStaggered(value: Boolean) {
         staggered = value
     }
 
