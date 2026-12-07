@@ -77,12 +77,13 @@ public struct AppShell: View {
             .navigationSplitViewColumnWidth(min: 176, ideal: 210, max: 260)
             .safeAreaInset(edge: .bottom, spacing: 0) { sidebarFooter }
         } detail: {
-            // 挂在 NavigationStack 外层：这样 push 进歌单详情 / 我喜欢的等页面时
-            // 播放条跟着保留，而不是只贴在首屏。
+            // 播放条不挂在这里：iOS 26 上把 `safeAreaInset` 加到 NavigationStack
+            // 外层时，栈内页面的 scroll content inset 不会更新，歌单最后一首会被
+            // 播放条盖住（Apple 的已知问题）。改由每个页面自己用 `playerBarInset()`
+            // 挂在内容上，push 出来的页面也能正确留白。
             NavigationStack {
                 destination
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { PlayerBar() }
         }
     }
 
@@ -140,20 +141,19 @@ public struct AppShell: View {
 
     /// 标签栏用系统 `TabView`，不自己画：iOS 26 上它本身就是液态玻璃，选中态、
     /// 收起 / 展开的过渡、可访问性、iPad 上的侧栏适配都是系统给的。
-    /// 我们只额外在它上方贴一条迷你播放器（`miniPlayerInset`）。
     ///
     /// 这一整段必须在 `#if !os(macOS)` 里：`Tab` / `.tabBarMinimizeBehavior` 这些
     /// 在 macOS 上是 unavailable，虽然 `content` 里不会走到这里，但定义本身也要编译。
     ///
-    /// 迷你播放器挂在 `NavigationStack` **外层**：挂在根视图上时，push 到「我喜欢的」
-    /// 「收藏」「历史播放」、歌单详情这些页面播放条就没了（那些页面不是根视图）。
+    /// 迷你播放器不在这里挂：它和播放条一样，由每个页面自己 `playerBarInset()`
+    /// 挂在内容上。挂在 NavigationStack 外层时，push 进歌单详情等页面后，
+    /// iOS 26 不会把这层安全区传给栈里的滚动视图，底部的歌就被盖住了。
     private var tabLayout: some View {
         TabView(selection: $selection) {
             Tab(value: AppSection.discover) {
                 NavigationStack {
                     DiscoverView()
                 }
-                .miniPlayerInset()
             } label: {
                 Label(AppSection.discover.title, systemImage: AppSection.discover.symbol)
             }
@@ -162,7 +162,6 @@ public struct AppShell: View {
                 NavigationStack {
                     LibraryView(onRequestLogin: { selection = .profile })
                 }
-                .miniPlayerInset()
             } label: {
                 Label(AppSection.library.title, systemImage: AppSection.library.symbol)
             }
@@ -171,7 +170,6 @@ public struct AppShell: View {
                 NavigationStack {
                     ProfileView()
                 }
-                .miniPlayerInset()
             } label: {
                 Label(AppSection.profile.title, systemImage: AppSection.profile.symbol)
             }

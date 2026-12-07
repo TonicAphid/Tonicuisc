@@ -50,6 +50,7 @@ struct PlaylistDetailView: View {
                 }
             }
         }
+        .playerBarInset()
         .background(TonicColor.canvas)
         .navigationTitle(playlist.displayName)
         .tonicInlineTitle()

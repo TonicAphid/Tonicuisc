@@ -33,6 +33,8 @@ struct DiscoverView: View {
             .padding(.bottom, 16)
             .tonicReadableWidth()
         }
+        .refreshable { await load() }
+        .playerBarInset()
         .background(TonicColor.canvas)
         .navigationTitle(AppSection.discover.title)
         .tonicInlineTitle()
@@ -62,7 +64,6 @@ struct DiscoverView: View {
                 await load()
             }
         }
-        .refreshable { await load() }
     }
 
     // MARK: - 顶部

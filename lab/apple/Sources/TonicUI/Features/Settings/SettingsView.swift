@@ -22,6 +22,7 @@ struct SettingsView: View {
             aboutSection
         }
         .formStyle(.grouped)
+        .playerBarInset()
         .navigationTitle("设置")
         .tonicInlineTitle()
         .task {

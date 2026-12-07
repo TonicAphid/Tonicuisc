@@ -23,13 +23,6 @@ struct MiniPlayerBar: View {
     }
 }
 
-extension View {
-    /// 把迷你播放器贴在标签栏上方；没在播放时高度为 0，不占位。
-    func miniPlayerInset() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayerBar() }
-    }
-}
-
 private struct MiniPlayerCard: View {
     @Environment(AppSession.self) private var session
     let song: Song

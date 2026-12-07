@@ -33,8 +33,9 @@ struct ProfileView: View {
             .padding(TonicMetrics.pagePadding)
             .tonicReadableWidth()
         }
-        .background(TonicColor.canvas)
         .refreshable { await reload() }
+        .playerBarInset()
+        .background(TonicColor.canvas)
         .navigationTitle(AppSection.profile.title)
         .tonicInlineTitle()
         .toolbar {

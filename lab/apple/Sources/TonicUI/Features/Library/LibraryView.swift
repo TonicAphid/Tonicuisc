@@ -40,8 +40,9 @@ struct LibraryView: View {
             .padding(.bottom, 16)
             .tonicReadableWidth()
         }
-        .background(TonicColor.canvas)
         .refreshable { await refresh() }
+        .playerBarInset()
+        .background(TonicColor.canvas)
         .navigationTitle(AppSection.library.title)
         .tonicInlineTitle()
         .task { await refresh() }

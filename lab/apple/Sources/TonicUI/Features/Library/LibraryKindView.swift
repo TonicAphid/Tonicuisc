@@ -21,6 +21,7 @@ struct LibraryKindView: View {
 
     var body: some View {
         content
+            .playerBarInset()
             .background(TonicColor.canvas)
             .navigationTitle(kind.title)
             .tonicInlineTitle()
