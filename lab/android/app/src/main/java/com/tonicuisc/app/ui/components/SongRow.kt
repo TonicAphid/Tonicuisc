@@ -61,6 +61,8 @@ fun SongRow(
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    /** 行尾额外的操作（例如歌单详情里的「移除」）。 */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -93,5 +95,6 @@ fun SongRow(
                 tint = if (liked) Color(0xFFFF5C7A) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        trailing?.invoke()
     }
 }

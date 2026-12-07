@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.tonicuisc.app.BuildConfig
+import com.tonicuisc.app.data.model.DeviceInfo
+import com.tonicuisc.app.data.model.ListenHeatmap
 import com.tonicuisc.app.data.store.ServerAddress
 import com.tonicuisc.app.session.ServerStatus
 import com.tonicuisc.app.ui.LocalAppModel
@@ -52,9 +54,29 @@ fun ProfileScreen() {
     var addressDraft by remember { mutableStateOf(ServerAddress.display(app.serverAddress)) }
     var addressError by remember { mutableStateOf<String?>(null) }
     var showLogin by remember { mutableStateOf(false) }
+    var heatmap by remember { mutableStateOf<ListenHeatmap?>(null) }
+    var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
+    var cacheText by remember { mutableStateOf("统计中…") }
 
     LaunchedEffect(app.serverAddress) {
         addressDraft = ServerAddress.display(app.serverAddress)
+    }
+
+    // 登录后拉「听歌热力图 + 设备列表」；退出登录清空
+    LaunchedEffect(app.isAuthenticated, app.serverAddress) {
+        if (app.isAuthenticated) {
+            heatmap = runCatching { app.api.listenHeatmap(180) }.getOrNull()
+            devices = runCatching { app.api.devices() }.getOrDefault(emptyList())
+        } else {
+            heatmap = null
+            devices = emptyList()
+        }
+    }
+
+    // 本机缓存统计（异步，首帧先显示省略号）
+    LaunchedEffect(Unit) {
+        val (count, bytes) = app.player.cacheStats()
+        cacheText = "${count} 首 · ${bytes / 1024 / 1024} MB"
     }
 
     if (showLogin) {
@@ -194,12 +216,104 @@ fun ProfileScreen() {
             )
         }
 
+        if (app.isAuthenticated) {
+            HorizontalDivider()
+
+            // ---------------------------------------------------------- 听歌统计
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("听歌统计", style = MaterialTheme.typography.titleMedium)
+                val stats = heatmap
+                if (stats == null) {
+                    Text(
+                        "正在加载…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    ListeningHeatmapView(stats)
+                }
+            }
+
+            HorizontalDivider()
+
+            // ---------------------------------------------------------- 设备
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("设备", style = MaterialTheme.typography.titleMedium)
+                if (devices.isEmpty()) {
+                    Text(
+                        "没有其它设备",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    devices.forEach { device ->
+                        DeviceRow(
+                            device = device,
+                            onRevoke = {
+                                scope.launch {
+                                    runCatching { app.api.revokeDevice(device.id) }
+                                    devices = runCatching { app.api.devices() }.getOrDefault(devices)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         HorizontalDivider()
-        Text(
-            "听歌热力图、设备管理、歌单编辑随后接入。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+
+        // ---------------------------------------------------------- 缓存
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("缓存", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "本机已缓存 $cacheText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val (count, bytes) = app.player.cacheStats()
+                            cacheText = "${count} 首 · ${bytes / 1024 / 1024} MB"
+                        }
+                    },
+                ) { Text("刷新") }
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            app.player.clearCache()
+                            cacheText = "0 首 · 0 MB"
+                        }
+                    },
+                ) { Text("清除缓存") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceRow(device: DeviceInfo, onRevoke: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(device.name.ifBlank { device.id.take(12) }, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                buildString {
+                    append(device.lastSeen ?: "从未活跃")
+                    if (device.current) append(" · 本机")
+                    if (device.blocked) append(" · 未绑定账户")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!device.current) {
+            TextButton(onClick = onRevoke) { Text("吊销") }
+        }
     }
 }
 

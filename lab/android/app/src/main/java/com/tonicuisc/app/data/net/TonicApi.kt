@@ -150,6 +150,20 @@ class TonicApi(baseUrl: String, apiKey: String? = null) {
         return client.post("/api/playlists", body)
     }
 
+    /** 往歌单里加一首歌（服务端会从自己的库里取快照，不信客户端传的内容）。 */
+    suspend fun addPlaylistItem(playlistId: String, songId: String): Playlist {
+        val body = buildJsonObject { put("song_id", JsonPrimitive(songId)) }.toString()
+        return client.post("/api/playlists/$playlistId/items", body)
+    }
+
+    suspend fun removePlaylistItem(playlistId: String, songId: String) {
+        client.deleteText("/api/playlists/$playlistId/items/$songId")
+    }
+
+    suspend fun deletePlaylist(playlistId: String) {
+        client.deleteText("/api/playlists/$playlistId")
+    }
+
     // ------------------------------------------------------------ 推荐与统计
 
     /** 推荐：服务端按全局收听热度随机打散，不需要登录。 */
