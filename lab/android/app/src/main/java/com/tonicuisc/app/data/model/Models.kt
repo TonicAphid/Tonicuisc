@@ -40,13 +40,6 @@ data class Song(
 }
 
 @Serializable
-data class PlaybackSource(
-    val url: String = "",
-    val headers: Map<String, String> = emptyMap(),
-    val ext: String = "",
-)
-
-@Serializable
 data class SearchPage(
     val keyword: String = "",
     val total: Int = 0,

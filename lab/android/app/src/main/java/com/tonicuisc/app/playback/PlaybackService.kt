@@ -47,6 +47,11 @@ class PlaybackService : MediaSessionService() {
             sessionBuilder.setSessionActivity(pendingIntent)
         }
         mediaSession = sessionBuilder.build()
+
+        // 本 App 的 UI 直接操作 AudioPlayer，没有常驻的 MediaController 去「连接会话」；
+        // 这里主动把会话挂到服务上，否则 media3 不会接管通知栏 / 锁屏。
+        // 以后有 MediaController 连接时，onGetSession 返回同一个会话，重复 add 是幂等的。
+        mediaSession?.let { addSession(it) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -55,11 +60,13 @@ class PlaybackService : MediaSessionService() {
     /**
      * 从最近任务里划掉 App：对标 iOS 的收尾——停掉声音、清空队列，不留下一个
      * 「后台还在唱」的幽灵服务。真正的资源释放放在 [onDestroy]。
+     *
+     * 这里不调用 `super.onTaskRemoved()`：它的默认实现只在「没有播放」时 stopSelf，
+     * 而我们要的是**无论如何都停**（和 iOS 从后台划掉就停一致）。
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         AudioPlayer.peek()?.stop()
         stopSelf()
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

@@ -1,6 +1,7 @@
 package com.tonicuisc.app.playback
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -172,6 +173,9 @@ class AudioPlayer private constructor(private val appContext: Context) {
     /** 解析好的媒体项（songId → 最佳地址）。播放列表重建时优先用它。 */
     private val resolved = ConcurrentHashMap<String, Resolved>()
 
+    /** 每个 songId 当前真正放进 ExoPlayer 播放列表的 URL（用来判断要不要替换 MediaItem）。 */
+    private val placedUrls = ConcurrentHashMap<String, String>()
+
     /** 某首歌最近一次实际尝试的来源，播放出错时据此决定退到哪一级。 */
     private val attemptedKind = ConcurrentHashMap<String, SourceKind>()
 
@@ -268,6 +272,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         resolved.clear()
         attemptedKind.clear()
         requestHeaders.clear()
+        placedUrls.clear()
         prefetching.clear()
         queue = queue.withSongs(songs, startIndex)
         preferences.playbackMode = queue.mode.name
@@ -279,6 +284,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
     fun play() {
         val song = queue.current ?: return
         shouldAutoPlay = true
+        ensurePlaybackService()
         val player = exoPlayer
         if (player.mediaItemCount == 0) {
             syncPlaylist(queue.position, 0L)
@@ -307,6 +313,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         if (queue.isEmpty) return
         flushListen()
         shouldAutoPlay = true
+        ensurePlaybackService()
         val target = queue.nextSlot(force = true) ?: return
         val player = exoPlayer
         // 单曲循环时「下一首」就是从头再来一遍（和 iOS 一致）
@@ -319,6 +326,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         if (queue.isEmpty) return
         flushListen()
         shouldAutoPlay = true
+        ensurePlaybackService()
         val target = queue.previousSlot(force = true) ?: return
         val player = exoPlayer
         if (target == queue.position) player.seekTo(0L) else player.seekTo(target, 0L)
@@ -422,6 +430,9 @@ class AudioPlayer private constructor(private val appContext: Context) {
         }
         val player = exoPlayer
         if (slot in 0 until player.mediaItemCount) player.removeMediaItem(slot)
+        resolved.remove(songId)
+        placedUrls.remove(songId)
+        attemptedKind.remove(songId)
         if (wasCurrent) {
             shouldAutoPlay = wasPlaying
             syncPlaylist(queue.position, 0L)
@@ -449,6 +460,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         resolved.clear()
         attemptedKind.clear()
         requestHeaders.clear()
+        placedUrls.clear()
         _state.value = PlaybackState(mode = queue.mode)
     }
 
@@ -625,7 +637,8 @@ class AudioPlayer private constructor(private val appContext: Context) {
                         Resolved(
                             url = Uri.fromFile(it).toString(),
                             headers = emptyMap(),
-                            ext = song.ext,
+                            // 以盘上文件的真实扩展名为准：存的时候可能按 Content-Type 改名了
+                            ext = it.extension.ifBlank { song.ext },
                             kind = SourceKind.LOCAL,
                         )
                     }
@@ -696,8 +709,8 @@ class AudioPlayer private constructor(private val appContext: Context) {
             return
         }
         if (player.currentMediaItemIndex != index) player.seekTo(index, 0L)
-        val currentUri = player.getMediaItemAt(index)?.localConfiguration?.uri?.toString()
-        if (currentUri != source.url) {
+        if (placedUrls[song.id] != source.url) {
+            placedUrls[song.id] = source.url
             player.replaceMediaItem(index, mediaItem(song, source.url, source.ext))
         }
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
@@ -715,9 +728,23 @@ class AudioPlayer private constructor(private val appContext: Context) {
     }
 
     private fun playCurrent() {
+        ensurePlaybackService()
         val player = exoPlayer
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
+    }
+
+    /**
+     * 把 [PlaybackService] 拉起来，让 media3 的 MediaSession 接管通知栏 / 锁屏 / 耳机按钮。
+     *
+     * 为什么不是单纯靠 `MediaController` 连接：本 App 的 UI 直接调 [AudioPlayer]，没有中间
+     * 控制器；服务不启动就没有 MediaSession，也就没有媒体通知。这里用普通 [Context.startService]
+     * 触发（App 在前台时允许），后台被系统拦截时静默失败——播放本身不依赖它。
+     */
+    private fun ensurePlaybackService() {
+        runCatching {
+            appContext.startService(Intent(appContext, PlaybackService::class.java))
+        }
     }
 
     /** 预取下一首的地址，自动切歌时就不用先落回中转地址再替换。 */
@@ -741,6 +768,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
                 val index = queue.slotOf(song.id) ?: return@launch
                 val player = engine ?: return@launch
                 if (index < player.mediaItemCount && player.currentMediaItemIndex != index) {
+                    placedUrls[song.id] = source.url
                     player.replaceMediaItem(index, mediaItem(song, source.url, source.ext))
                 }
             } finally {
@@ -812,6 +840,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         val player = exoPlayer
         if (queue.isEmpty) {
             player.clearMediaItems()
+            placedUrls.clear()
             publishQueue()
             return
         }
@@ -824,6 +853,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
             )
             return
         }
+        placedUrls.clear()
         val items = queue.playOrder.map { song -> mediaItemOf(song) }
         val index = startIndex.coerceIn(0, items.lastIndex)
         player.setMediaItems(items, index, startPositionMs)
@@ -832,13 +862,15 @@ class AudioPlayer private constructor(private val appContext: Context) {
     }
 
     /** 取一首歌的 MediaItem：优先用已经解析好的直连/本机地址，否则先用中转地址占位。 */
-    private fun mediaItemOf(song: Song): MediaItem =
-        resolved[song.id]?.let { mediaItem(song, it.url, it.ext) } ?: skeletonItem(song)
-
-    private fun skeletonItem(song: Song): MediaItem {
+    private fun mediaItemOf(song: Song): MediaItem {
+        resolved[song.id]?.let { source ->
+            placedUrls[song.id] = source.url
+            return mediaItem(song, source.url, source.ext)
+        }
         val url = apiOrNull()?.streamUrl(song.id).orEmpty()
         val headers = authHeaders()
         if (url.isNotEmpty() && headers.isNotEmpty()) requestHeaders[url] = headers
+        placedUrls[song.id] = url
         return mediaItem(song, url, song.ext)
     }
 
@@ -901,6 +933,7 @@ class AudioPlayer private constructor(private val appContext: Context) {
         ) {
             syncPlaylist(queue.position, 0L)
         }
+        ensurePlaybackService()
         resolveCurrent(song, from)
     }
 

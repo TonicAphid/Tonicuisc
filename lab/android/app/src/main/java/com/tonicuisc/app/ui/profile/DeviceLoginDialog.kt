@@ -63,46 +63,56 @@ fun DeviceLoginDialog(onDismiss: () -> Unit) {
             name = "Android",
             deviceId = app.credentials?.deviceId,
         )
+        // 注意：不要在 runCatching/onFailure 这类内联 lambda 里 break ——
+        // 那是实验特性（编译不过）。全部用「结果判空 + 标志位」处理。
         val started = runCatching { app.api.startDeviceHandshake(handshake) }
-        started.onFailure {
-            error = it.message ?: "申请设备码失败"
+        val current = started.getOrNull()
+        if (current == null) {
+            error = started.exceptionOrNull()?.message ?: "申请设备码失败"
             statusText = "申请失败"
-            return@LaunchedEffect
-        }
-        val current = started.getOrThrow()
-        challenge = current
-        statusText = "在浏览器打开登录页，输入上面的码批准"
+        } else {
+            challenge = current
+            statusText = "在浏览器打开登录页，输入上面的码批准"
 
-        while (!finished) {
-            delay(2000)
-            val result = runCatching { app.api.pollDevice(current) }
-            result.onFailure {
-                error = it.message ?: "轮询失败"
-                break
-            }
-            val payload = result.getOrNull() ?: break
-            when (DeviceFlowStatus.from(payload.status)) {
-                DeviceFlowStatus.APPROVED -> {
-                    val apiKey = payload.apiKey
-                    if (apiKey.isNullOrBlank()) {
-                        error = "服务器说已批准，但没给密钥，请重试"
+            while (!finished) {
+                delay(2000)
+                val result = runCatching { app.api.pollDevice(current) }
+                val payload = result.getOrNull()
+                if (payload == null) {
+                    error = result.exceptionOrNull()?.message ?: "轮询失败"
+                    break
+                }
+                when (DeviceFlowStatus.from(payload.status)) {
+                    DeviceFlowStatus.APPROVED -> {
+                        val apiKey = payload.apiKey
+                        if (apiKey.isNullOrBlank()) {
+                            error = "服务器说已批准，但没给密钥，请重试"
+                            break
+                        }
+                        app.updateCredentials(
+                            DeviceCredentials(
+                                apiKey = apiKey,
+                                deviceId = payload.deviceId ?: "",
+                                username = payload.username,
+                            ),
+                        )
+                        finished = true
+                        statusText = "登录成功"
+                    }
+                    DeviceFlowStatus.PENDING, DeviceFlowStatus.UNKNOWN -> Unit
+                    DeviceFlowStatus.DENIED -> {
+                        error = "你拒绝了这次登录"
                         break
                     }
-                    app.updateCredentials(
-                        DeviceCredentials(
-                            apiKey = apiKey,
-                            deviceId = payload.deviceId ?: "",
-                            username = payload.username,
-                        ),
-                    )
-                    finished = true
-                    statusText = "登录成功"
+                    DeviceFlowStatus.EXPIRED -> {
+                        error = "设备码已过期，请重试"
+                        break
+                    }
+                    DeviceFlowStatus.CLAIMED -> {
+                        error = "设备码已被使用，请重试"
+                        break
+                    }
                 }
-                DeviceFlowStatus.PENDING -> Unit
-                DeviceFlowStatus.DENIED -> { error = "你拒绝了这次登录"; break }
-                DeviceFlowStatus.EXPIRED -> { error = "设备码已过期，请重试"; break }
-                DeviceFlowStatus.CLAIMED -> { error = "设备码已被使用，请重试"; break }
-                DeviceFlowStatus.UNKNOWN -> Unit
             }
         }
     }
