@@ -31,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.tonicuisc.app.data.model.ListenHeatmap
 import com.tonicuisc.app.ui.LocalAppModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val HEATMAP_DAYS = 200
 
@@ -54,6 +56,7 @@ private const val HEATMAP_DAYS = 200
 fun ProfileScreen(onOpenSettings: () -> Unit) {
     val app = LocalAppModel.current
     val playerState by app.player.state.collectAsState()
+    val scope = rememberCoroutineScope()
     var showLogin by remember { mutableStateOf(false) }
     var heatmap by remember { mutableStateOf<ListenHeatmap?>(null) }
     var heatmapError by remember { mutableStateOf<String?>(null) }
@@ -128,7 +131,7 @@ fun ProfileScreen(onOpenSettings: () -> Unit) {
             error = heatmapError,
             loading = heatmapLoading,
             authenticated = app.isAuthenticated,
-            onRetry = { loadHeatmap() },
+            onRetry = { scope.launch { loadHeatmap() } },
         )
     }
 }
