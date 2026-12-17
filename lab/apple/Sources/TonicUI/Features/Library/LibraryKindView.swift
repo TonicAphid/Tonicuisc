@@ -3,8 +3,6 @@ import TonicCore
 import TonicDesign
 
 /// 单个列表的歌曲页：我喜欢 / 收藏 / 历史播放。
-///
-/// 从「列表」首屏的三个方块点进来，内容与原来的分段列表完全一致。
 struct LibraryKindView: View {
     @Environment(AppSession.self) private var session
     let kind: LibraryKind
@@ -58,29 +56,76 @@ struct LibraryKindView: View {
     }
 
     private var list: some View {
-        List(songs) { song in
-            SongRow(
-                song: song,
-                isCurrent: session.player.current?.id == song.id,
-                isPlaying: session.player.isPlaying,
-                isLiked: session.library.isLiked(song),
-                onPlay: { session.player.play(song, in: songs) },
-                onToggleLike: {
-                    Task { await session.library.toggle(.like, song: song) }
-                }
-            )
-            .listRowBackground(Color.clear)
-            .listRowInsets(
-                EdgeInsets(
-                    top: 2,
+        List {
+            actionHeader
+                .listRowInsets(EdgeInsets(
+                    top: 10,
                     leading: TonicMetrics.pagePadding,
-                    bottom: 2,
+                    bottom: 12,
                     trailing: TonicMetrics.pagePadding
+                ))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            ForEach(songs) { song in
+                SongRow(
+                    song: song,
+                    isCurrent: session.player.current?.id == song.id,
+                    isPlaying: session.player.isPlaying,
+                    isLiked: session.library.isLiked(song),
+                    onPlay: { session.player.play(song, in: songs) },
+                    onToggleLike: {
+                        Task { await session.library.toggle(.like, song: song) }
+                    }
                 )
-            )
+                .listRowBackground(Color.clear)
+                .listRowInsets(
+                    EdgeInsets(
+                        top: 2,
+                        leading: TonicMetrics.pagePadding,
+                        bottom: 2,
+                        trailing: TonicMetrics.pagePadding
+                    )
+                )
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .frame(maxWidth: TonicMetrics.maxContentWidth)
+        .frame(maxWidth: .infinity)
         .refreshable { await session.library.refreshAll() }
+    }
+
+    private var actionHeader: some View {
+        HStack(spacing: 12) {
+            Button {
+                if let first = songs.first {
+                    session.player.play(first, in: songs)
+                }
+            } label: {
+                Label("播放", systemImage: "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(TonicColor.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                let shuffled = songs.shuffled()
+                if let first = shuffled.first {
+                    session.player.play(first, in: shuffled)
+                }
+            } label: {
+                Label("随机播放", systemImage: "shuffle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(TonicColor.accent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
     }
 }

@@ -45,6 +45,8 @@ public final class AudioPlayer {
 
     /// 由 AppSession 注入：当前这一句歌词。控制中心 / CarPlay 的第二行显示它。
     public var lyricProvider: (@MainActor () -> String?)?
+    /// 当前歌曲切换时回调：AppSession 用来持久化「关闭前最后播放的歌」。
+    public var onCurrentSongChanged: (@MainActor (Song?) -> Void)?
 
     private let player: AVPlayer = {
         let player = AVPlayer()
@@ -54,6 +56,12 @@ public final class AudioPlayer {
     }()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var stallObserver: NSObjectProtocol?
+    @ObservationIgnored private var stallRecoveryTask: Task<Void, Never>?
+    #if os(iOS)
+    /// 后台切歌/取直链时申请短暂后台任务，防止系统在网络请求半路把进程挂起导致卡死。
+    @ObservationIgnored private var backgroundTransitionTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     /// 被打断前是不是在播：系统允许恢复时才自动接着放。
     @ObservationIgnored private var wasPlayingBeforeInterruption = false
@@ -76,6 +84,9 @@ public final class AudioPlayer {
     /// 监听当前 item 的 `status`：`AVPlayer` 对 403 / 401 / 文件损坏的表现是「静默不出声」，
     /// 不主动看的话界面会一直停在「准备中」。
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    /// 实时监听 AVPlayer.timeControlStatus：出声或缓冲恢复的瞬间立刻同步状态，
+    /// 不必等 0.25 秒一次的 periodicTimeObserver 轮询（消除开头 250ms 歌词滞后）。
+    @ObservationIgnored private var timeControlObservation: NSKeyValueObservation?
     /// 当前这首歌的「边播边存」加载器：播放器和缓存共用一条下载。
     /// `AVAssetResourceLoader` 对代理只是弱引用，所以得自己强持有；换歌 / 停止时必须 `invalidate`。
     @ObservationIgnored private var streamLoader: StreamingCacheLoader?
@@ -190,6 +201,12 @@ public final class AudioPlayer {
             }
         }
 
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncTransportState()
+            }
+        }
+
         NowPlayingCenter.configure(
             play: { [weak self] in self?.resume() },
             pause: { [weak self] in self?.pause() },
@@ -214,6 +231,16 @@ public final class AudioPlayer {
     }
 
     // MARK: - 播放入口
+
+    /// App 启动时恢复上次关闭前正在听的歌：放进底部播放栏待命，进度归零、不自动出声。
+    public func restoreLastSong(_ song: Song) {
+        guard queue.current == nil else { return }
+        queue.replace(with: [song], startingAt: 0)
+        elapsed = 0
+        duration = TimeInterval(max(song.durationSeconds, 0))
+        buffered = 0
+        state = .paused
+    }
 
     /// 播一首歌。`songs` 传了就整批换进队列（搜索结果 / 列表整页），否则只插这一首。
     public func play(_ song: Song, in songs: [Song]? = nil) {
@@ -287,6 +314,8 @@ public final class AudioPlayer {
         streamLoader?.invalidate()
         streamLoader = nil
         statusObservation = nil
+        clearStallObserver()
+        endBackgroundTransition()
         flushListen()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -305,6 +334,9 @@ public final class AudioPlayer {
         streamLoader?.invalidate()
         streamLoader = nil
         statusObservation = nil
+        timeControlObservation = nil
+        clearStallObserver()
+        endBackgroundTransition()
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let timeObserver {
@@ -351,6 +383,8 @@ public final class AudioPlayer {
         loadTask?.cancel()
         flushListen()
 
+        onCurrentSongChanged?(song)
+        beginBackgroundTransition()
         seekTarget = nil
         elapsed = 0
         duration = TimeInterval(max(song.durationSeconds, 0))
@@ -525,10 +559,11 @@ public final class AudioPlayer {
         sourceKind = kind
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
-            // 给一点前向缓冲即可开播，避免 AVPlayer 等太久才出声
-            item.preferredForwardBufferDuration = 8
+            // 后台播放保留 20 秒前向缓冲余量，抗锁屏网络抖动与限速
+            item.preferredForwardBufferDuration = 20
         }
         observeEnd(of: item)
+        observeStall(of: item)
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             guard observed.status == .failed else { return }
             let message = observed.error?.localizedDescription
@@ -546,7 +581,64 @@ public final class AudioPlayer {
         lastNowPlayingSync = 0
         updateNowPlaying()
         reportHistory()
+        endBackgroundTransition()
         Log.player.info("开始播放 \(self.queue.current?.name ?? "", privacy: .public)")
+    }
+
+    private func observeStall(of item: AVPlayerItem) {
+        clearStallObserver()
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handlePlaybackStall()
+            }
+        }
+    }
+
+    private func clearStallObserver() {
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = nil
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+            self.stallObserver = nil
+        }
+    }
+
+    /// 后台网络抖动导致播放卡住时，短暂等待缓冲恢复后自动轻推 `play()`，避免永久静默卡死。
+    private func handlePlaybackStall() {
+        guard state == .playing || state == .preparing else { return }
+        stallRecoveryTask?.cancel()
+        stallRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard let self, !Task.isCancelled else { return }
+            guard self.state == .playing || self.state == .preparing,
+                  self.player.currentItem != nil,
+                  self.player.timeControlStatus != .playing else { return }
+            self.activateAudioSession()
+            self.player.play()
+        }
+    }
+
+    private func beginBackgroundTransition() {
+        #if os(iOS)
+        endBackgroundTransition()
+        backgroundTransitionTask = UIApplication.shared.beginBackgroundTask(withName: "TonicuiscTrackTransition") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundTransition()
+            }
+        }
+        #endif
+    }
+
+    private func endBackgroundTransition() {
+        #if os(iOS)
+        guard backgroundTransitionTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTransitionTask)
+        backgroundTransitionTask = .invalid
+        #endif
     }
 
     /// 上报播放历史。

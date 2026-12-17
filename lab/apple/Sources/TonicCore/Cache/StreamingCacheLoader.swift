@@ -27,7 +27,7 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     /// 自定义 scheme：只有换成它，`AVPlayer` 才会来问我们要数据，而不是自己去连网。
     static let scheme = "tonicstream"
 
-    let queue = DispatchQueue(label: "com.tonicuisc.streaming-loader")
+    let queue = DispatchQueue(label: "com.tonicuisc.streaming-loader", qos: .userInitiated)
 
     // MARK: 构造参数
 
@@ -56,6 +56,10 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     private var downloaded: Int64 = 0
     private var pumpFinished = false
     private var pumpError: Error?
+    /// 后台切歌/锁屏时连接容易被系统或 CDN 中断：记录续传起点与重试次数，支持 Range 自动续传。
+    private var pumpResumeOffset: Int64 = 0
+    private var pumpRetries = 0
+    private static let maxPumpRetries = 3
 
     // MARK: AVPlayer 的请求
 
@@ -91,7 +95,11 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         operations.underlyingQueue = queue
 
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 30
+        // 声明为音视频流服务：防止 App 进后台后被 iOS 网络调度器大幅限速或挂起
+        configuration.networkServiceType = .avStreaming
+        configuration.waitsForConnectivity = true
+        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.timeoutIntervalForRequest = 12
         configuration.timeoutIntervalForResource = 30 * 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
@@ -160,9 +168,34 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
 
     private func startPumpIfNeeded() {
         guard pump == nil, !pumpFinished, pumpError == nil else { return }
+        pumpResumeOffset = 0
+        pumpRetries = 0
         let task = session.dataTask(with: makeRequest())
+        task.priority = URLSessionTask.highPriority
         pump = task
         task.resume()
+    }
+
+    /// 后台下载连接意外断开时，若服务器支持 Range，则从已下载字节处无感续传，避免卡死或丢弃缓存。
+    private func tryResumePump() -> Bool {
+        guard !invalidated,
+              supportsRange,
+              let length = contentLength,
+              downloaded > 0,
+              downloaded < length,
+              writer != nil,
+              pumpRetries < Self.maxPumpRetries else {
+            return false
+        }
+        pumpRetries += 1
+        pumpResumeOffset = downloaded
+        var request = makeRequest()
+        request.setValue("bytes=\(downloaded)-", forHTTPHeaderField: "Range")
+        let task = session.dataTask(with: request)
+        task.priority = URLSessionTask.highPriority
+        pump = task
+        task.resume()
+        return true
     }
 
     /// 把所有挂起的请求往前推一步。数据到了 / 响应头到了 / 请求新来了，都走这里。
@@ -271,6 +304,7 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         var request = makeRequest()
         request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: request)
+        task.priority = URLSessionTask.highPriority
         item.rangeTask = task
         rangeTasks[task.taskIdentifier] = item
         task.resume()
@@ -333,6 +367,21 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
             abort(URLError(.cannotDecodeContentData))
             return
         }
+
+        // 断点续传响应：校验 206 与起始字节，直接继续往已打开的 writer 追加即可
+        if pumpResumeOffset > 0 {
+            guard http.statusCode == 206,
+                  let got = http.value(forHTTPHeaderField: "Content-Range"),
+                  let gotStart = Self.contentRangeStart(of: got),
+                  gotStart == pumpResumeOffset,
+                  writer != nil else {
+                abort(URLError(.badServerResponse))
+                return
+            }
+            completion(.allow)
+            return
+        }
+
         // 不知道总长度 / 带了压缩编码：没法回答 AVPlayer 的「内容信息」，也没法校验完整性
         guard http.expectedContentLength > 0, http.value(forHTTPHeaderField: "Content-Encoding") == nil else {
             abort(URLError(.dataLengthExceedsMaximum))
@@ -430,6 +479,7 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
                 return
             }
             downloaded += Int64(data.count)
+            pumpRetries = 0
             if reader == nil, let tempURL {
                 reader = try? FileHandle(forReadingFrom: tempURL)
             }
@@ -452,7 +502,13 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
 
         if task === pump {
             if let error {
+                if (error as NSError).code != NSURLErrorCancelled, tryResumePump() {
+                    return
+                }
                 pumpError = error
+            } else if let length = contentLength, downloaded < length, tryResumePump() {
+                // 服务器提前 EOF 断开但未报错：尝试从断点续传
+                return
             } else {
                 finishPump()
             }

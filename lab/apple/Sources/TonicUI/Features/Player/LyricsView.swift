@@ -82,6 +82,15 @@ struct LyricsScroller: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     /// App 内「忽略系统减弱动态效果」开关（设置 → 播放，默认开）。
     private let ignoreSystemReduceMotion: Bool
+    /// 用户对当前歌曲手动微调的歌词偏移（秒）；正数提前、负数延后。
+    private let userOffset: TimeInterval
+    /// 供运行中的 `follow()` 异步循环实时读取最新偏移，不必重启 `.task`。
+    @State private var syncedUserOffset: TimeInterval
+
+    /// 实际生效的总歌词偏移（服务端 `offset_ms` + 用户手动微调）。
+    private var effectiveOffset: TimeInterval {
+        timeline.offset + userOffset
+    }
 
     /// 实际生效的「减弱动态效果」：系统开了、并且 App 内没忽略时才为 true。
     ///
@@ -98,12 +107,15 @@ struct LyricsScroller: View {
         timeline: LyricsTimeline,
         player: AudioPlayer,
         isDraggingLyrics: Binding<Bool> = .constant(false),
-        ignoreSystemReduceMotion: Bool = false
+        ignoreSystemReduceMotion: Bool = false,
+        userOffset: TimeInterval = 0
     ) {
         self.timeline = timeline
         self.player = player
         self._isDraggingLyrics = isDraggingLyrics
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
+        self.userOffset = userOffset
+        self._syncedUserOffset = State(initialValue: userOffset)
     }
 
     /// 点击跳转后钉住的那一行。
@@ -138,6 +150,9 @@ struct LyricsScroller: View {
                 viewportHeight = newHeight
             }
             .onChange(of: geo.size.width) { heights = [:] }
+            .onChange(of: userOffset) { _, newValue in
+                syncedUserOffset = newValue
+            }
             .onChange(of: touching) {
                 if !touching { recoverIfTouchCancelled() }
             }
@@ -281,7 +296,7 @@ struct LyricsScroller: View {
                     staggered: staggered,
                     reduceMotion: reduceMotion,
                     player: player,
-                    offset: timeline.offset,
+                    offset: effectiveOffset,
                     onTap: { select(row) }
                 )
                 .equatable()
@@ -342,7 +357,7 @@ struct LyricsScroller: View {
 
         var isFirst = true
         while !Task.isCancelled {
-            let index = resolvedIndex(timeline.index(at: player.playbackTime()))
+            let index = resolvedIndex(timeline.index(at: player.playbackTime() + syncedUserOffset))
             if isFirst || index != currentIndex {
                 advance(to: index, animated: !isFirst)
                 isFirst = false
@@ -632,7 +647,7 @@ struct LyricsScroller: View {
         }
         // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
         // 那样高亮会先落回上一行、过一会儿再跳回来。
-        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) + 0.05, 0))
+        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset + 0.05, 0))
     }
 
     @ViewBuilder

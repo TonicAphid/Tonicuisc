@@ -3,9 +3,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 「列表」页：上面三个方块（我喜欢 / 收藏 / 历史播放），下面是我创建的歌单。
-///
-/// 方块点进去是完整的歌曲列表；歌单来自 `/api/playlists`，按最近更新排序。
+/// 「列表」页：原生大标题 + 紧凑三入口（我喜欢 / 收藏 / 历史播放）+ 我的歌单。
 struct LibraryView: View {
     @Environment(AppSession.self) private var session
 
@@ -15,10 +13,7 @@ struct LibraryView: View {
     @State private var playlists: [Playlist] = []
     @State private var playlistsPhase: Phase = .idle
     @State private var activeSheet: Sheet?
-    /// 点「删除」后先弹确认，别让一滑手把歌单删了。
     @State private var pendingDelete: Playlist?
-    /// 点方块后要 push 的列表类型。方块在 List 行里，不能用 NavigationLink，
-    /// 否则 List 会把整行当成一个链接（三角号 + 点一个同时开三个）。
     @State private var selectedKind: LibraryKind?
 
     private enum Phase: Equatable {
@@ -28,7 +23,6 @@ struct LibraryView: View {
         case failed(String)
     }
 
-    /// 列表页能弹的面板。用一个枚举管：同一个视图上别挂两个 `.sheet`。
     private enum Sheet: String, Identifiable, Equatable {
         case createPlaylist
         case importPlaylist
@@ -36,28 +30,24 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
-    /// 手写 init：`@State` 是 private 的，自动生成的逐成员初始化器会跟着变成 private，
-    /// 跨文件就调不到了。
     init(onRequestLogin: @escaping () -> Void = {}) {
         self.onRequestLogin = onRequestLogin
     }
 
     var body: some View {
-        // 歌单行要在 List 里才吃得到系统的左滑操作，所以整页换成 List；
-        // 方块和标题各占一行，行间距/分隔线自己控制，观感和原来的 ScrollView 一致。
         List {
             tiles
                 .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 16)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
             playlistsHeader
                 .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.top, 2)
-                .padding(.bottom, 4)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -66,13 +56,12 @@ struct LibraryView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        // 宽屏上别把行拉到整窗宽：和别的页面共用同一套可读宽度
         .frame(maxWidth: TonicMetrics.maxContentWidth)
         .frame(maxWidth: .infinity)
         .playerBarInset()
         .background(TonicColor.canvas)
         .navigationTitle(AppSection.library.title)
-        .tonicInlineTitle()
+        .tonicLargeTitle()
         .navigationDestination(item: $selectedKind) { kind in
             LibraryKindView(kind: kind, onRequestLogin: onRequestLogin)
         }
@@ -89,7 +78,6 @@ struct LibraryView: View {
                 ImportPlaylistSheet()
             }
         }
-        // 导入是后台任务：面板关掉时它可能刚跑完，回来重新拉一遍歌单列表
         .onChange(of: activeSheet) { _, sheet in
             if sheet == nil {
                 Task { await loadPlaylists() }
@@ -113,17 +101,14 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - 三个方块
+    // MARK: - 紧凑三入口（去掉空洞正方形与灰框）
 
     private var tiles: some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
-            spacing: 12
+            columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+            spacing: 10
         ) {
             ForEach(LibraryKind.allCases) { kind in
-                // 这里不能用 NavigationLink：List 会把「一行里的 NavigationLink」当成
-                // 整行可点，还会加一个三角号，点任意一个方块会同时触发三个链接。
-                // 改成 Button + navigationDestination(item:)，三个方块各点各的。
                 Button {
                     selectedKind = kind
                 } label: {
@@ -142,21 +127,19 @@ struct LibraryView: View {
     // MARK: - 我的歌单
 
     private var playlistsHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Text("我的歌单")
                 .font(TonicFont.sectionTitle)
 
             if playlistsPhase == .loading {
                 ProgressView().controlSize(.small)
+            } else if !playlists.isEmpty {
+                Text("\(playlists.count)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
-
-            if !playlists.isEmpty {
-                Text("\(playlists.count) 个")
-                    .font(TonicFont.caption)
-                    .foregroundStyle(.secondary)
-            }
 
             if session.isAuthenticated {
                 Button {
@@ -164,9 +147,11 @@ struct LibraryView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(TonicColor.accent)
+                        .frame(width: 32, height: 32)
+                        .background(TonicColor.accentSoft, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(TonicColor.accent)
                 .accessibilityLabel("导入歌单")
                 .help("从 QQ 音乐导入歌单")
 
@@ -174,10 +159,12 @@ struct LibraryView: View {
                     activeSheet = .createPlaylist
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(TonicColor.accent)
+                        .frame(width: 32, height: 32)
+                        .background(TonicColor.accentSoft, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(TonicColor.accent)
                 .accessibilityLabel("新建歌单")
             }
         }
@@ -224,7 +211,7 @@ struct LibraryView: View {
                     compactHint(
                         symbol: "music.note.list",
                         title: "还没有创建歌单",
-                        message: "点右上角的「+」建一个；也可以点旁边的下载图标，从 QQ 音乐导入一张公开歌单。"
+                        message: "点右上角「+」新建歌单，或点下载图标导入公开歌单。"
                     )
                     .listRowInsets(hintInsets)
                     .listRowBackground(Color.clear)
@@ -236,7 +223,6 @@ struct LibraryView: View {
         }
     }
 
-    /// 置顶的排在前面（最近置顶的最前），其余保持服务端「最近更新」的顺序。
     private var orderedPlaylists: [Playlist] {
         let pinned = session.preferences.pinnedPlaylistIDs
         guard !pinned.isEmpty else { return playlists }
@@ -305,7 +291,7 @@ struct LibraryView: View {
 
     private func playlistRow(_ playlist: Playlist) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 playlistArtwork(playlist)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -316,35 +302,35 @@ struct LibraryView: View {
 
                         if session.isPlaylistPinned(playlist.id) {
                             Image(systemName: "pin.fill")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.orange)
                         }
                     }
 
                     Text(playlistSubtitle(playlist))
-                        .font(TonicFont.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
 
                 Spacer(minLength: 8)
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
 
             Divider()
-                .opacity(0.3)
-                .padding(.leading, 58)
+                .opacity(0.25)
+                .padding(.leading, 68)
         }
         .contentShape(Rectangle())
     }
 
-    /// 封面用第一首歌的图；空歌单 / 旧服务端没有封面字段时退回原来的渐变占位。
     @ViewBuilder
     private func playlistArtwork(_ playlist: Playlist) -> some View {
         if let cover = playlist.coverURL {
-            AsyncCover(url: cover, size: 46)
+            AsyncCover(url: cover, size: 54)
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
         } else {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: [TonicColor.accent, TonicColor.accent.opacity(0.55)],
@@ -352,12 +338,13 @@ struct LibraryView: View {
                         endPoint: .bottomTrailing
                     )
                 )
-                .frame(width: 46, height: 46)
+                .frame(width: 54, height: 54)
                 .overlay {
                     Image(systemName: "music.note.list")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(.white)
                 }
+                .shadow(color: TonicColor.accent.opacity(0.22), radius: 6, y: 3)
         }
     }
 
@@ -388,7 +375,6 @@ struct LibraryView: View {
                 playlists.removeAll { $0.id == playlist.id }
             }
             playlistsPhase = .loaded
-            // 置顶记录跟着一起清掉，避免 Preferences 里越攒越多
             if session.isPlaylistPinned(playlist.id) {
                 session.togglePinnedPlaylist(playlist.id)
             }
@@ -410,13 +396,13 @@ struct LibraryView: View {
     ) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 18, weight: .light))
-                .foregroundStyle(.tertiary)
-                .frame(width: 32, height: 32)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.callout.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -427,16 +413,16 @@ struct LibraryView: View {
 
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .tint(TonicColor.accent)
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            TonicColor.subtleSurface,
-            in: RoundedRectangle(cornerRadius: TonicMetrics.smallRadius, style: .continuous)
+            TonicColor.surface,
+            in: RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous)
         )
     }
 
@@ -479,7 +465,7 @@ struct LibraryView: View {
     }
 }
 
-// MARK: - 方块
+// MARK: - 紧凑三入口卡片
 
 private struct LibraryTile: View {
     let kind: LibraryKind
@@ -487,49 +473,76 @@ private struct LibraryTile: View {
     let isAuthenticated: Bool
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(TonicColor.surface)
-            .aspectRatio(1, contentMode: .fit)
-            .overlay(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(systemName: kind.symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 34, height: 34)
-                        .background(tint.opacity(0.14), in: Circle())
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: kind.symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 32, height: 32)
+                    .background(tint.opacity(0.15), in: Circle())
 
-                    Spacer(minLength: 0)
+                Spacer(minLength: 0)
 
-                    Text(kind.title)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-
-                    Text(isAuthenticated ? "\(count) 首" : "未登录")
-                        .font(.caption2)
+                if isAuthenticated {
+                    Text("\(count)")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                .padding(12)
             }
-            .overlay {
+
+            Text(kind.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack(alignment: .bottom) {
+                Capsule()
+                    .fill(tint.opacity(0.32))
+                    .frame(height: 14)
+                    .padding(.horizontal, 14)
+                    .blur(radius: 14)
+                    .offset(y: 8)
+                    .allowsHitTesting(false)
+
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(TonicColor.separator.opacity(0.5), lineWidth: 0.5)
+                    .fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.14), TonicColor.surface],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.14), Color.white.opacity(0.03), tint.opacity(0.30)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                    }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var tint: Color {
         switch kind {
         case .like: return TonicColor.like
         case .favorite: return .orange
-        case .history: return TonicColor.accent
+        case .history: return Color(red: 0.24, green: 0.52, blue: 0.96)
         }
     }
 }
 
 // MARK: - 新建歌单
 
-/// 只填名字，默认私密；建好后直接插进列表，不用再等一次刷新。
 private struct CreatePlaylistSheet: View {
     @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss

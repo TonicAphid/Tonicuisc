@@ -70,7 +70,20 @@ public final class AppSession {
         // 当成「返回 String」直接报错。
         self.player.lyricProvider = { [weak self] () -> String? in
             guard let self else { return nil }
-            return self.lyrics.currentLine(at: self.player.elapsed)
+            let offset = self.player.current.map { self.lyricOffset(for: $0.id) } ?? 0
+            return self.lyrics.currentLine(at: self.player.elapsed + offset)
+        }
+
+        self.player.onCurrentSongChanged = { [weak self] song in
+            guard let self, let song else { return }
+            if self.preferences.lastPlayedSong != song {
+                self.preferences.lastPlayedSong = song
+                PreferencesStorage.save(self.preferences)
+            }
+        }
+
+        if let lastSong = preferences.lastPlayedSong {
+            self.player.restoreLastSong(lastSong)
         }
     }
 
@@ -238,6 +251,30 @@ public final class AppSession {
     /// 想真正省电 / 防晃眼可以关掉。
     public func setIgnoreSystemReduceMotion(_ ignored: Bool) {
         preferences.ignoreSystemReduceMotion = ignored
+        PreferencesStorage.save(preferences)
+    }
+
+    // MARK: - 歌词偏移微调
+
+    /// 某首歌的手动歌词偏移（秒）。正数让歌词提前，负数让歌词延后。
+    public func lyricOffset(for songID: String) -> TimeInterval {
+        preferences.lyricOffsets[songID] ?? 0
+    }
+
+    /// 按步进微调某首歌的歌词偏移（限制在 ±15 秒内，对齐到 0.05 秒避免浮点尾数）。
+    public func adjustLyricOffset(for songID: String, by delta: TimeInterval) {
+        let raw = lyricOffset(for: songID) + delta
+        let clamped = min(max(raw, -15), 15)
+        let rounded = (clamped * 20).rounded() / 20
+        setLyricOffset(rounded, for: songID)
+    }
+
+    public func setLyricOffset(_ offset: TimeInterval, for songID: String) {
+        if abs(offset) < 0.001 {
+            preferences.lyricOffsets.removeValue(forKey: songID)
+        } else {
+            preferences.lyricOffsets[songID] = offset
+        }
         PreferencesStorage.save(preferences)
     }
 

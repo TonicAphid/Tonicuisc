@@ -21,6 +21,10 @@ public struct Preferences: Sendable, Equatable {
     /// 只在本机排序，不同步服务端：服务端没有「置顶」字段，而且歌单列表本来就按
     /// 「最近更新」排序——为了置顶去改 `updated` 会让歌单显示成「刚刚更新」，更怪。
     public var pinnedPlaylistIDs: [String]
+    /// 每首歌的手动歌词偏移（秒）。key 为歌曲 id；正数让歌词提前，负数让歌词延后。
+    public var lyricOffsets: [String: Double]
+    /// App 关闭前最后播放的那首歌：重新打开时直接显示在底部播放栏（不恢复历史播放进度）。
+    public var lastPlayedSong: Song?
 
     public static let maximumRecentSearches = 10
     public static let cacheLimitChoices = [256, 512, 1024, 2048]
@@ -32,7 +36,9 @@ public struct Preferences: Sendable, Equatable {
         audioCacheEnabled: Bool = true,
         audioCacheLimitMB: Int = 512,
         ignoreSystemReduceMotion: Bool = true,
-        pinnedPlaylistIDs: [String] = []
+        pinnedPlaylistIDs: [String] = [],
+        lyricOffsets: [String: Double] = [:],
+        lastPlayedSong: Song? = nil
     ) {
         self.serverAddress = serverAddress
         self.playbackMode = playbackMode
@@ -41,6 +47,8 @@ public struct Preferences: Sendable, Equatable {
         self.audioCacheLimitMB = audioCacheLimitMB
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
         self.pinnedPlaylistIDs = pinnedPlaylistIDs
+        self.lyricOffsets = lyricOffsets
+        self.lastPlayedSong = lastPlayedSong
     }
 
     /// 把一个关键词插到历史最前面：去重、限长。
@@ -72,6 +80,8 @@ public enum PreferencesStorage {
         static let cacheLimit = "tonic.preferences.cacheLimitMB"
         static let ignoreReduceMotion = "tonic.preferences.ignoreSystemReduceMotion"
         static let pinnedPlaylists = "tonic.preferences.pinnedPlaylists"
+        static let lyricOffsets = "tonic.preferences.lyricOffsets"
+        static let lastPlayedSong = "tonic.preferences.lastPlayedSong"
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> Preferences {
@@ -84,6 +94,16 @@ public enum PreferencesStorage {
         // 旧版本没有这个键：没设过时按「忽略系统减弱动态效果」处理（App 内默认开满动效）
         let ignoreReduceMotion = defaults.object(forKey: Key.ignoreReduceMotion) as? Bool ?? true
         let pinned = defaults.stringArray(forKey: Key.pinnedPlaylists) ?? []
+        var lyricOffsets: [String: Double] = [:]
+        if let raw = defaults.dictionary(forKey: Key.lyricOffsets) {
+            for (key, value) in raw {
+                if let seconds = value as? Double {
+                    lyricOffsets[key] = seconds
+                } else if let number = value as? NSNumber {
+                    lyricOffsets[key] = number.doubleValue
+                }
+            }
+        }
         return Preferences(
             serverAddress: address,
             playbackMode: mode,
@@ -91,7 +111,11 @@ public enum PreferencesStorage {
             audioCacheEnabled: cacheEnabled,
             audioCacheLimitMB: cacheLimit,
             ignoreSystemReduceMotion: ignoreReduceMotion,
-            pinnedPlaylistIDs: pinned
+            pinnedPlaylistIDs: pinned,
+            lyricOffsets: lyricOffsets,
+            lastPlayedSong: defaults.data(forKey: Key.lastPlayedSong).flatMap {
+                try? JSONDecoder().decode(Song.self, from: $0)
+            }
         )
     }
 
@@ -103,5 +127,11 @@ public enum PreferencesStorage {
         defaults.set(preferences.audioCacheLimitMB, forKey: Key.cacheLimit)
         defaults.set(preferences.ignoreSystemReduceMotion, forKey: Key.ignoreReduceMotion)
         defaults.set(preferences.pinnedPlaylistIDs, forKey: Key.pinnedPlaylists)
+        defaults.set(preferences.lyricOffsets, forKey: Key.lyricOffsets)
+        if let song = preferences.lastPlayedSong, let data = try? JSONEncoder().encode(song) {
+            defaults.set(data, forKey: Key.lastPlayedSong)
+        } else {
+            defaults.removeObject(forKey: Key.lastPlayedSong)
+        }
     }
 }

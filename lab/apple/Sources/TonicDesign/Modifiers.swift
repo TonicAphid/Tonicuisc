@@ -1,26 +1,52 @@
 import SwiftUI
 
-/// 卡片容器：底色 + 圆角 + 细边框。
-///
-/// 用 `background` 叠两层而不是 `Material`：Material 在深色下会透出下层内容，
-/// 列表滚动时看起来会「脏」，音乐 App 的列表尤其明显。
+/// 深色质感卡片容器：纯黑底上的深炭黑表面 + 顶部/底部边缘高光 + 卡片下方柔和溢光。
 public struct TonicCard: ViewModifier {
-    public init() {}
+    let glowColor: Color
+
+    public init(glowColor: Color = .white) {
+        self.glowColor = glowColor
+    }
 
     public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius + 2, style: .continuous)
         content
             .padding(TonicMetrics.cardPadding)
-            .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous)
-                    .strokeBorder(TonicColor.separator.opacity(0.5), lineWidth: 0.5)
-            )
+            .background {
+                ZStack(alignment: .bottom) {
+                    // 卡片下方柔和高光：纯黑背景上黑投影看不见，靠微弱底光托出悬浮层次
+                    Capsule()
+                        .fill(glowColor.opacity(0.13))
+                        .frame(height: 18)
+                        .padding(.horizontal, 26)
+                        .blur(radius: 16)
+                        .offset(y: 10)
+                        .allowsHitTesting(false)
+
+                    shape
+                        .fill(TonicColor.surface)
+                        .overlay {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(0.14),
+                                        Color.white.opacity(0.03),
+                                        Color.white.opacity(0.16)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                        }
+                }
+            }
     }
 }
 
 public extension View {
-    func tonicCard() -> some View {
-        modifier(TonicCard())
+    func tonicCard(glowColor: Color = .white) -> some View {
+        modifier(TonicCard(glowColor: glowColor))
     }
 
     /// 限制内容最大宽度并居中：macOS / iPad 上全屏拉满会很难看。

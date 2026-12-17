@@ -2,10 +2,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 歌单详情：展示歌曲、直接播放。
-///
-/// 单首歌左滑可以从歌单里删掉（只删歌单条目，不删歌曲本身）。写操作以前都留给
-/// 网页端，但「把不想要的歌从歌单里划掉」是手机上最高频的动作，值得做进来。
+/// 歌单详情：居中大封面 + 封面氛围柔光 + 播放/随机双主按钮 + 歌曲列表。
 struct PlaylistDetailView: View {
     @Environment(AppSession.self) private var session
 
@@ -25,12 +22,16 @@ struct PlaylistDetailView: View {
         case failed(String)
     }
 
+    private var heroCoverURL: URL? {
+        detail?.coverURL ?? playlist.coverURL ?? songs.first?.coverURL
+    }
+
     var body: some View {
         Group {
             switch phase {
             case .idle, .loading:
                 if songs.isEmpty {
-                    LoadingRowsView(count: 5)
+                    LoadingRowsView(count: 6)
                 } else {
                     list
                 }
@@ -63,12 +64,8 @@ struct PlaylistDetailView: View {
     }
 
     private var list: some View {
-        // List 才能吃系统左滑；宽度限制和别的页面保持一致，宽屏上不拉满整窗。
         List {
-            header
-                .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
+            heroHeader
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -107,38 +104,122 @@ struct PlaylistDetailView: View {
         .refreshable { await load() }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let description = detail?.description, !description.isEmpty {
-                Text(description)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+    private var heroHeader: some View {
+        ZStack(alignment: .top) {
+            if let coverURL = heroCoverURL {
+                ArtworkBackdrop(url: coverURL)
+                    .frame(height: 310)
+                    .opacity(0.28)
+                    .mask(
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0.45), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .allowsHitTesting(false)
             }
 
-            HStack(spacing: 12) {
-                Label("\(songs.count) 首", systemImage: "music.note")
-                Label(
-                    detail?.isPublic == true ? "公开" : "私密",
-                    systemImage: detail?.isPublic == true ? "globe" : "lock"
-                )
+            VStack(spacing: 16) {
+                heroArtwork
+                    .padding(.top, 14)
 
-                Spacer()
+                VStack(spacing: 6) {
+                    Text(playlist.displayName)
+                        .font(.title2.weight(.bold))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
 
-                Button {
-                    if let first = songs.first {
-                        session.player.play(first, in: songs)
+                    Text("\(songs.count) 首歌曲 · \((detail?.isPublic ?? playlist.isPublic) ? "公开歌单" : "私密歌单")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    if let description = detail?.description, !description.isEmpty {
+                        Text(description)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.top, 2)
                     }
-                } label: {
-                    Label("播放全部", systemImage: "play.fill")
-                        .font(TonicFont.caption)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(TonicColor.accent)
-                .disabled(songs.isEmpty)
+                .padding(.horizontal, TonicMetrics.pagePadding)
+
+                HStack(spacing: 12) {
+                    Button {
+                        if let first = songs.first {
+                            session.player.play(first, in: songs)
+                        }
+                    } label: {
+                        Label("播放", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(TonicColor.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(songs.isEmpty)
+
+                    Button {
+                        let shuffled = songs.shuffled()
+                        if let first = shuffled.first {
+                            session.player.play(first, in: shuffled)
+                        }
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(TonicColor.accent)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(songs.isEmpty)
+                }
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.top, 2)
+                .padding(.bottom, 14)
             }
-            .font(TonicFont.caption)
-            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var heroArtwork: some View {
+        if let coverURL = heroCoverURL {
+            AsyncCover(url: coverURL, size: 210)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 210 * 0.18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.20), Color.white.opacity(0.04), Color.white.opacity(0.24)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                }
+                .background {
+                    ArtworkAmbientGlow(url: coverURL, blurRadius: 34, opacity: 0.62, yOffset: 16)
+                        .padding(.horizontal, 12)
+                }
+        } else {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [TonicColor.accent, TonicColor.accent.opacity(0.55)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 210, height: 210)
+                .overlay {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 56, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .shadow(color: TonicColor.accent.opacity(0.28), radius: 20, y: 10)
         }
     }
 
@@ -174,7 +255,6 @@ struct PlaylistDetailView: View {
             withAnimation(.easeInOut(duration: 0.2)) {
                 songs.removeAll { $0.id == song.id }
             }
-            // 歌单封面取第一首歌：删掉的可能正好是封面，让外层重新拉一次列表
             onItemsChanged()
         } catch let error as APIError where error == .cancelled {
             return

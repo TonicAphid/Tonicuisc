@@ -2,14 +2,14 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 「设置」：从「我的」里拆出来的全部非账号内容。
-///
-/// 服务器地址、播放模式、设备管理、关于都在这里；「我的」只留账号和听歌数据。
+/// 「设置」：服务器、播放、缓存、设备管理、关于与退出登录。
 struct SettingsView: View {
     @Environment(AppSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
 
     @State private var addressDraft = ""
     @State private var addressError: String?
+    @State private var showSignOutAlert = false
 
     var body: some View {
         Form {
@@ -20,11 +20,23 @@ struct SettingsView: View {
                 devicesSection
             }
             aboutSection
+            if session.isAuthenticated {
+                signOutSection
+            }
         }
         .formStyle(.grouped)
         .playerBarInset()
         .navigationTitle("设置")
         .tonicInlineTitle()
+        .alert("退出登录？", isPresented: $showSignOutAlert) {
+            Button("退出登录", role: .destructive) {
+                session.signOut()
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("退出后将清空本机登录凭证，重新配对设备即可恢复同步。")
+        }
         .task {
             addressDraft = ServerAddress.display(session.api.baseURL)
             if session.isAuthenticated {
@@ -195,6 +207,19 @@ struct SettingsView: View {
             LabeledContent("版本", value: "\(AppInfo.version) (\(AppInfo.build))")
             LabeledContent("平台", value: Platform.current.rawValue)
             LabeledContent("服务器", value: ServerAddress.display(session.api.baseURL))
+        }
+    }
+
+    // MARK: - 退出登录
+
+    private var signOutSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showSignOutAlert = true
+            } label: {
+                Text("退出登录")
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
         }
     }
 

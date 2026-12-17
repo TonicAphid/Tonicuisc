@@ -15,6 +15,7 @@ public struct RootView: View {
 
     public var body: some View {
         AppShell()
+            .preferredColorScheme(.dark)
             .environment(session)
             .task {
                 session.start()

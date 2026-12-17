@@ -250,6 +250,7 @@ private struct PressableButtonStyle: ButtonStyle {
 private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
     @Binding var isLyricsDragging: Bool
+    @State private var showOffsetControl = false
 
     var body: some View {
         if let song = session.player.current {
@@ -274,24 +275,127 @@ private struct LyricsPane: View {
                         isDraggingLyrics: $isLyricsDragging,
                         // App 内默认忽略系统的「减弱动态效果」：波浪 / 扫光 / 模糊层次
                         // 是这个 App 的核心观感，被系统一并关掉就像功能坏了。
-                        ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion
+                        ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
+                        userOffset: session.lyricOffset(for: song.id)
                     )
                 }
             }
+            .onChange(of: song.id) {
+                showOffsetControl = false
+            }
             .overlay(alignment: .bottomTrailing) {
-                Button {
-                    session.player.togglePlayPause()
-                } label: {
-                    PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
-                        .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .contentShape(Circle())
+                HStack(spacing: 10) {
+                    if session.lyrics.state == .ready {
+                        offsetControl(for: song)
+                    }
+
+                    Button {
+                        session.player.togglePlayPause()
+                    } label: {
+                        PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
+                            .frame(width: 44, height: 44)
+                            .tonicGlass(in: Circle(), interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
                 }
-                .buttonStyle(PressableButtonStyle())
+                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: showOffsetControl)
                 .padding(.trailing, 22)
                 .padding(.bottom, 18)
             }
         }
+    }
+
+    @ViewBuilder
+    private func offsetControl(for song: Song) -> some View {
+        let offset = session.lyricOffset(for: song.id)
+        let hasOffset = abs(offset) >= 0.001
+
+        if showOffsetControl {
+            HStack(spacing: 2) {
+                Button {
+                    session.adjustLyricOffset(for: song.id, by: -0.25)
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("歌词延后 0.25 秒")
+
+                Button {
+                    session.setLyricOffset(0, for: song.id)
+                } label: {
+                    Text(formatOffset(offset))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(hasOffset ? .primary : .secondary)
+                        .frame(minWidth: 52, minHeight: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("重置歌词偏移")
+
+                Button {
+                    session.adjustLyricOffset(for: song.id, by: 0.25)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("歌词提前 0.25 秒")
+
+                Button {
+                    showOffsetControl = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("收起歌词偏移微调")
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .frame(height: 44)
+            .tonicGlass(in: Capsule(), interactive: true)
+            .transition(.scale(scale: 0.9, anchor: .trailing).combined(with: .opacity))
+        } else {
+            Button {
+                showOffsetControl = true
+            } label: {
+                Group {
+                    if hasOffset {
+                        HStack(spacing: 4) {
+                            Image(systemName: "timer")
+                                .font(.system(size: 13, weight: .medium))
+                            Text(formatOffset(offset))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 44)
+                        .tonicGlass(in: Capsule(), interactive: true)
+                        .contentShape(Capsule())
+                    } else {
+                        Image(systemName: "timer")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .tonicGlass(in: Circle(), interactive: true)
+                            .contentShape(Circle())
+                    }
+                }
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel("调整歌词偏移")
+            .transition(.scale(scale: 0.9, anchor: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func formatOffset(_ offset: TimeInterval) -> String {
+        if abs(offset) < 0.001 {
+            return "0.00s"
+        }
+        return String(format: "%+.2fs", offset)
     }
 
     /// 小封面 + 歌名 / 歌手，左对齐。和 Apple Music 的歌词页一样：封面缩到左上角，歌词占满下面。

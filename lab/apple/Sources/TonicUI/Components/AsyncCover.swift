@@ -51,3 +51,50 @@ struct AsyncCover: View {
         }
     }
 }
+
+/// 卡片 / 封面下方的彩色溢光高光层。
+///
+/// 纯黑底色上传统黑色阴影完全看不见；把封面本身提饱和、重度模糊并向下偏移，
+/// 就能在卡片下方投出跟着专辑色走的彩色柔光，让卡片自然浮在黑底之上。
+struct ArtworkAmbientGlow: View {
+    let url: URL?
+    var blurRadius: CGFloat = 26
+    var opacity: Double = 0.55
+    var yOffset: CGFloat = 14
+
+    @State private var image: Image?
+    @State private var loadedURL: URL?
+
+    var body: some View {
+        Group {
+            if let image, loadedURL == url {
+                image
+                    .resizable()
+                    .scaledToFill()
+                    .saturation(1.6)
+                    .blur(radius: blurRadius)
+                    .opacity(opacity)
+            } else {
+                TonicColor.accent
+                    .blur(radius: blurRadius)
+                    .opacity(opacity * 0.35)
+            }
+        }
+        .offset(y: yOffset)
+        .allowsHitTesting(false)
+        .task(id: url) {
+            if let hit = CoverImages.cached(url) {
+                image = hit
+                loadedURL = url
+                return
+            }
+            image = nil
+            loadedURL = nil
+            guard let url else { return }
+            let loaded = await CoverImages.image(for: url)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            loadedURL = url
+        }
+    }
+}
