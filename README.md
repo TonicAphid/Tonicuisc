@@ -30,6 +30,7 @@
 - **并发搜索与软刷新**：基于 `musicdl`（默认酷我音源）将多页请求拆包至线程池并行抓取，配合 Redis 两级 TTL 缓存，既能后台刷新新结果，又避免重复撞上游超时。
 - **四级流媒体与按需缓存**：默认优先 302 跳转音源直链不占自建出口带宽；遇到 `410` 自动重搜续期；支持 `?relay=1` 与 HTTP `Range 206` 分片透传，以及 `/api/cache` 服务端整首缓存与并发受控的后台预热。
 - **发现、歌单与听歌统计**：提供全局热门打散推荐（`/api/recommend`）、公开/私密自建歌单 CRUD 与搜索、单曲听歌时长上报及年度听歌贡献热力图（`/api/stats/heatmap`）。
+- **歌单导入**：粘贴 QQ 音乐公开歌单的分享链接（`/api/import/qq`）即可后台拉取整张歌单，**8 路并发**匹配到自有音源后写成一个新歌单（支持「韩语标题 (中文翻译)」这类写法，命中后直接用 QQ albummid 写高清封面）；未匹配曲目单独列出，不需要任何第三方账号授权。
 - **KRC 增强歌词与 QQ 封面补全**：聚合酷狗 KRC 逐字时间轴、音译、译文与纯 Python `pypinyin` 注音，清洗首尾制作名单；针对酷我/咪咕糊图并发查询 QQ 音乐高清封面并做三态记忆。
 - **零外部库账户安全**：设备码配对 + 独立随机 `X-API-Key` + 账户密码（PBKDF2-HMAC-SHA256）+ 一次性恢复码，全程通过 Redis 持久化与内存限流防护。
 - **MC 风格交互控制台**：前台运行期间提供 `>` 提示符，支持热查看设备、吊销令牌、重签证书、动态开关日志、热重载代码与平滑停机。
@@ -101,7 +102,7 @@ Tonicuisc/
 │   │   ├── fetch_redis.py             # 预下载 Redis 到 redis/<platform>/（离线部署备货）
 │   │   ├── import_sqlite.py           # 将旧版 SQLite 数据迁入当前 Redis 存储
 │   │   └── smoke.py / smoke_api.py / smoke_db.py
-│   ├── tests/                         # pytest 测试集（23 个文件，392 个用例）
+│   ├── tests/                         # pytest 测试集（24 个文件，430 个用例）
 │   └── tonicuisc_server/
 │       ├── __main__.py                # CLI 路由：无参数启动服务，有子命令执行管理动作
 │       ├── core/                      # config / environment / tls / acme / caddy / ddns / locks / logging / song_ids
@@ -351,6 +352,9 @@ gradle assembleDebug        # 产物：app/build/outputs/apk/debug/app-debug.apk
 | `GET` | `/api/playlists/search` | 需要 | 按关键词搜索公开歌单 |
 | `GET/PATCH/DELETE` | `/api/playlists/{playlist_id}` | 需要 | 查看歌单详情及曲目列表、编辑元数据、删除歌单（私密歌单对非属主返回 404） |
 | `POST/DELETE` | `/api/playlists/{playlist_id}/items...` | 需要 | 向歌单添加歌曲或移除指定 `song_id` |
+| `POST` | `/api/import/qq` | 需要 | 导入 QQ 音乐公开歌单分享链接（`url` 字段），`202` 立即返回 `job_id`，后台并发拉取并逐首匹配成新歌单 |
+| `GET` | `/api/import` | 需要 | 最近的导入任务列表 |
+| `GET/DELETE` | `/api/import/{job_id}` | 需要 | 查询导入进度（`total` / `matched` / `unmatched` / `playlist_id`）或取消任务 |
 
 ### 4. 搜索、封面与曲库
 
@@ -551,6 +555,7 @@ flowchart LR
 针对酷我等音源常返回低清甚至默认占位封面的问题，后端设计了**异步非阻塞 + 三态缓存**机制：
 - 搜索返回时先以原图或占位回传，同时投递至 8 线程后台线程池查询 QQ 音乐高清专辑图；
 - 前端（Apple `CoverImages` 含磁盘 `Caches/Covers`、Win、Web）随后批量轮询 `POST /api/covers`：已查得高清图返回新 URL；确定无结果写空定案避免重复查；仍在请求上游则暂不返回该 ID，等几秒后再问。
+- 上游容错：QQ 搜索接口有 `c.y.qq.com` / `c6.y.qq.com` 两个边缘节点，一台 5xx 自动换另一台；返回 200 却是限流 HTML / `code != 0` 也算失败，不会误记成「查过、没有」；连续失败 6 次熔断 45 秒，避免 `/api/covers` 在上游故障时干等二十多秒，也避免继续打已经挂掉的接口。
 
 ### 4. Redis 全托管持久化与分层存储
 
@@ -566,7 +571,7 @@ flowchart LR
 | 工作流 | 触发条件 | 执行内容与策略 |
 | --- | --- | --- |
 | **`android-ci.yml`** | 修改 `lab/android/**` / PR / 手动 | 在 `ubuntu-latest`（JDK 17）上跑 `gradle assembleDebug`，产出 Debug APK 作为构建门禁 |
-| **`server-ci.yml`** | Push / PR / 手动 | 在 `ubuntu-latest`（Python `3.11`）上依次运行 `compileall` 字节码编译、`scripts/check_imports.py` 依赖检查与 `pytest` 全量测试（**392** 个用例） |
+| **`server-ci.yml`** | Push / PR / 手动 | 在 `ubuntu-latest`（Python `3.11`）上依次运行 `compileall` 字节码编译、`scripts/check_imports.py` 依赖检查与 `pytest` 全量测试（**430** 个用例） |
 | **`build.yml`** | `v*` Tag / 提交标题以 `v`·`release`·`发版`·`发布` 开头 / 说明含 `[release]` / 手动 | 1. **Apple**（`macos-15`）：运行 `xcodegen` 与 **44** 个 `swift test` 单测，产出 macOS Universal DMG 及 iOS / iPadOS 未签名 IPA<br>2. **Windows**（`windows-latest`，Node 22 + Rust stable）：同时编译 **`x64`** 与 **`arm64`** 双架构安装包及便携单文件<br>3. **发布与清理**：Actions 已升级兼容 Node 24（`checkout@v7` / `setup-node@v7` / `upload-artifact@v7` / `download-artifact@v8`），并集成 `ophub/delete-releases-workflows@main` 自动仅保留最近 **3 个 Release** 与 **3 天内 Workflow 运行记录** |
 
 ### 版本号与 Release 说明
@@ -603,7 +608,7 @@ Release 说明由 [`.github/scripts/release_notes.py`](.github/scripts/release_n
 ### 本地测试与运维验证脚本
 
 ```bash
-# 1. 后端完整测试（23 个测试文件，392 个用例）与模块导入检查
+# 1. 后端完整测试（24 个测试文件，430 个用例）与模块导入检查
 cd server
 python -m compileall -q tonicuisc_server
 python scripts/check_imports.py

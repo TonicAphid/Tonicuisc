@@ -126,9 +126,17 @@ public struct AppShell: View {
     /// 编译基线是 iOS 18：老 Xcode 里根本没有这个 API，老系统上也不该生效，
     /// 所以两头都得兜住，不能直接写 `.tabBarMinimizeBehavior(...)`。
     private struct MinimizeTabBarOnScroll: ViewModifier {
+        let showMiniPlayer: Bool
+
         func body(content: Content) -> some View {
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.1, *) {
+                content
+                    .tabBarMinimizeBehavior(.onScrollDown)
+                    .tabViewBottomAccessory(isEnabled: showMiniPlayer) {
+                        TabMiniPlayerAccessory()
+                    }
+            } else if #available(iOS 26.0, *) {
                 content.tabBarMinimizeBehavior(.onScrollDown)
             } else {
                 content
@@ -175,7 +183,7 @@ public struct AppShell: View {
             }
         }
         .tint(TonicColor.accent)
-        .modifier(MinimizeTabBarOnScroll())
+        .modifier(MinimizeTabBarOnScroll(showMiniPlayer: session.player.current != nil))
     }
     #endif
 

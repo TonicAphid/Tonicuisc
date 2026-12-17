@@ -42,15 +42,32 @@ struct PlayerScrubber: View {
         return max(player.elapsed, 0)
     }
 
+    /// 先统一取整到整秒，再用 `总秒数 - 已播秒数` 算剩余秒数：
+    /// 歌曲总时长几乎都有小数秒，如果左右两边各自 `floor(elapsed)` 和 `floor(duration - elapsed)`，
+    /// 过整秒的时机错开，两个数字就会一前一后各自跳动。
+    private var totalSeconds: Int {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return Int(duration.rounded(.down))
+    }
+
+    private var elapsedSeconds: Int {
+        guard shownElapsed.isFinite, shownElapsed > 0 else { return 0 }
+        return min(Int(shownElapsed.rounded(.down)), totalSeconds)
+    }
+
+    private var remainingSeconds: Int {
+        max(totalSeconds - elapsedSeconds, 0)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             track
                 .frame(height: Self.hitHeight)
 
             HStack {
-                Text(TimeFormat.clock(shownElapsed))
+                Text(TimeFormat.clock(TimeInterval(elapsedSeconds)))
                 Spacer(minLength: 0)
-                Text("−" + TimeFormat.clock(max(duration - shownElapsed, 0)))
+                Text("−" + TimeFormat.clock(TimeInterval(remainingSeconds)))
             }
             .font(.system(size: 12, weight: .medium))
             .monospacedDigit()

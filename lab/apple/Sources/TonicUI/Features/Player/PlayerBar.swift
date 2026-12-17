@@ -2,103 +2,107 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 底部播放条。没有在播的歌时返回空视图，`safeAreaInset` 就不会占位。
+/// 宽屏（iPad / macOS）底部悬浮胶囊播放条，适配液态玻璃。
+/// 没有在播的歌时返回空视图，`safeAreaInset` 就不会占位。
 struct PlayerBar: View {
     @Environment(AppSession.self) private var session
     @State private var showNowPlaying = false
 
     var body: some View {
         if let song = session.player.current {
-            VStack(spacing: 0) {
-                progressLine
+            HStack(spacing: 12) {
+                AsyncCover(url: song.coverURL, size: TonicMetrics.miniCoverSize)
+                    .clipShape(Circle())
 
-                HStack(spacing: 12) {
-                    AsyncCover(url: song.coverURL, size: TonicMetrics.miniCoverSize)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(song.name)
-                            .font(.callout)
-                            .lineLimit(1)
-                        Text(song.singers)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Button {
-                        session.player.previous()
-                    } label: {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: 14))
-                            .frame(width: 30, height: 30)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("上一首")
-
-                    Button {
-                        session.player.togglePlayPause()
-                    } label: {
-                        Group {
-                            if session.player.isPreparing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: session.player.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 16))
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .background(TonicColor.accentSoft, in: Circle())
-                        .foregroundStyle(TonicColor.accent)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        session.player.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 14))
-                            .frame(width: 30, height: 30)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("下一首")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.name)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    Text(song.singers)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: TonicMetrics.playerBarHeight)
+
+                Spacer(minLength: 10)
+
+                Button {
+                    session.player.previous()
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 14))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("上一首")
+
+                Button {
+                    session.player.togglePlayPause()
+                } label: {
+                    Group {
+                        if session.player.isPreparing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: session.player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 16))
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(TonicColor.accentSoft, in: Circle())
+                    .foregroundStyle(TonicColor.accent)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    session.player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 14))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("下一首")
             }
-            .background(TonicColor.surface)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(TonicColor.separator.opacity(0.6))
-                    .frame(height: 0.5)
+            .foregroundStyle(.primary)
+            .padding(.leading, 10)
+            .padding(.trailing, 14)
+            .frame(height: 58)
+            .overlay(alignment: .bottom) {
+                progressLine
+                    .padding(.horizontal, 26)
+                    .padding(.bottom, 3)
             }
-            .contentShape(Rectangle())
+            .tonicGlass(in: Capsule(), interactive: true)
+            .contentShape(Capsule())
+            .frame(maxWidth: 680)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
             .onTapGesture { showNowPlaying = true }
             .sheet(isPresented: $showNowPlaying) {
                 NowPlayingView()
             }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
-    /// 三截：底槽、已缓冲（灰）、已播放（白）。
+    /// 内嵌在胶囊底缘的极细进度条：底槽、已缓冲、已播放。
     private var progressLine: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                Rectangle()
-                    .fill(Color.primary.opacity(0.3))
+                Capsule()
+                    .fill(Color.primary.opacity(0.10))
+                Capsule()
+                    .fill(Color.primary.opacity(0.24))
                     .frame(width: max(width * session.player.bufferedProgress, 0))
-                Rectangle()
-                    .fill(Color.primary)
+                Capsule()
+                    .fill(Color.primary.opacity(0.78))
                     .frame(width: max(width * session.player.progress, 0))
             }
         }
-        .frame(height: 3)
+        .frame(height: 2.5)
     }
 }

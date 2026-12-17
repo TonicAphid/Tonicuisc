@@ -1,12 +1,10 @@
 import SwiftUI
 
-/// 页面底部挂的播放器：iPhone 是悬浮迷你条，iPad / macOS 是整条播放条。
-///
-/// 必须挂在**页面自己**身上，不能挂到 `NavigationStack` 外层。
-/// iOS 26 上 `safeAreaInset` 加在 NavigationStack 本身时，栈里页面
-/// （尤其 push 出来的歌单详情）的 scroll content inset 不会跟着更新
-/// （Apple 的已知问题），滚动到底时最后一首就藏在播放器按钮下面。
-/// 挂在页面上就是普通 safe area：`ScrollView` / `List` / `Form` 会自动留出这段。
+/// 页面底部挂的播放器：
+/// - macOS / iPad 宽屏（`regular`）：悬浮胶囊播放条 `PlayerBar`；
+/// - iPhone / 窄屏（iOS 26.1+）：由 `AppShell` 的系统原生 `.tabViewBottomAccessory` 承接，
+///   这里返回空视图避免重复叠两条；
+/// - iPhone / 窄屏（iOS 18–26.0）：悬浮液态玻璃胶囊 `MiniPlayerBar`。
 struct PlayerBottomBar: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -14,11 +12,18 @@ struct PlayerBottomBar: View {
         #if os(macOS)
         PlayerBar()
         #else
-        // 和 AppShell 的布局判断保持一致：窄屏用迷你条，分栏用整条播放条。
         if horizontalSizeClass == .regular {
             PlayerBar()
         } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.1, *) {
+                EmptyView()
+            } else {
+                MiniPlayerBar()
+            }
+            #else
             MiniPlayerBar()
+            #endif
         }
         #endif
     }

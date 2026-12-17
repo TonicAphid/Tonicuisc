@@ -410,16 +410,16 @@ struct LyricsScroller: View {
             return
         }
 
-        // 波浪要么走得完才有意义：上一段动画还没落地、或者这一句本身唱不到 1 秒
-        // （快歌 / 说唱），就让所有行同时走（整块平滑滚动），先跟上播放，绝不叠浪。
+        // 只有极快说唱（两句间隔 < 0.45 秒）或跨度 > 5 行时才退化成整块平滑滚动；
+        // 不再因底部远景行还有尾巴未落地就「偷懒」跳过级联波浪。
         let rows = timeline.rows
         let untilNextLine: TimeInterval = {
             guard rows.indices.contains(new), new + 1 < rows.count else { return .infinity }
             return rows[new + 1].start - rows[new].start
         }()
-        let hasRoomForWave = untilNextLine >= 1.2
-        let stepped = hasRoomForWave && !motion.isAnimating && new != old && abs(new - old) <= 4
-        staggered = stepped && !reduceMotion
+        let hasRoomForWave = untilNextLine >= 0.45
+        let stepped = !reduceMotion && hasRoomForWave && new != old && abs(new - old) <= 5
+        staggered = stepped
         armStaggerReset()
         currentIndex = index
 
@@ -431,6 +431,7 @@ struct LyricsScroller: View {
             newIndex: new,
             visibleRowIDs: visible,
             stepped: stepped,
+            reduceMotion: reduceMotion,
             resetBrowse: true
         )
     }
@@ -440,7 +441,7 @@ struct LyricsScroller: View {
         staggerReset?.cancel()
         guard staggered else { return }
         staggerReset = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(1100))
             guard !Task.isCancelled else { return }
             staggered = false
         }
@@ -600,8 +601,8 @@ struct LyricsScroller: View {
         // 让几十行一起飞过屏幕反而更晕。上一段动画还在走时也整块走，保证绝不再叠。
         let distance = abs(row.id - oldRef)
         let farJump = distance > 6
-        let stepped = !farJump && !motion.isAnimating && distance > 0
-        staggered = stepped && !reduceMotion
+        let stepped = !reduceMotion && !farJump && distance > 0
+        staggered = stepped
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
         seekLock = SeekLock(index: row.id, at: Date())
@@ -623,6 +624,7 @@ struct LyricsScroller: View {
                 newIndex: row.id,
                 visibleRowIDs: visible,
                 stepped: stepped,
+                reduceMotion: reduceMotion,
                 // 点选是「直接去这一句」，浏览时留下的拖动偏移必须一起收回来，
                 // 不然动画结束后整页还偏着（看上去就是点完「往下跳」了一截）。
                 resetBrowse: true
@@ -687,6 +689,8 @@ private final class LyricsMotionEngine {
         var lag: CGFloat
         var delay: Double
         var duration: Double
+        /// true 使用解析阻尼弹簧曲线（Apple Music 干脆起步 + 柔和落位）；false 使用无回弹 easeOut。
+        var spring: Bool
     }
 
     /// 每帧更新的时间戳：body 调 `scroll(for:)` 会连带读它，SwiftUI 因此每帧重绘。
@@ -720,15 +724,16 @@ private final class LyricsMotionEngine {
 
     // MARK: 手感参数（只改这里）
 
-    /// 一次换行，单行从旧位置走到新位置要多久（秒）。
-    static let moveDuration: Double = 0.42
-    /// 波浪：相邻两行启动的时间差（秒）。太小看不出「一行一行」，
-    /// 太大又会把行距拉得太开，0.13 是能看出波纹又不至于脱节的位置。
-    static let waveStep: Double = 0.13
-    /// 波浪最多排到第几行；再往下的行一起走，免得尾巴拖太长。
-    static let waveMaxRank: Int = 6
-    /// 每往后一行，动画时长再长一点，做出手风琴式的层次。
-    static let waveRankDuration: Double = 0.012
+    /// 一次换行，单行弹簧从起步到落稳的时长（秒；前 0.35s 完成主体位移，尾部柔和收刹）。
+    static let moveDuration: Double = 0.56
+    /// 领头行（刚唱完的行）先往上走之后，新当前行跟上的间隔（55ms）。
+    static let leadStep: Double = 0.055
+    /// 下面每一行依次跟上的时间差（62ms），节奏利落不拖泥带水。
+    static let waveStep: Double = 0.062
+    /// 波浪最多排到第几行；再往下的行并入末档一起走。
+    static let waveMaxRank: Int = 8
+    /// 每往后一行，弹簧时长略微放柔，做出 Apple Music 的手风琴层次。
+    static let waveRankDuration: Double = 0.018
 
     init() {
         now = Self.clock
@@ -758,47 +763,53 @@ private final class LyricsMotionEngine {
         let base = targetScroll + browseOffset
         guard let row = lags[rowID] else { return base }
         let elapsed = now - animationStartedAt - row.delay
+        guard elapsed > 0 else { return base + row.lag }
         let progress = min(max(elapsed / max(row.duration, 0.01), 0), 1)
-        return base + row.lag * CGFloat(1 - Self.ease(progress))
+        let factor = row.spring ? Self.springEase(progress) : Self.easeOut(progress)
+        return base + row.lag * CGFloat(1 - factor)
     }
 
     /// 外观（缩放 / 透明度 / 模糊）的级联延迟：和位置波浪同一套节拍。
     static func cascadeDelay(forRank rank: Int) -> Double {
-        Double(min(max(rank, 0), waveMaxRank)) * waveStep
+        let clamped = min(max(rank, 0), waveMaxRank)
+        if clamped == 0 { return 0 }
+        return leadStep + Double(clamped - 1) * waveStep
     }
 
-    /// 换行 / 点选：拍一张「从当前位置到新目标」的快照。
+    /// 换行 / 点选：拍一张「从当前实际位置到新目标」的快照。
     func transition(
         to target: CGFloat,
         oldIndex: Int,
         newIndex: Int,
         visibleRowIDs: [Int],
         stepped: Bool,
+        reduceMotion: Bool = false,
         duration: Double = LyricsMotionEngine.moveDuration,
         resetBrowse: Bool = false
     ) {
-        // 帧循环停着的时候 `now` 停在「上一次动画结束的那一刻」，可能已经是几十秒前。
-        // 直接拿它当起点，第一帧算出来的进度就是 33 —— 整段动画被跳过，表现就是
-        // 「啪」地直接跳上去。所以每次开始新动画前先把时钟对到当下。
         now = Self.clock
         let startedAt = now
         var next: [Int: RowLag] = [:]
         next.reserveCapacity(visibleRowIDs.count)
 
         let movingForward = newIndex >= oldIndex
-        // 「目标行自己先走，下面的行再一行接一行跟上来」；往回跳时反过来。
-        let origin = max(newIndex, 0)
+        // 往前播时：刚唱完的 oldIndex 先干脆拉上去（rank 0），新当前行晚 55ms 跟上（rank 1），
+        // 下面各行每行顺延 62ms 依次上来；往回跳时反过来，下面先让位、上面依次落下来。
+        let origin = max(oldIndex, 0)
         for rowID in visibleRowIDs {
-            // 关键：从「现在实际显示的位置」出发。上一次动画走到哪都行，
-            // 这里只拍快照，不会跳、也不会把偏差累加进去。
             let current = scroll(for: rowID)
             let lag = current - target
             let rank = movingForward ? max(rowID - origin, 0) : max(origin - rowID, 0)
             let clampedRank = min(rank, Self.waveMaxRank)
+            let delay = stepped ? Self.cascadeDelay(forRank: clampedRank) : 0
+            let rowDuration = stepped
+                ? duration + Double(clampedRank) * Self.waveRankDuration
+                : (reduceMotion ? 0.25 : duration * 0.85)
             next[rowID] = RowLag(
                 lag: lag,
-                delay: stepped ? Double(clampedRank) * Self.waveStep : 0,
-                duration: stepped ? duration + Double(clampedRank) * Self.waveRankDuration : duration
+                delay: delay,
+                duration: rowDuration,
+                spring: !reduceMotion
             )
         }
 
@@ -809,14 +820,15 @@ private final class LyricsMotionEngine {
         startLoopIfNeeded()
     }
 
-    /// 3 秒回位之类：整块淡到目标，没有逐行波浪。
-    func springScroll(to target: CGFloat, visibleRowIDs: [Int], duration: Double = 0.45) {
+    /// 3 秒回位之类：整块平滑回位，没有逐行波浪。
+    func springScroll(to target: CGFloat, visibleRowIDs: [Int], duration: Double = 0.52) {
         transition(
             to: target,
             oldIndex: 0,
             newIndex: 0,
             visibleRowIDs: visibleRowIDs,
             stepped: false,
+            reduceMotion: false,
             duration: duration,
             resetBrowse: true
         )
@@ -836,12 +848,10 @@ private final class LyricsMotionEngine {
     }
 
     /// 锚点上方有行更新了实测高度：坐标系整体平移，画面不动。
+    /// 只平移 `targetScroll` 即可（`scroll(for:)` 已经在 `targetScroll` 上叠加了 `lag`，不能重复加给 `lag`）。
     func shiftCoordinateOrigin(by delta: CGFloat) {
         guard abs(delta) > 0.01 else { return }
         targetScroll += delta
-        for id in Array(lags.keys) {
-            lags[id]?.lag += delta
-        }
     }
 
     // MARK: - 拖动 / 惯性
@@ -851,6 +861,9 @@ private final class LyricsMotionEngine {
         coasting = false
         browseVelocity = 0
         dragStartOffset = browseOffset
+        // 如果刚好在波浪中途伸手，立刻清掉等待延迟并快速柔和收拢残余滞后，
+        // 绝不让底下的波浪在手指底下继续自己往上爬，也不瞬移。
+        flattenActiveLags()
     }
 
     func updateDrag(translationY: CGFloat, minPos: CGFloat, maxPos: CGFloat) {
@@ -884,9 +897,28 @@ private final class LyricsMotionEngine {
     }
 
     func wheelScroll(by deltaY: CGFloat, minPos: CGFloat, maxPos: CGFloat) {
+        flattenActiveLags()
         browseMin = minPos - targetScroll
         browseMax = maxPos - targetScroll
         browseOffset = min(max(browseOffset - deltaY, browseMin), browseMax)
+    }
+
+    /// 把正在等待或走了一半的波浪清零延迟、切到 0.16s 无回弹快速收拢，避免和用户拖动打架。
+    private func flattenActiveLags() {
+        guard !lags.isEmpty else { return }
+        now = Self.clock
+        let base = targetScroll + browseOffset
+        var settled: [Int: RowLag] = [:]
+        settled.reserveCapacity(lags.count)
+        for id in lags.keys {
+            let remaining = scroll(for: id) - base
+            if abs(remaining) > 0.3 {
+                settled[id] = RowLag(lag: remaining, delay: 0, duration: 0.16, spring: false)
+            }
+        }
+        lags = settled
+        animationStartedAt = now
+        if !lags.isEmpty { startLoopIfNeeded() }
     }
 
     /// 落指瞬间按停惯性（返回原本是否在滑行）。
@@ -898,19 +930,30 @@ private final class LyricsMotionEngine {
         return true
     }
 
-    // MARK: - 缓动
+    // MARK: - 缓动（解析阻尼弹簧，干脆起步 + Apple Music 轻微弹性落位，零数值漂移）
 
-    /// easeInOutCubic：起步慢、中段快、收尾慢，**没有回弹**。
-    ///
-    /// 不能用 easeOut（起步就冲出去）：那样一行 80% 的路程都挤在前 0.1 秒里，
-    /// 看着就是「一瞬间弹上去」，波浪也显得生硬。这里要的是「慢慢升起来」。
-    private static func ease(_ progress: Double) -> Double {
+    /// 归一化欠阻尼弹簧（ζ = 0.82, ω = 9.2）：起步干脆利落不拖泥带水，
+    /// 到位时带约 1% 的柔和弹性缓冲，且由时间直接解析求值，永远不会积分漂移。
+    private static func springEase(_ progress: Double) -> Double {
+        let t = min(max(progress, 0), 1)
+        if t <= 0 { return 0 }
+        if t >= 1 { return 1 }
+        let zeta = 0.82
+        let omega = 9.2
+        let wd = omega * sqrt(1 - zeta * zeta)
+        let decay = exp(-zeta * omega * t)
+        let raw = 1 - decay * (cos(wd * t) + (zeta / sqrt(1 - zeta * zeta)) * sin(wd * t))
+        // 归一化确保 t = 1 时精确等于 1
+        let endDecay = exp(-zeta * omega)
+        let endRaw = 1 - endDecay * (cos(wd) + (zeta / sqrt(1 - zeta * zeta)) * sin(wd))
+        return raw / endRaw
+    }
+
+    /// 无回弹 easeOutCubic（用于减弱动态效果与拖动中途快速收拢残余波浪）。
+    private static func easeOut(_ progress: Double) -> Double {
         let p = min(max(progress, 0), 1)
-        if p < 0.5 {
-            return 4 * p * p * p
-        }
-        let q = -2 * p + 2
-        return 1 - q * q * q / 2
+        let inv = 1 - p
+        return 1 - inv * inv * inv
     }
 
     // MARK: - 帧循环

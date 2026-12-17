@@ -348,6 +348,18 @@ def test_search_warms_covers_without_waiting(service: MusicService, monkeypatch)
     assert again[0]["cover_url"] == "https://qq/cover.jpg", "查过的封面要直接写进搜索结果"
 
 
+def test_search_can_skip_cover_prewarm(service: MusicService, monkeypatch) -> None:
+    """歌单导入用 warm_covers=False：一次导入几十首，每首再预热 10 张 QQ 封面会把上游打爆。"""
+    calls: list[int] = []
+    monkeypatch.setattr(service, "prewarm_covers", lambda items: calls.append(len(items)) or 0)
+
+    service.search("导入时不预热封面", warm_covers=False)
+    assert calls == [], "导入用的搜索不该排封面任务"
+
+    service.search("普通搜索仍然预热")
+    assert calls == [2], "普通搜索保持原行为"
+
+
 def test_covers_endpoint_reuses_background_job(service: MusicService, monkeypatch) -> None:
     """`/api/covers` 和后台预热共用同一批任务：同一首歌只问 QQ 一次。"""
     calls: list[str] = []

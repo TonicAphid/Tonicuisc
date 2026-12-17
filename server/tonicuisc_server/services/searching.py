@@ -50,10 +50,14 @@ class SearchMixin:
         limit: int | None = None,
         refresh: bool = False,
         allow_short: bool = False,
+        warm_covers: bool = True,
     ) -> list[dict[str, Any]]:
         """``allow_short``：缓存条数不够时也先返回（首页用），后台再补全。
 
         翻页时必须为 False —— 少了就得真去搜，不然这一页会是空的。
+
+        ``warm_covers=False``：只搜索、不排队查 QQ 封面（歌单导入用：一次导入
+        几十首，每首再预热门 10 张封面会把 QQ 打爆，而且导入自己会写封面）。
         """
         keyword = keyword.strip()
         if not keyword:
@@ -88,7 +92,7 @@ class SearchMixin:
                 timing_log(f"search '{keyword}' -> 命中缓存（并发等待后）")
                 return cached
             timing_log(f"search '{keyword}' -> 缓存不够/没有，真的去搜（要 {need or SETTINGS.search_size} 条）")
-            items = self._search_sources(keyword, set(selected), limit)
+            items = self._search_sources(keyword, set(selected), limit, warm_covers=warm_covers)
             self._save_cache(key, items)
             return [dict(item) for item in items]
 
@@ -250,6 +254,7 @@ class SearchMixin:
         limit: int | None,
         *,
         record: bool = True,
+        warm_covers: bool = True,
     ) -> list[dict[str, Any]]:
         source_started = time.perf_counter()
         self._prune_search_dirs()
@@ -276,7 +281,7 @@ class SearchMixin:
 
         # 搜索不等封面：先把音源原图返回，同时把这批歌丢给后台线程池并发查 QQ 封面。
         # 已经查过的（Redis 里有）直接写进结果，所以重复搜同一个词第一帧就是 QQ 封面。
-        warmed = self.prewarm_covers(items)
+        warmed = self.prewarm_covers(items) if warm_covers else 0
         timing_log(
             f"search '{keyword}' -> {len(items)} 条 | 音源 {source_elapsed:.2f}s "
             f"| 合计 {time.perf_counter() - source_started:.2f}s"
