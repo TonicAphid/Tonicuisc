@@ -52,8 +52,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<!-- 自建服务端常见 http://192.168.x.x:8000，ATS 默认会拦掉。
 	     只能留 NSAllowsArbitraryLoads：一旦同时写 NSAllowsLocalNetworking，

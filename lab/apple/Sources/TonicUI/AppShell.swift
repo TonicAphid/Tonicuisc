@@ -1,6 +1,9 @@
 import SwiftUI
 import TonicCore
 import TonicDesign
+#if os(iOS)
+import UIKit
+#endif
 
 /// 三端共用的外壳。
 ///
@@ -24,7 +27,18 @@ public struct AppShell: View {
     /// 全屏播放页提升到根外壳统一托管：切歌、自动连播或 iOS 26 底部 accessory 重绘时绝不会误关播放页。
     @State private var showNowPlaying = false
 
-    public init() {}
+    public init() {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            // iOS 26 液态玻璃搜索栏右侧已有独立的圆形「×」按钮；
+            // 在视图创建前隐藏 UISearchBar 输入框内部自带的小清除叉号，避免输入文字时出现两个叉号。
+            UISearchTextField.appearance().clearButtonMode = .never
+            UITextField.appearance(whenContainedInInstancesOf: [UISearchBar.self]).clearButtonMode = .never
+            UISearchBar.appearance().setImage(UIImage(), for: .clear, state: .normal)
+            UISearchBar.appearance().setImage(UIImage(), for: .clear, state: .highlighted)
+        }
+        #endif
+    }
 
     public var body: some View {
         content
@@ -201,6 +215,7 @@ public struct AppShell: View {
     private var tabLayout: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
+            @Bindable var search = session.search
             // iOS 26+ 派别：使用系统原生 role: .search 将搜索独立为右下角液态玻璃圆钮，
             // 点按时自动折叠左侧标签栏并展开为底部液态玻璃搜索框（与 Apple Music 一致）。
             TabView(selection: tabSelectionBinding) {
@@ -235,6 +250,8 @@ public struct AppShell: View {
                     NavigationStack(path: $searchPath) {
                         SearchView(useNativeSearchBar: true)
                     }
+                    .searchable(text: $search.query, prompt: "搜索歌曲、歌手、专辑")
+                    .onSubmit(of: .search) { session.runSearch() }
                 }
             }
             .tint(TonicColor.accent)

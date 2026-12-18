@@ -3,6 +3,7 @@ import Observation
 import TonicCore
 #if os(iOS)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import QuartzCore
 #elseif os(macOS)
 import AppKit
@@ -234,6 +235,8 @@ struct LyricsScroller: View {
         #if os(iOS)
         IOSLyricsScrollModifier(
             panGesture: LyricsPanGesture(
+                onTouchDown: { handleTouchDown() },
+                onTouchUp: { handleTouchUp() },
                 onBegan: { handleDragBegan() },
                 onChanged: { translationY in
                     motion.updateDrag(translationY: translationY, minPos: 0, maxPos: maxPos)
@@ -244,8 +247,7 @@ struct LyricsScroller: View {
                 onCancelled: {
                     handleDragCancelled()
                 }
-            ),
-            touchDownGesture: iosTouchDownGesture
+            )
         )
         #else
         MacLyricsScrollModifier(dragGesture: macDragGesture(maxPos: maxPos))
@@ -625,24 +627,21 @@ struct LyricsScroller: View {
     }
 
     #if os(iOS)
-    /// 仅用于感知「手指落下」以按停惯性（不搬运位置，位置完全交给 `LyricsPanGesture`）。
-    private var iosTouchDownGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($touching) { _, state, _ in state = true }
-            .onChanged { _ in
-                guard !isTouchDown else { return }
-                isTouchDown = true
-                resumeTask?.cancel()
-                if motion.stopMomentumIfRunning() {
-                    momentumStoppedAt = Date()
-                }
-            }
-            .onEnded { _ in
-                isTouchDown = false
-                if isBrowsing && !motion.isDragging && !motion.isCoasting {
-                    scheduleResume()
-                }
-            }
+    /// 落指瞬间按停惯性（由原生 UIPanGestureRecognizer 的 touchesBegan 触发，
+    /// 不再挂 SwiftUI DragGesture(minimumDistance: 0)，彻底避免抢占外层横向翻页手势）。
+    private func handleTouchDown() {
+        isTouchDown = true
+        resumeTask?.cancel()
+        if motion.stopMomentumIfRunning() {
+            momentumStoppedAt = Date()
+        }
+    }
+
+    private func handleTouchUp() {
+        isTouchDown = false
+        if isBrowsing && !motion.isDragging && !motion.isCoasting {
+            scheduleResume()
+        }
     }
     #endif
 
@@ -1220,7 +1219,29 @@ private final class DisplayLinkProxy: NSObject {
 /// - 竖着滑歌词时，外层弹窗卡片和横向翻页完全纹丝不动；
 /// - 横着滑时 `gestureRecognizerShouldBegin` 返回 false，平滑交还给左右翻页；
 /// - 点击歌词不触发 pan，照常响应跳转。
+private final class LyricsVerticalPanRecognizer: UIPanGestureRecognizer {
+    var onTouchDown: (() -> Void)?
+    var onTouchUp: (() -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        onTouchDown?()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        onTouchUp?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        onTouchUp?()
+    }
+}
+
 private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
+    let onTouchDown: () -> Void
+    let onTouchUp: () -> Void
     let onBegan: () -> Void
     let onChanged: (CGFloat) -> Void
     let onEnded: (CGFloat) -> Void
@@ -1265,17 +1286,23 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
         Coordinator()
     }
 
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let pan = UIPanGestureRecognizer()
+    func makeUIGestureRecognizer(context: Context) -> LyricsVerticalPanRecognizer {
+        let pan = LyricsVerticalPanRecognizer()
         pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = false
+        // 仅在竖滑真正进入 .began 时取消按钮按压态，防止滑完歌词松手误触跳转；横滑时直接 .failed，不会影响外层翻页。
+        pan.cancelsTouchesInView = true
+        pan.onTouchDown = onTouchDown
+        pan.onTouchUp = onTouchUp
         pan.delegate = context.coordinator
         return pan
     }
 
-    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {}
+    func updateUIGestureRecognizer(_ recognizer: LyricsVerticalPanRecognizer, context: Context) {
+        recognizer.onTouchDown = onTouchDown
+        recognizer.onTouchUp = onTouchUp
+    }
 
-    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+    func handleUIGestureRecognizerAction(_ recognizer: LyricsVerticalPanRecognizer, context: Context) {
         let view = recognizer.view
         switch recognizer.state {
         case .began:
@@ -1293,14 +1320,12 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
     }
 }
 
-private struct IOSLyricsScrollModifier<TouchDown: Gesture>: ViewModifier {
+private struct IOSLyricsScrollModifier: ViewModifier {
     let panGesture: LyricsPanGesture
-    let touchDownGesture: TouchDown
 
     func body(content: Content) -> some View {
         content
             .gesture(panGesture)
-            .simultaneousGesture(touchDownGesture)
     }
 }
 #else
@@ -1315,6 +1340,27 @@ private struct MacLyricsScrollModifier<Drag: Gesture>: ViewModifier {
 #endif
 
 // MARK: - 一行
+
+/// 歌词行原生按钮样式：用 ButtonStyle 代替 `.onLongPressGesture(minimumDuration: 60)`，
+/// 让外层 `ScrollView(.horizontal)` 在横向滑动时能原生接管并取消按压高亮，不再卡死左右翻页。
+private struct LyricRowButtonStyle: ButtonStyle {
+    let scaleAnchor: UnitPoint
+    let isInterlude: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && !isInterlude
+        configuration.label
+            // 底色画在模糊 / 淡出之外：远处的行被压得很淡，按下去的反馈却要清清楚楚
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(pressed ? 0.14 : 0))
+                    .animation(.easeOut(duration: 0.16), value: pressed)
+            }
+            // Apple Music 风格的轻按回弹手感
+            .scaleEffect(pressed ? 0.97 : 1, anchor: scaleAnchor)
+            .animation(.spring(response: 0.24, dampingFraction: 0.7), value: pressed)
+    }
+}
 
 private struct LyricRowView: View {
     let row: LyricRow
@@ -1331,9 +1377,6 @@ private struct LyricRowView: View {
     let player: AudioPlayer
     let offset: TimeInterval
     let onTap: () -> Void
-
-    /// 手指按在这一行上（Apple Music：按下时整行垫一块圆角底色）。
-    @State private var isPressed = false
 
     private var isCurrent: Bool { isActive }
     private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
@@ -1353,40 +1396,27 @@ private struct LyricRowView: View {
         // 只有当前逐字行读 elapsed：暂停时拖进度条，TimelineView 不调度，靠它把当前行叫醒重算
         let _ = (isCurrent && (row.hasWordTiming || row.isInterlude)) ? player.elapsed : 0
 
-        content
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, LyricsLayout.padH)
-            .padding(.vertical, LyricsLayout.padV(for: row))
-            .frame(maxWidth: .infinity, alignment: frameAlignment)
-            .contentShape(Rectangle())
-            .scaleEffect(scale, anchor: scaleAnchor)
-            .opacity(rowOpacity)
-            .blur(radius: blurRadius)
-            // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine.springEase (ζ=0.82) 同节拍的弹簧曲线
-            .animation(
-                reduceMotion
-                    ? .easeOut(duration: 0.22)
-                    : .spring(response: 0.46, dampingFraction: 0.84).delay(cascadeDelay),
-                value: relative
-            )
-            .animation(.easeOut(duration: 0.28), value: isBrowsing)
-            // 底色画在模糊 / 淡出之外：远处的行被压得很淡，按下去的反馈却要清清楚楚
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(isPressed ? 0.14 : 0))
-                    .animation(.easeOut(duration: 0.16), value: isPressed)
-            }
-            // Apple Music 风格的轻按回弹手感
-            .scaleEffect(isPressed ? 0.97 : 1, anchor: scaleAnchor)
-            .animation(.spring(response: 0.24, dampingFraction: 0.7), value: isPressed)
-            .onTapGesture(perform: onTap)
-            // 只用来拿「按下 / 抬起」：时长设得很长，`perform` 永远不会触发；手指挪开 12pt（开始滑歌词）就算取消
-            .onLongPressGesture(
-                minimumDuration: 60,
-                maximumDistance: 12,
-                pressing: { pressing in isPressed = pressing && !row.isInterlude },
-                perform: {}
-            )
+        Button(action: onTap) {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, LyricsLayout.padH)
+                .padding(.vertical, LyricsLayout.padV(for: row))
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
+                .contentShape(Rectangle())
+                .scaleEffect(scale, anchor: scaleAnchor)
+                .opacity(rowOpacity)
+                .blur(radius: blurRadius)
+                // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine.springEase (ζ=0.82) 同节拍的弹簧曲线
+                .animation(
+                    reduceMotion
+                        ? .easeOut(duration: 0.22)
+                        : .spring(response: 0.46, dampingFraction: 0.84).delay(cascadeDelay),
+                    value: relative
+                )
+                .animation(.easeOut(duration: 0.28), value: isBrowsing)
+        }
+        .buttonStyle(LyricRowButtonStyle(scaleAnchor: scaleAnchor, isInterlude: row.isInterlude))
+        .disabled(row.isInterlude)
             // 每个字都是独立的视图，不合并的话 VoiceOver 会一个字一个字地读
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(row.isInterlude ? "间奏" : row.plainText)

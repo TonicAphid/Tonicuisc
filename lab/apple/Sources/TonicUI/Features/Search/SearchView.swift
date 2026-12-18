@@ -16,16 +16,17 @@ struct SearchView: View {
         @Bindable var search = session.search
 
         if useNativeSearchBar {
-            ZStack {
-                TonicColor.canvas.ignoresSafeArea()
-                content(search)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 单一常驻 ScrollView：切换空态 / 加载 / 结果时绝不销毁重建底层 UIScrollView，
+            // 避免 iOS 26 底部液态玻璃搜索栏及右侧「×」取消按钮在状态切换时出现渲染闪烁或裁切。
+            ScrollView {
+                nativeContent(search)
+                    .frame(maxWidth: .infinity)
             }
-            .playerBarInset()
+            .scrollDismissesKeyboard(.interactively)
+            .background(TonicColor.canvas.ignoresSafeArea())
+            .modifier(NativeSearchBottomInset())
             .navigationTitle("搜索")
             .tonicLargeTitle()
-            .searchable(text: $search.query, prompt: "搜索歌曲、歌手、专辑")
-            .onSubmit(of: .search) { session.runSearch() }
             .onChange(of: search.query) { _, newValue in
                 if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    session.search.phase != .idle {
@@ -95,6 +96,55 @@ struct SearchView: View {
 
     // MARK: - 内容
 
+    /// iOS 26 原生搜索页专用内容区：直接落在外层常驻 `ScrollView` 中，不再嵌套第二层 `ScrollView`。
+    @ViewBuilder
+    private func nativeContent(_ search: SearchModel) -> some View {
+        switch search.phase {
+        case .idle:
+            nativeIdleContent
+        case .searching:
+            LoadingRowsView(count: 4)
+                .padding(.top, 12)
+        case .failed(let message):
+            StateHintView(
+                symbol: "wifi.exclamationmark",
+                title: "搜索失败",
+                message: message,
+                actionTitle: "重试"
+            ) {
+                session.runSearch()
+            }
+            .padding(.top, 80)
+        case .loaded:
+            if search.results.isEmpty {
+                StateHintView(
+                    symbol: "magnifyingglass",
+                    title: "没有找到结果",
+                    message: "换个关键词试试，或者只搜歌名的一部分。"
+                )
+                .padding(.top, 80)
+            } else {
+                resultRows(search)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var nativeIdleContent: some View {
+        let history = session.preferences.recentSearches
+
+        if history.isEmpty {
+            StateHintView(
+                symbol: "music.note.list",
+                title: "搜点什么",
+                message: "歌名、歌手、专辑都能搜。搜索走的是你自己搭的服务端，音源默认酷我。"
+            )
+            .padding(.top, 80)
+        } else {
+            recentSearchesBlock(history)
+        }
+    }
+
     @ViewBuilder
     private func content(_ search: SearchModel) -> some View {
         switch search.phase {
@@ -136,49 +186,58 @@ struct SearchView: View {
             )
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("最近搜索")
-                            .font(TonicFont.sectionTitle)
-                        Spacer()
-                        Button("清空") { session.clearSearchHistory() }
-                            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    SearchTagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        ForEach(history, id: \.self) { keyword in
-                            Button {
-                                session.runSearch(keyword)
-                            } label: {
-                                Text(keyword)
-                                    .font(.callout)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(TonicColor.surface, in: Capsule())
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
-                                    )
-                            }
-                            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
-                        }
-                    }
-                    .padding(.vertical, 2)
-
-                    Spacer(minLength: 0)
-                }
-                .padding(TonicMetrics.pagePadding)
-                .tonicReadableWidth()
+                recentSearchesBlock(history)
             }
         }
     }
 
+    private func recentSearchesBlock(_ history: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("最近搜索")
+                    .font(TonicFont.sectionTitle)
+                Spacer()
+                Button("清空") { session.clearSearchHistory() }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            SearchTagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(history, id: \.self) { keyword in
+                    Button {
+                        session.runSearch(keyword)
+                    } label: {
+                        Text(keyword)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(TonicColor.surface, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
+                            )
+                    }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
+                }
+            }
+            .padding(.vertical, 2)
+
+            Spacer(minLength: 0)
+        }
+        .padding(TonicMetrics.pagePadding)
+        .tonicReadableWidth()
+    }
+
     private func resultList(_ search: SearchModel) -> some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
+            resultRows(search)
+        }
+    }
+
+    private func resultRows(_ search: SearchModel) -> some View {
+        LazyVStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Text("\(search.total) 首")
                     Text("·")
@@ -227,10 +286,25 @@ struct SearchView: View {
                     .onAppear { search.loadMore() }
                 }
             }
-            .padding(.horizontal, TonicMetrics.pagePadding)
-            .padding(.bottom, 12)
-            .tonicReadableWidth()
+        .padding(.horizontal, TonicMetrics.pagePadding)
+        .padding(.bottom, 12)
+        .tonicReadableWidth()
+    }
+}
+
+/// iOS 26.1+ 的迷你播放器已由 `TabView` 原生 `.tabViewBottomAccessory` 承接；
+/// 搜索页不再额外叠加 `.safeAreaInset(edge: .bottom)`，避免干扰底部液态玻璃搜索栏及取消按钮渲染。
+private struct NativeSearchBottomInset: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26.1, *) {
+            content
+        } else {
+            content.playerBarInset()
         }
+        #else
+        content.playerBarInset()
+        #endif
     }
 }
 
