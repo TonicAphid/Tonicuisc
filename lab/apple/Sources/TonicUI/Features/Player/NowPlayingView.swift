@@ -102,7 +102,7 @@ struct NowPlayingView: View {
             .scrollPosition(id: $page)
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
-            .scrollDisabled(isScrubbing || isLyricsDragging)
+            .scrollDisabled(isScrubbing)
         }
     }
 

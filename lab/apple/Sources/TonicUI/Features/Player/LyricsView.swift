@@ -694,6 +694,7 @@ struct LyricsScroller: View {
                 return
             }
             #endif
+            isDraggingLyrics = false
             if isBrowsing && !motion.isDragging && !motion.isCoasting {
                 scheduleResume()
             }
@@ -738,6 +739,8 @@ struct LyricsScroller: View {
             momentumStoppedAt = nil
             if Date().timeIntervalSince(stoppedAt) < 0.8 { return }
         }
+        isDraggingLyrics = false
+        isTouchDown = false
         resumeTask?.cancel()
         let tops = currentTops()
         guard tops.indices.contains(row.id) else { return }
