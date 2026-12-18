@@ -214,7 +214,10 @@ public struct AppShell: View {
 
                 Tab(value: AppSection.library) {
                     NavigationStack(path: $libraryPath) {
-                        LibraryView(onRequestLogin: { selection = .profile })
+                        LibraryView(
+                            onRequestLogin: { selection = .profile },
+                            onOpenKind: { libraryPath.append($0) }
+                        )
                     }
                 } label: {
                     Label(AppSection.library.title, systemImage: AppSection.library.symbol)
@@ -256,7 +259,10 @@ public struct AppShell: View {
 
             Tab(value: AppSection.library) {
                 NavigationStack(path: $libraryPath) {
-                    LibraryView(onRequestLogin: { selection = .profile })
+                    LibraryView(
+                        onRequestLogin: { selection = .profile },
+                        onOpenKind: { libraryPath.append($0) }
+                    )
                 }
             } label: {
                 Label(AppSection.library.title, systemImage: AppSection.library.symbol)
@@ -283,7 +289,10 @@ public struct AppShell: View {
         case .discover:
             DiscoverView()
         case .library:
-            LibraryView(onRequestLogin: { selection = .profile })
+            LibraryView(
+                onRequestLogin: { selection = .profile },
+                onOpenKind: { splitPath.append($0) }
+            )
         case .profile:
             ProfileView()
         case .search:

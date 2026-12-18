@@ -9,6 +9,8 @@ struct LibraryView: View {
 
     /// 未登录时跳去「我的」。
     var onRequestLogin: () -> Void = {}
+    /// 点按顶部三张入口卡片时压入所属导航栈（避免在单个 List 行内放多个 NavigationLink 出现多余箭头和一次推三页）。
+    var onOpenKind: (LibraryKind) -> Void = { _ in }
 
     @State private var playlists: [Playlist] = []
     @State private var playlistsPhase: Phase = .idle
@@ -29,8 +31,12 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
-    init(onRequestLogin: @escaping () -> Void = {}) {
+    init(
+        onRequestLogin: @escaping () -> Void = {},
+        onOpenKind: @escaping (LibraryKind) -> Void = { _ in }
+    ) {
         self.onRequestLogin = onRequestLogin
+        self.onOpenKind = onOpenKind
     }
 
     var body: some View {
@@ -113,7 +119,9 @@ struct LibraryView: View {
             spacing: 10
         ) {
             ForEach(LibraryKind.allCases) { kind in
-                NavigationLink(value: kind) {
+                Button {
+                    onOpenKind(kind)
+                } label: {
                     LibraryTile(
                         kind: kind,
                         count: session.library.summary.counts.count(for: kind),
