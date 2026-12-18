@@ -290,8 +290,7 @@ struct PlaylistDetailView: View {
                 }
                 return true
             }
-        let joined = keptLines.joined(separator: "
-")
+        let joined = keptLines.joined(separator: "\n")
         return joined.isEmpty ? nil : joined
     }
 }
