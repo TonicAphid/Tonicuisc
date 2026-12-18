@@ -115,10 +115,10 @@ jobs:
     name: 构建 macOS / iOS
     needs: version
     if: needs.version.outputs.skip != 'true'
-    # 必须 macOS 15+：Package.swift 把最低平台写成 .macOS(.v15)，
-    # 更老的 runner 上连 swift test 都跑不起来。
-    # macos-15 是 arm64，正好能交叉编出 x86_64 做通用包。
-    runs-on: macos-15
+    # 必须 macos-26（自带 Xcode 26 / Swift 6.2+ / iOS 26 SDK）：
+    # 若用 macos-15 默认 Xcode 16 (iOS 18 SDK) 构建，iOS 26 真机会强制降级到旧版兼容模式，
+    # 且 #if compiler(>=6.2) 不生效，导致原生 Liquid Glass 完全不会出现。
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -127,6 +127,7 @@ jobs:
         run: |
           sw_vers
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           swift --version
           echo "runner 架构: $(uname -m)"
 

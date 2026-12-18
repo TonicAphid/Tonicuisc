@@ -1361,9 +1361,8 @@ private struct LyricRowView: View {
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
                 if row.hasWordTiming {
-                    // 扩大到 ±2 行保留扫光层（配合 LyricWordView 仅对正在扫过的 1~2 字开 mask/shadow），
-                    // 快速切行时上一句能播完淡出，不会「啪」一下闪灭。
-                    let withFill = isCurrent || abs(relative) <= 2
+                    // 仅当前行与刚刚唱完的上一行保留扫光层（供 0.32s 柔和淡出），避免多行叠加离屏图层。
+                    let withFill = isCurrent || relative == -1
 
                     TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
                         let time = player.playbackTime() + offset
@@ -1381,6 +1380,7 @@ private struct LyricRowView: View {
                                     withFill: withFill,
                                     reduceMotion: reduceMotion
                                 )
+                                .equatable()
                                 .layoutValue(
                                     key: LyricFlowItem.self,
                                     value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
@@ -1391,20 +1391,13 @@ private struct LyricRowView: View {
                     }
                 } else {
                     // 普通 LRC（无真实逐字时间）：直接用系统原生 Text 整行柔和点亮。
-                    // 保留完整字偶距、自然换行、零假逐字跑偏，且完全不触发 120Hz TimelineView。
-                    let activeGlow = isCurrent && !reduceMotion
+                    // 不对 shadow radius 做逐帧弹簧动画（避免两行大字每帧重栅格化高斯阴影掉帧）。
                     Text(row.plainText)
                         .font(.system(size: LyricsLayout.fontSize, weight: .bold))
                         .multilineTextAlignment(textAlignment)
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                         .foregroundStyle(Color.white.opacity(isCurrent ? 1.0 : 0.34))
-                        .shadow(
-                            color: .white.opacity(activeGlow ? 0.22 : 0),
-                            radius: activeGlow ? 8 : 0,
-                            x: 0,
-                            y: 0
-                        )
-                        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: isCurrent)
+                        .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
                 if !row.translation.isEmpty {
@@ -1499,7 +1492,6 @@ private struct LyricRowMetrics: View {
                         ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
                             Text(token.text)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                                 .layoutValue(
                                     key: LyricFlowItem.self,
                                     value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
@@ -1529,7 +1521,7 @@ private struct LyricRowMetrics: View {
 
 // MARK: - 一个字
 
-private struct LyricWordView: View {
+private struct LyricWordView: View, Equatable {
     let text: String
     let progress: Double
     /// 这个字 / 音节的持续时长（秒），长音会有更明显的 Apple Music 发光与微放大绽放感。
@@ -1545,42 +1537,28 @@ private struct LyricWordView: View {
         // 长音权重（0...1）：超过 0.45 秒的拖腔字会获得更明显的微放大与柔光绽放
         let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
         let singingPulse = sin(p * .pi)
-        let isSweeping = p > 0.001 && p < 0.999
-        let glowOpacity = (active && withFill && !reduceMotion && p > 0.001)
-            ? (0.18 + 0.26 * sustain) * singingPulse + 0.08 * eased
+        // 仅在「正在扫过当前字」期间点亮柔光；已唱完的字立刻归零，绝不在两行长句里累积 20+ 个残留阴影层。
+        let glowOpacity = (active && withFill && !reduceMotion && p > 0.001 && p < 0.999)
+            ? (0.16 + 0.24 * sustain) * singingPulse
             : 0
-        // 仅在真正有光晕时给非零 radius，避免未唱/已唱完的字白白开离屏阴影通道
-        let glowRadius: CGFloat = glowOpacity > 0.015 ? (5 + CGFloat(sustain) * 6) : 0
+        let glowRadius: CGFloat = glowOpacity > 0.02 ? 7 : 0
         // 上浮控制在 3.6pt 以内，与 wordLineSpacing=8 留足安全间距，折行绝不撞字
         let liftY: CGFloat = (active && !reduceMotion) ? -CGFloat(2.0 + 1.6 * sustain) * eased : 0
         let wordScale: CGFloat = (active && !reduceMotion) ? (1 + CGFloat(0.012 + 0.033 * sustain) * singingPulse) : 1
 
         Text(text)
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
             .foregroundStyle(Color.white.opacity(0.32))
             .overlay(alignment: .leading) {
-                if withFill && p > 0.001 {
-                    if isSweeping {
-                        // 只有当前正在扫过的 1~2 个字才开 SoftEdgeMask，大幅削减离屏渲染
-                        Text(text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(Color.white)
-                            .mask { SoftEdgeMask(progress: p) }
-                            .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
-                            .opacity(active ? 1 : 0)
-                            .animation(.easeInOut(duration: 0.32), value: active)
-                    } else {
-                        // 已扫完的字直接画纯白文字，免去 LinearGradient 遮罩合成
-                        Text(text)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(Color.white)
-                            .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
-                            .opacity(active ? 1 : 0)
-                            .animation(.easeInOut(duration: 0.32), value: active)
-                    }
+                if withFill {
+                    // 保持单一稳定视图结构，绝不在扫光中途切换 if/else 导致 CALayer 销毁重建掉帧。
+                    Text(text)
+                        .lineLimit(1)
+                        .foregroundStyle(Color.white)
+                        .mask { SoftEdgeMask(progress: p) }
+                        .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
+                        .opacity(active ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.32), value: active)
                 }
             }
             .scaleEffect(wordScale, anchor: .bottom)
@@ -1599,8 +1577,10 @@ private struct SoftEdgeMask: View {
 
     var body: some View {
         let p = min(max(progress, 0), 1)
-        if p <= 0 {
+        if p <= 0.001 {
             Color.clear
+        } else if p >= 0.999 {
+            Color.white
         } else {
             let edge = p * (1 + feather)
             let solid = min(max(edge - feather, 0), 1)

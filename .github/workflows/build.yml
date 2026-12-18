@@ -106,8 +106,10 @@ jobs:
     name: Apple（macOS / iOS / iPadOS）
     needs: gate
     if: needs.gate.outputs.full == 'true'
-    # Package.swift 钉了 .macOS(.v15)，老 runner 连 swift test 都跑不起来。
-    runs-on: macos-15
+    # 必须 macos-26（自带 Xcode 26 / Swift 6.2+ / iOS 26 SDK）：
+    # 用 macos-15 默认 Xcode 16 (iOS 18 SDK) 构建会让 iOS 26 真机强行降级为旧版兼容模式，
+    # 且 #if compiler(>=6.2) 不会编译，导致系统原生 Liquid Glass 无法生效。
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       PROJECT: Tonicuisc.xcodeproj
@@ -124,6 +126,7 @@ jobs:
         run: |
           sw_vers
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           swift --version
           echo "runner 架构: $(uname -m)"
 
