@@ -39,10 +39,15 @@ extension LyricLine {
         return max(endTime, lastWord, startTime)
     }
 
+    /// 服务端是否提供了真正可用的逐字时间（而非仅行级时间戳或退化的整句单 word）。
+    public var hasRealWordTiming: Bool {
+        LyricTokenizer.hasRealWordTiming(self)
+    }
+
     /// 切成可渲染的逐字单元。
     ///
     /// - 服务端给了逐字时间（`words`）就按它来；
-    /// - 只有整行时间的歌词，按字数把整行时长摊给每个字，视觉上同样是一路扫过去。
+    /// - 只有整行时间的歌词，按字数把整行时长摊给每个字，保留兼容能力。
     public func tokens() -> [LyricToken] {
         LyricTokenizer.tokens(for: self)
     }
@@ -113,6 +118,21 @@ enum LyricTokenizer {
     private static func hasUsableTiming(_ words: [LyricWord]) -> Bool {
         guard !words.isEmpty else { return false }
         if words.count == 1 { return words[0].end > words[0].start }
+        return Set(words.map(\.start)).count > 1
+    }
+
+    /// 供渲染层判断：这行歌词是真正的逐字卡拉 OK，还是普通 LRC（行级时间戳）。
+    ///
+    /// 普通 LRC 不应该强行按字数匀速扫光（慢歌拖音/换气时会明显跑偏），而应使用整行柔和点亮。
+    static func hasRealWordTiming(_ line: LyricLine) -> Bool {
+        let words = line.words
+        guard !words.isEmpty else { return false }
+        if words.count == 1 {
+            guard words[0].end > words[0].start else { return false }
+            let segments = split(words[0].text)
+            let nonEmptyCount = segmentWeights(for: segments).filter { $0 > 0 }.count
+            return nonEmptyCount <= 1
+        }
         return Set(words.map(\.start)).count > 1
     }
 
@@ -241,11 +261,15 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
     public let end: TimeInterval
     public let translation: String
     public let tokens: [LyricToken]
+    /// 是否有服务端真实逐字时间戳。false 表示普通行级 LRC，渲染层使用原生 Text 柔和整行高亮。
+    public let hasWordTiming: Bool
+    /// 是否为同时间戳对唱 / 和声中的副声部行（与前一行同时开唱），渲染层可做右对齐区分。
+    public let isSecondaryVoice: Bool
 
     public var isInterlude: Bool { kind == .interlude }
 
     /// 这一句的纯文本。token 之间按 `spaceAfter` 补空格（英文逐词歌词不补会粘成一串）。
-    /// 无障碍朗读、控制中心第二行都用它。
+    /// 无障碍朗读、控制中心第二行、以及普通 LRC 原生渲染都用它。
     public var plainText: String {
         var text = ""
         for token in tokens {
@@ -254,15 +278,38 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    public init(
+        id: Int,
+        kind: Kind,
+        start: TimeInterval,
+        end: TimeInterval,
+        translation: String,
+        tokens: [LyricToken],
+        hasWordTiming: Bool = true,
+        isSecondaryVoice: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.start = start
+        self.end = end
+        self.translation = translation
+        self.tokens = tokens
+        self.hasWordTiming = hasWordTiming
+        self.isSecondaryVoice = isSecondaryVoice
+    }
 }
 
 /// 一首歌的完整歌词时间轴。
 ///
 /// 三件事都收在这里，UI 只管画：
 /// 1. **offset**：服务端给的 `offset_ms`，播放时间 + offset = 歌词时间；
-/// 2. **找当前行**：二分查找，拖进度条 / 倒退都对；
+/// 2. **找当前行**：二分查找，拖进度条 / 倒退都对，同时支持同时间戳对唱多行共亮；
 /// 3. **间奏**：两句之间空了 5 秒以上（或前奏 3 秒以上）就插一行，UI 画成三个点。
 public struct LyricsTimeline: Sendable {
+    /// 判定为「同时开唱的对唱 / 和声行」的最大起始时间差（秒）。
+    public static let simultaneousThreshold: TimeInterval = 0.05
+
     public let rows: [LyricRow]
     public let offset: TimeInterval
     /// 每次构建一个新值，SwiftUI 的 `.task(id:)` 靠它判断「换歌了」。
@@ -299,7 +346,8 @@ public struct LyricsTimeline: Sendable {
         func addInterlude(from start: TimeInterval, to end: TimeInterval) {
             rows.append(LyricRow(
                 id: rows.count, kind: .interlude,
-                start: start, end: end, translation: "", tokens: []
+                start: start, end: end, translation: "", tokens: [],
+                hasWordTiming: false, isSecondaryVoice: false
             ))
         }
 
@@ -307,11 +355,24 @@ public struct LyricsTimeline: Sendable {
             addInterlude(from: 0, to: first.startTime)
         }
 
+        var lastLineStart: TimeInterval?
+
         for (index, line) in sorted.enumerated() {
+            let isSecondary: Bool
+            if let prevStart = lastLineStart,
+               abs(line.startTime - prevStart) <= Self.simultaneousThreshold {
+                isSecondary = true
+            } else {
+                isSecondary = false
+                lastLineStart = line.startTime
+            }
+
             rows.append(LyricRow(
                 id: rows.count, kind: .line,
                 start: line.startTime, end: line.effectiveEnd,
-                translation: line.translation, tokens: line.tokens()
+                translation: line.translation, tokens: line.tokens(),
+                hasWordTiming: line.hasRealWordTiming,
+                isSecondaryVoice: isSecondary
             ))
 
             if index + 1 < sorted.count {
@@ -355,6 +416,33 @@ public struct LyricsTimeline: Sendable {
             } else {
                 high = mid - 1
             }
+        }
+        return result
+    }
+
+    /// 当前时刻所有活跃行（普通句仅包含 1 行；同时间戳的对唱 / 和声行会一起返回）。
+    public func activeIndices(at playbackTime: TimeInterval) -> Set<Int> {
+        activeIndices(atLyricTime: lyricTime(at: playbackTime))
+    }
+
+    public func activeIndices(atLyricTime time: TimeInterval) -> Set<Int> {
+        guard let primary = index(atLyricTime: time), rows.indices.contains(primary) else {
+            return []
+        }
+        var result: Set<Int> = [primary]
+        let anchorRow = rows[primary]
+        guard !anchorRow.isInterlude else { return result }
+
+        // 向前收拢所有与当前行同时开唱的声部行
+        var cursor = primary - 1
+        while cursor >= 0 {
+            let candidate = rows[cursor]
+            guard !candidate.isInterlude,
+                  abs(candidate.start - anchorRow.start) <= Self.simultaneousThreshold else {
+                break
+            }
+            result.insert(cursor)
+            cursor -= 1
         }
         return result
     }

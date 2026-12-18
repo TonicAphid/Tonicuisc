@@ -155,4 +155,29 @@ struct LyricsTimelineTests {
         ]))
         #expect(timeline.rows.map { $0.plainText } == ["Hello world", "晴天好"])
     }
+
+    @Test("真实逐字与普通 LRC 区分：普通 LRC 与退化单 word 标为 false")
+    func realWordTimingDetection() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 0, end: 3000, text: "晴天好"),
+            LyricLine(start: 4000, end: 7000, text: "晴天好", words: [word("晴天好", 4000, 7000)]),
+            LyricLine(start: 8000, end: 11000, text: "晴天", words: [
+                word("晴", 8000, 9500),
+                word("天", 9500, 11000)
+            ])
+        ]))
+        #expect(timeline.rows.map { $0.hasWordTiming } == [false, false, true])
+    }
+
+    @Test("同时间戳对唱行：同时返回多个活跃下标并标记副声部")
+    func simultaneousDuetActiveIndices() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 1000, end: 4000, text: "主唱"),
+            LyricLine(start: 1000, end: 4000, text: "和声"),
+            LyricLine(start: 5000, end: 7000, text: "下一句")
+        ]))
+        #expect(timeline.rows.map { $0.isSecondaryVoice } == [false, true, false])
+        #expect(timeline.activeIndices(at: 2.0) == Set([0, 1]))
+        #expect(timeline.activeIndices(at: 5.5) == Set([2]))
+    }
 }

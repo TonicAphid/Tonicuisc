@@ -19,6 +19,14 @@ private enum LyricsLayout {
     static let padV: CGFloat = 12
     /// 行与行之间额外的缝隙（内边距已经占了 2 × padV）。
     static let gap: CGFloat = 2
+    /// 正文字号与译文字号（LyricRowView 与 LyricRowMetrics 共享）。
+    static let fontSize: CGFloat = 32
+    static let translationFontSize: CGFloat = 19
+    /// 逐字布局单词间距与折行行距（留出上浮空间，避免折行上下撞字）。
+    static let wordSpaceWidth: CGFloat = 8
+    static let wordLineSpacing: CGFloat = 8
+    /// 底部额外可滚留白，防止最后几行被右下角悬浮玻璃按钮遮挡。
+    static let bottomScrollPadding: CGFloat = 110
 }
 
 /// 动态歌词，照着 Apple Music 做。
@@ -53,9 +61,14 @@ struct LyricsScroller: View {
     /// 用户是否正在竖向拖动歌词。外层播放页据此锁住横向翻页，避免斜着滑时页面跟着晃。
     @Binding var isDraggingLyrics: Bool
 
+    /// 滚动锚点行（普通句即当前行；同时间戳对唱时取第一行，让两声部一起留在视野内）。
     @State private var currentIndex: Int?
+    /// 当前时刻同时活跃的所有行（支持同时间戳对唱 / 和声共亮）。
+    @State private var activeIndices: Set<Int> = []
     /// 每行实测高度（行 id → 高度）。没测过的先用估计值——`measurementLayer` 会在载入后一次性量齐。
     @State private var heights: [Int: CGFloat] = [:]
+    /// 缓存的行顶部坐标，仅在行高或歌词变化时重算，避免 120Hz 滚动帧里每帧 O(N) 分配。
+    @State private var cachedTops: [CGFloat] = []
     /// 独立的滚动与逐行波浪物理引擎。
     @State private var motion = LyricsMotionEngine()
     @State private var isBrowsing = false
@@ -80,12 +93,19 @@ struct LyricsScroller: View {
     #endif
     @GestureState private var touching = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    /// 当前是否正停留在歌词页；停在左侧控制页时暂停 60Hz 轮询，避免后台空转。
+    private let isActivePage: Bool
     /// App 内「忽略系统减弱动态效果」开关（设置 → 播放，默认开）。
     private let ignoreSystemReduceMotion: Bool
     /// 用户对当前歌曲手动微调的歌词偏移（秒）；正数提前、负数延后。
     private let userOffset: TimeInterval
     /// 供运行中的 `follow()` 异步循环实时读取最新偏移，不必重启 `.task`。
     @State private var syncedUserOffset: TimeInterval
+
+    private struct FollowTaskID: Equatable {
+        let identity: UUID
+        let isActivePage: Bool
+    }
 
     /// 实际生效的总歌词偏移（服务端 `offset_ms` + 用户手动微调）。
     private var effectiveOffset: TimeInterval {
@@ -107,12 +127,14 @@ struct LyricsScroller: View {
         timeline: LyricsTimeline,
         player: AudioPlayer,
         isDraggingLyrics: Binding<Bool> = .constant(false),
+        isActivePage: Bool = true,
         ignoreSystemReduceMotion: Bool = false,
         userOffset: TimeInterval = 0
     ) {
         self.timeline = timeline
         self.player = player
         self._isDraggingLyrics = isDraggingLyrics
+        self.isActivePage = isActivePage
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
         self.userOffset = userOffset
         self._syncedUserOffset = State(initialValue: userOffset)
@@ -129,11 +151,12 @@ struct LyricsScroller: View {
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width - Self.sidePadding * 2, 1)
-            let tops = rowTops()
-            let maxPos = tops.last ?? 0
+            let tops = currentTops()
+            let maxPos = tops.isEmpty ? 0 : (tops.last ?? 0) + LyricsLayout.bottomScrollPadding
+            let renderRows = visibleSlice(tops: tops, height: geo.size.height)
 
             ZStack(alignment: .topLeading) {
-                ForEach(timeline.rows) { row in
+                ForEach(renderRows) { row in
                     rowView(row, tops: tops, width: width, height: geo.size.height)
                 }
             }
@@ -144,12 +167,20 @@ struct LyricsScroller: View {
             .contentShape(Rectangle())
             .modifier(lyricsScrollInteraction(maxPos: maxPos))
             .background { scrollCatcher(maxPos: maxPos) }
-            .task(id: timeline.identity) { await follow() }
-            .onAppear { viewportHeight = geo.size.height }
+            .task(id: FollowTaskID(identity: timeline.identity, isActivePage: isActivePage)) {
+                await follow()
+            }
+            .onAppear {
+                viewportHeight = geo.size.height
+                rebuildTops()
+            }
             .onChange(of: geo.size.height) { _, newHeight in
                 viewportHeight = newHeight
             }
-            .onChange(of: geo.size.width) { heights = [:] }
+            .onChange(of: geo.size.width) {
+                heights = [:]
+                rebuildTops()
+            }
             .onChange(of: userOffset) { _, newValue in
                 syncedUserOffset = newValue
             }
@@ -210,7 +241,18 @@ struct LyricsScroller: View {
         heights[row.id] ?? ((row.isInterlude ? 44 : 80) + LyricsLayout.padV * 2)
     }
 
-    /// 每一行顶部在「内容坐标」里的 y。
+    /// 每一行顶部在「内容坐标」里的 y（优先读缓存）。
+    private func currentTops() -> [CGFloat] {
+        if cachedTops.count == timeline.rows.count {
+            return cachedTops
+        }
+        return rowTops()
+    }
+
+    private func rebuildTops() {
+        cachedTops = rowTops()
+    }
+
     private func rowTops() -> [CGFloat] {
         var result: [CGFloat] = []
         result.reserveCapacity(timeline.rows.count)
@@ -222,12 +264,43 @@ struct LyricsScroller: View {
         return result
     }
 
+    /// 二分定位当前视口（含宽裕动画缓冲）内的行切片，避免每帧对整首歌上百行做全量 diff。
+    private func visibleSlice(tops: [CGFloat], height: CGFloat) -> ArraySlice<LyricRow> {
+        let count = timeline.rows.count
+        guard count > 0, tops.count == count else { return timeline.rows[...] }
+        let anchorY = height * Self.anchorRatio
+        let pos = motion.scrollPosition
+        let buffer: CGFloat = 720
+        let minTop = pos - anchorY - buffer
+        let maxTop = pos + height - anchorY + buffer
+
+        var low = 0
+        var high = count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if tops[mid] + estimatedHeight(of: timeline.rows[mid]) < minTop {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        let startIdx = max(0, low - 1)
+
+        var endIdx = startIdx
+        while endIdx < count && tops[endIdx] <= maxTop {
+            endIdx += 1
+        }
+        let upper = min(count, endIdx + 1)
+        guard startIdx < upper else { return timeline.rows[0..<0] }
+        return timeline.rows[startIdx..<upper]
+    }
+
     /// 记录实测行高；如果变高/变矮的行位于当前锚点上方，同步平移坐标系原点，避免画面跳动。
     private func recordHeight(_ newHeight: CGFloat, for row: LyricRow) {
         let oldHeight = estimatedHeight(of: row)
         guard abs((heights[row.id] ?? 0) - newHeight) > 0.5 else { return }
 
-        let oldTops = rowTops()
+        let oldTops = currentTops()
         let anchorID: Int?
         if isBrowsing {
             anchorID = nearestRowIndex(to: motion.scrollPosition, tops: oldTops)
@@ -236,6 +309,7 @@ struct LyricsScroller: View {
         }
 
         heights[row.id] = newHeight
+        rebuildTops()
         let dh = newHeight - oldHeight
         if let anchorID, row.id < anchorID {
             motion.shiftCoordinateOrigin(by: dh)
@@ -283,7 +357,8 @@ struct LyricsScroller: View {
         let screenY = anchorY + tops[row.id] - motion.scroll(for: row.id)
         let rowHeight = estimatedHeight(of: row)
         let isVisible = screenY + rowHeight > -300 && screenY < height + 300
-        let relative = row.id - (currentIndex ?? -1)
+        let isActive = activeIndices.contains(row.id)
+        let relative = isActive ? 0 : (row.id - (currentIndex ?? -1))
         // 行自己带左右内边距：文字仍然落在 `sidePadding` 那条线上，多出来的部分是按下时底色的边
         let fullWidth = width + LyricsLayout.padH * 2
 
@@ -292,6 +367,7 @@ struct LyricsScroller: View {
                 LyricRowView(
                     row: row,
                     relative: relative,
+                    isActive: isActive,
                     isBrowsing: isBrowsing,
                     staggered: staggered,
                     reduceMotion: reduceMotion,
@@ -338,11 +414,12 @@ struct LyricsScroller: View {
 
     // MARK: - 跟随播放
 
-    /// 逐帧问播放器要时间，算出当前行；变了才写 state，所以不会让整页每帧重绘。
+    /// 逐帧问播放器要时间，算出当前活跃行集合；停在控制页时直接休眠，绝不空转。
     private func follow() async {
         if preparedIdentity != timeline.identity {
             preparedIdentity = timeline.identity
             heights = [:]
+            rebuildTops()
             isBrowsing = false
             isDraggingLyrics = false
             isTouchDown = false
@@ -352,54 +429,78 @@ struct LyricsScroller: View {
             momentumStoppedAt = nil
             seekLock = nil
             currentIndex = nil
+            activeIndices = []
             motion.reset(to: 0)
         }
 
+        guard isActivePage else { return }
+
         var isFirst = true
         while !Task.isCancelled {
-            let index = resolvedIndex(timeline.index(at: player.playbackTime() + syncedUserOffset))
-            if isFirst || index != currentIndex {
-                advance(to: index, animated: !isFirst)
+            let playbackTime = player.playbackTime() + syncedUserOffset
+            let rawActive = timeline.activeIndices(at: playbackTime)
+            let (anchor, active) = resolvedSelection(from: rawActive)
+            if isFirst || anchor != currentIndex || active != activeIndices {
+                advance(to: anchor, active: active, animated: !isFirst)
                 isFirst = false
             }
             try? await Task.sleep(for: .milliseconds(player.isPlaying ? 16 : 100))
         }
     }
 
-    /// 在播放器报的行上叠一层「点击钉住」。
-    ///
-    /// 点一句歌词 → 立刻把高亮切到那一行 → 再 `seek`。`seek` 是异步的，落地前播放器报的可能还是旧位置；
-    /// 逐帧跟随的循环要是照单全收，高亮会先弹回旧行、等 `seek` 落地再跳回来——看上去就是「没跟上」。
-    /// 所以点完之后的一小段时间里，以被点的那一行为准：
-    /// - 播放器报到这一行 → 钉子拔掉，交还给播放器；
-    /// - 播放器报的行和被点的行是**同一时刻开唱**的（对唱 / 和声两行同 start）→ 继续按被点的算，
-    ///   否则点了上面那句，高亮会跑到下面那句去；
-    /// - 都不是：最多钉 1.2 秒（seek 迟迟不落地时的兜底），过了就信播放器。
-    private func resolvedIndex(_ raw: Int?) -> Int? {
-        guard var lock = seekLock else { return raw }
+    /// 在播放器报的活跃行上叠一层「点击钉住」，并支持同时间戳对唱行共同高亮。
+    private func resolvedSelection(from rawActive: Set<Int>) -> (anchor: Int?, active: Set<Int>) {
+        guard var lock = seekLock else {
+            return (rawActive.min(), rawActive)
+        }
         let rows = timeline.rows
 
-        if let raw, raw == lock.index {
+        if rawActive.contains(lock.index) {
             seekLock = nil
-            return raw
+            return (rawActive.min(), rawActive)
         }
-        if let raw, rows.indices.contains(raw), rows.indices.contains(lock.index),
-           rows[raw].start == rows[lock.index].start {
+        if let first = rawActive.min(),
+           rows.indices.contains(first), rows.indices.contains(lock.index),
+           abs(rows[first].start - rows[lock.index].start) <= LyricsTimeline.simultaneousThreshold {
             lock.matched = true
             seekLock = lock
-            return lock.index
+            return (rawActive.min(), rawActive)
         }
         if !lock.matched, Date().timeIntervalSince(lock.at) < 1.2 {
-            return lock.index
+            let group = simultaneousGroup(around: lock.index)
+            return (group.min(), group)
         }
         seekLock = nil
-        return raw
+        return (rawActive.min(), rawActive)
     }
 
-    private func advance(to index: Int?, animated: Bool) {
-        let tops = rowTops()
+    /// 找出与指定行同时开唱（同 start）的所有声部行下标。
+    private func simultaneousGroup(around rowID: Int) -> Set<Int> {
+        let rows = timeline.rows
+        guard rows.indices.contains(rowID) else { return [] }
+        let target = rows[rowID]
+        guard !target.isInterlude else { return [rowID] }
+        var group: Set<Int> = [rowID]
+        var back = rowID - 1
+        while back >= 0, !rows[back].isInterlude,
+              abs(rows[back].start - target.start) <= LyricsTimeline.simultaneousThreshold {
+            group.insert(back)
+            back -= 1
+        }
+        var forward = rowID + 1
+        while forward < rows.count, !rows[forward].isInterlude,
+              abs(rows[forward].start - target.start) <= LyricsTimeline.simultaneousThreshold {
+            group.insert(forward)
+            forward += 1
+        }
+        return group
+    }
+
+    private func advance(to index: Int?, active: Set<Int>, animated: Bool) {
+        let tops = currentTops()
         guard !tops.isEmpty else {
             currentIndex = index
+            activeIndices = active
             return
         }
         let old = min(currentIndex ?? 0, tops.count - 1)
@@ -409,7 +510,10 @@ struct LyricsScroller: View {
         if isBrowsing {
             var instant = Transaction()
             instant.disablesAnimations = true
-            withTransaction(instant) { currentIndex = index }
+            withTransaction(instant) {
+                currentIndex = index
+                activeIndices = active
+            }
             return
         }
 
@@ -420,23 +524,25 @@ struct LyricsScroller: View {
             withTransaction(instant) {
                 staggered = false
                 currentIndex = index
+                activeIndices = active
             }
             motion.reset(to: tops[new])
             return
         }
 
         // 只有极快说唱（两句间隔 < 0.45 秒）或跨度 > 5 行时才退化成整块平滑滚动；
-        // 不再因底部远景行还有尾巴未落地就「偷懒」跳过级联波浪。
         let rows = timeline.rows
+        let lastActive = active.max() ?? new
         let untilNextLine: TimeInterval = {
-            guard rows.indices.contains(new), new + 1 < rows.count else { return .infinity }
-            return rows[new + 1].start - rows[new].start
+            guard rows.indices.contains(lastActive), lastActive + 1 < rows.count else { return .infinity }
+            return rows[lastActive + 1].start - rows[new].start
         }()
         let hasRoomForWave = untilNextLine >= 0.45
         let stepped = !reduceMotion && hasRoomForWave && new != old && abs(new - old) <= 5
         staggered = stepped
         armStaggerReset()
         currentIndex = index
+        activeIndices = active
 
         let targetPos = tops[new]
         let visible = visibleRowIDs(tops: tops, toPos: targetPos)
@@ -585,7 +691,7 @@ struct LyricsScroller: View {
         resumeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
-            let tops = rowTops()
+            let tops = currentTops()
             guard !tops.isEmpty else { return }
             let cur = min(currentIndex ?? 0, tops.count - 1)
             let target = tops[cur]
@@ -605,7 +711,7 @@ struct LyricsScroller: View {
             if Date().timeIntervalSince(stoppedAt) < 0.8 { return }
         }
         resumeTask?.cancel()
-        let tops = rowTops()
+        let tops = currentTops()
         guard tops.indices.contains(row.id) else { return }
 
         let oldRef = isBrowsing
@@ -622,12 +728,16 @@ struct LyricsScroller: View {
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
         seekLock = SeekLock(index: row.id, at: Date())
 
+        let group = simultaneousGroup(around: row.id)
+        let anchorID = group.min() ?? row.id
+
         withAnimation(.easeOut(duration: 0.25)) {
             isBrowsing = false
         }
-        currentIndex = row.id
+        currentIndex = anchorID
+        activeIndices = group
 
-        let targetPos = tops[row.id]
+        let targetPos = tops[anchorID]
         if farJump {
             // 瞬移：顺手把浏览偏移和未走完的动画一起清掉，落点就是被点的那一行
             motion.reset(to: targetPos)
@@ -636,7 +746,7 @@ struct LyricsScroller: View {
             motion.transition(
                 to: targetPos,
                 oldIndex: oldRef,
-                newIndex: row.id,
+                newIndex: anchorID,
                 visibleRowIDs: visible,
                 stepped: stepped,
                 reduceMotion: reduceMotion,
@@ -1170,6 +1280,8 @@ private struct LyricRowView: View {
     let row: LyricRow
     /// 相对当前行的位置：负数唱过了，0 正在唱，正数还没唱。
     let relative: Int
+    /// 是否处于当前活跃集合（支持同时间戳对唱多行同时点亮）。
+    let isActive: Bool
     let isBrowsing: Bool
     let staggered: Bool
     /// 合成后的「减弱动态效果」（系统开了且 App 内没忽略）。由 `LyricsScroller` 显式传下来：
@@ -1183,32 +1295,39 @@ private struct LyricRowView: View {
     /// 手指按在这一行上（Apple Music：按下时整行垫一块圆角底色）。
     @State private var isPressed = false
 
-    private var isCurrent: Bool { relative == 0 }
+    private var isCurrent: Bool { isActive }
+    private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
+    private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
+    private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
+    private var scaleAnchor: UnitPoint { row.isSecondaryVoice ? .trailing : .leading }
 
     /// 一行里每个字的「已唱比例」：唱过的整行写死 1，没唱的写死 0，只有当前行才跟着时间走。
-    /// （视图结构三种情况完全一样，只是参数不同，这样 SwiftUI 才会做出过渡动画。）
     private func progress(of token: LyricToken, at time: TimeInterval) -> Double {
-        if relative < 0 { return 1 }
-        if relative > 0 { return 0 }
+        if !isCurrent {
+            return relative < 0 ? 1 : 0
+        }
         return token.progress(at: time)
     }
 
     var body: some View {
-        // 只有当前行读 elapsed：暂停时拖进度条，TimelineView 不调度，靠它把当前行叫醒重算
-        let _ = isCurrent ? player.elapsed : 0
+        // 只有当前逐字行读 elapsed：暂停时拖进度条，TimelineView 不调度，靠它把当前行叫醒重算
+        let _ = (isCurrent && (row.hasWordTiming || row.isInterlude)) ? player.elapsed : 0
 
         content
             .padding(.horizontal, LyricsLayout.padH)
             .padding(.vertical, LyricsLayout.padV)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
             .contentShape(Rectangle())
-            .scaleEffect(scale, anchor: .leading)
+            .scaleEffect(scale, anchor: scaleAnchor)
             .opacity(rowOpacity)
             .blur(radius: blurRadius)
-            // 缩放 / 透明度 / 模糊使用带轻微弹性的弹簧，并与每行位置的级联波浪保持同一节拍
-            // 缩放 / 透明度 / 模糊用的是和位置同一套缓动与节拍：
-            // 起步慢、收尾慢，配合每行的级联延迟做出「一行一行上来」的层次。
-            .animation(.easeInOut(duration: LyricsMotionEngine.moveDuration).delay(cascadeDelay), value: relative)
+            // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine.springEase (ζ=0.82) 同节拍的弹簧曲线
+            .animation(
+                reduceMotion
+                    ? .easeOut(duration: 0.22)
+                    : .spring(response: 0.46, dampingFraction: 0.84).delay(cascadeDelay),
+                value: relative
+            )
             .animation(.easeOut(duration: 0.28), value: isBrowsing)
             // 底色画在模糊 / 淡出之外：远处的行被压得很淡，按下去的反馈却要清清楚楚
             .background {
@@ -1217,7 +1336,7 @@ private struct LyricRowView: View {
                     .animation(.easeOut(duration: 0.16), value: isPressed)
             }
             // Apple Music 风格的轻按回弹手感
-            .scaleEffect(isPressed ? 0.97 : 1, anchor: .leading)
+            .scaleEffect(isPressed ? 0.97 : 1, anchor: scaleAnchor)
             .animation(.spring(response: 0.24, dampingFraction: 0.7), value: isPressed)
             .onTapGesture(perform: onTap)
             // 只用来拿「按下 / 抬起」：时长设得很长，`perform` 永远不会触发；手指挪开 12pt（开始滑歌词）就算取消
@@ -1240,35 +1359,58 @@ private struct LyricRowView: View {
         if row.isInterlude {
             InterludeDots(row: row, isCurrent: isCurrent, player: player, offset: offset)
         } else {
-            // 只有当前行和相邻一行需要「扫光」那一层，别的行是纯文字，视图数少三分之二
-            let withFill = abs(relative) <= 1
+            VStack(alignment: horizontalAlignment, spacing: 8) {
+                if row.hasWordTiming {
+                    // 扩大到 ±2 行保留扫光层（配合 LyricWordView 仅对正在扫过的 1~2 字开 mask/shadow），
+                    // 快速切行时上一句能播完淡出，不会「啪」一下闪灭。
+                    let withFill = isCurrent || abs(relative) <= 2
 
-            VStack(alignment: .leading, spacing: 8) {
-                // 暂停（或不是当前行）时 TimelineView 不调度，零开销
-                TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
-                    let time = player.playbackTime() + offset
-                    LyricFlowLayout(spaceWidth: 9, lineSpacing: 2) {
-                        ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
-                            LyricWordView(
-                                text: token.text,
-                                progress: progress(of: token, at: time),
-                                duration: max(token.end - token.start, 0),
-                                active: isCurrent,
-                                withFill: withFill,
-                                reduceMotion: reduceMotion
-                            )
-                            .layoutValue(
-                                key: LyricFlowItem.self,
-                                value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
-                            )
+                    TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
+                        let time = player.playbackTime() + offset
+                        LyricFlowLayout(
+                            spaceWidth: LyricsLayout.wordSpaceWidth,
+                            lineSpacing: LyricsLayout.wordLineSpacing,
+                            alignment: horizontalAlignment
+                        ) {
+                            ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
+                                LyricWordView(
+                                    text: token.text,
+                                    progress: progress(of: token, at: time),
+                                    duration: max(token.end - token.start, 0),
+                                    active: isCurrent,
+                                    withFill: withFill,
+                                    reduceMotion: reduceMotion
+                                )
+                                .layoutValue(
+                                    key: LyricFlowItem.self,
+                                    value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
+                                )
+                            }
                         }
+                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
                     }
-                    .font(.system(size: 32, weight: .bold))
+                } else {
+                    // 普通 LRC（无真实逐字时间）：直接用系统原生 Text 整行柔和点亮。
+                    // 保留完整字偶距、自然换行、零假逐字跑偏，且完全不触发 120Hz TimelineView。
+                    let activeGlow = isCurrent && !reduceMotion
+                    Text(row.plainText)
+                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                        .multilineTextAlignment(textAlignment)
+                        .lineSpacing(LyricsLayout.wordLineSpacing)
+                        .foregroundStyle(Color.white.opacity(isCurrent ? 1.0 : 0.34))
+                        .shadow(
+                            color: .white.opacity(activeGlow ? 0.22 : 0),
+                            radius: activeGlow ? 8 : 0,
+                            x: 0,
+                            y: 0
+                        )
+                        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: isCurrent)
                 }
 
                 if !row.translation.isEmpty {
                     Text(row.translation)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
+                        .multilineTextAlignment(textAlignment)
                         .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.72 : 0.4))
                         .animation(.easeOut(duration: 0.35), value: isCurrent)
                 }
@@ -1282,27 +1424,24 @@ private struct LyricRowView: View {
         if row.isInterlude { return isCurrent ? 1 : 0.5 }
         if isCurrent { return 1.0 }
         if isBrowsing { return 0.96 }
-        // 远景行只做轻微缩小就够；以前缩到 0.90，配合下面的模糊会显得又小又糊
         return 0.93
     }
 
     private var rowOpacity: Double {
         if row.isInterlude { return isCurrent ? 1 : 0 }
-        if isCurrent { return 1 }
+        if isCurrent { return row.isSecondaryVoice ? 0.94 : 1 }
         if isBrowsing { return 0.9 }
         // Apple Music：已唱过的行更快淡出让位，下面待唱的行保持柔和渐隐层次
         if relative < 0 {
             return relative == -1 ? 0.42 : 0.20
         }
-        // 下面这几行是给眼睛提前看下一句的，必须还能读出来：
-        // 以前每行掉 0.14 透明度，到第 4 行只剩 0.34，再叠上底部渐隐就糊成一片了。
         return max(0.34, 0.82 - 0.10 * Double(relative - 1))
     }
 
     private var blurRadius: CGFloat {
         if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
         let dist = abs(relative)
-        // 模糊只做「远景」提示，不能压到看不清字：上限从 5.5 收到 3.2 / 2.4
+        // 模糊只做「远景」提示，不能压到看不清字：上限 3.2 / 2.4
         if relative < 0 {
             return min(1.0 + 0.7 * CGFloat(dist - 1), 3.2)
         }
@@ -1310,9 +1449,12 @@ private struct LyricRowView: View {
     }
 
     private var cascadeDelay: Double {
-        (staggered && !reduceMotion && relative >= 0)
-            ? LyricsMotionEngine.cascadeDelay(forRank: relative)
-            : 0
+        guard staggered, !reduceMotion else { return 0 }
+        if relative >= 0 {
+            return LyricsMotionEngine.cascadeDelay(forRank: relative)
+        }
+        // 已唱完行率先收束，保持波浪连贯
+        return 0
     }
 }
 
@@ -1322,6 +1464,7 @@ extension LyricRowView: Equatable {
     static func == (lhs: LyricRowView, rhs: LyricRowView) -> Bool {
         lhs.row == rhs.row
             && lhs.relative == rhs.relative
+            && lhs.isActive == rhs.isActive
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.staggered == rhs.staggered
             && lhs.reduceMotion == rhs.reduceMotion
@@ -1330,10 +1473,14 @@ extension LyricRowView: Equatable {
     }
 }
 
-/// 只用来量高度的版本：版式必须和 `LyricRowView` 的内容完全一致（字号、间距、换行布局），
+/// 只用来量高度的版本：版式必须和 `LyricRowView` 的内容完全一致（字号、间距、换行布局 / 原生 LRC），
 /// 但不带扫光、动画这些，量完就拆。
 private struct LyricRowMetrics: View {
     let row: LyricRow
+
+    private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
+    private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
+    private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
 
     var body: some View {
         if row.isInterlude {
@@ -1342,26 +1489,40 @@ private struct LyricRowMetrics: View {
                 .padding(.horizontal, LyricsLayout.padH)
                 .padding(.vertical, LyricsLayout.padV)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                LyricFlowLayout(spaceWidth: 9, lineSpacing: 2) {
-                    ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
-                        Text(token.text)
-                            .layoutValue(
-                                key: LyricFlowItem.self,
-                                value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
-                            )
+            VStack(alignment: horizontalAlignment, spacing: 8) {
+                if row.hasWordTiming {
+                    LyricFlowLayout(
+                        spaceWidth: LyricsLayout.wordSpaceWidth,
+                        lineSpacing: LyricsLayout.wordLineSpacing,
+                        alignment: horizontalAlignment
+                    ) {
+                        ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
+                            Text(token.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .layoutValue(
+                                    key: LyricFlowItem.self,
+                                    value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
+                                )
+                        }
                     }
+                    .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                } else {
+                    Text(row.plainText)
+                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                        .multilineTextAlignment(textAlignment)
+                        .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
-                .font(.system(size: 32, weight: .bold))
 
                 if !row.translation.isEmpty {
                     Text(row.translation)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
+                        .multilineTextAlignment(textAlignment)
                 }
             }
             .padding(.horizontal, LyricsLayout.padH)
             .padding(.vertical, LyricsLayout.padV)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: frameAlignment)
         }
     }
 }
@@ -1380,38 +1541,51 @@ private struct LyricWordView: View {
 
     var body: some View {
         let p = min(max(progress, 0), 1)
-        // smoothstep：起步和收尾都柔和
         let eased = p * p * (3 - 2 * p)
-        // 长音权重（0...1）：超过 0.55 秒的拖腔字会获得更明显的微放大与柔光绽放
+        // 长音权重（0...1）：超过 0.45 秒的拖腔字会获得更明显的微放大与柔光绽放
         let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
-        // 正在扫过该字时的峰值包络（sin(π·p)），唱到中段最亮，唱完略微收光保持温润
         let singingPulse = sin(p * .pi)
-        let glowOpacity = (active && withFill && !reduceMotion && p > 0)
-            ? (0.18 + 0.28 * sustain) * singingPulse + 0.10 * eased
+        let isSweeping = p > 0.001 && p < 0.999
+        let glowOpacity = (active && withFill && !reduceMotion && p > 0.001)
+            ? (0.18 + 0.26 * sustain) * singingPulse + 0.08 * eased
             : 0
-        let glowRadius: CGFloat = 6 + CGFloat(sustain) * 7
-        // 唱到的字顺滑上浮（长音浮得更舒展），换行后柔和回落
-        let liftY: CGFloat = (active && !reduceMotion) ? -CGFloat(3.0 + 1.8 * sustain) * eased : 0
-        // 长音微放大（1.0 → 最多 1.055），模仿 Apple Music Sing 的呼吸张力
-        let wordScale: CGFloat = (active && !reduceMotion) ? (1 + CGFloat(0.015 + 0.04 * sustain) * singingPulse) : 1
+        // 仅在真正有光晕时给非零 radius，避免未唱/已唱完的字白白开离屏阴影通道
+        let glowRadius: CGFloat = glowOpacity > 0.015 ? (5 + CGFloat(sustain) * 6) : 0
+        // 上浮控制在 3.6pt 以内，与 wordLineSpacing=8 留足安全间距，折行绝不撞字
+        let liftY: CGFloat = (active && !reduceMotion) ? -CGFloat(2.0 + 1.6 * sustain) * eased : 0
+        let wordScale: CGFloat = (active && !reduceMotion) ? (1 + CGFloat(0.012 + 0.033 * sustain) * singingPulse) : 1
 
         Text(text)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .foregroundStyle(Color.white.opacity(0.32))
             .overlay(alignment: .leading) {
-                if withFill {
-                    Text(text)
-                        .foregroundStyle(Color.white)
-                        .mask { SoftEdgeMask(progress: p) }
-                        // 正在唱的字带柔和白光晕，长音更通透
-                        .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
-                        // 离开当前行时亮色整体淡出（而不是遮罩瞬间收回去）
-                        .opacity(active ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.35), value: active)
+                if withFill && p > 0.001 {
+                    if isSweeping {
+                        // 只有当前正在扫过的 1~2 个字才开 SoftEdgeMask，大幅削减离屏渲染
+                        Text(text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(Color.white)
+                            .mask { SoftEdgeMask(progress: p) }
+                            .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
+                            .opacity(active ? 1 : 0)
+                            .animation(.easeInOut(duration: 0.32), value: active)
+                    } else {
+                        // 已扫完的字直接画纯白文字，免去 LinearGradient 遮罩合成
+                        Text(text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(Color.white)
+                            .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
+                            .opacity(active ? 1 : 0)
+                            .animation(.easeInOut(duration: 0.32), value: active)
+                    }
                 }
             }
             .scaleEffect(wordScale, anchor: .bottom)
             .offset(y: liftY)
-            .animation(.easeInOut(duration: 0.35), value: active)
+            .animation(.easeInOut(duration: 0.32), value: active)
     }
 }
 
@@ -1566,16 +1740,54 @@ struct LyricFlowItem: LayoutValueKey {
 /// 这里自己做：不可断的单元（一个英文单词的几个音节）整体换行，中文每个字后面都可以断，
 /// 单词之间补一个固定宽度的空格。
 struct LyricFlowLayout: Layout {
-    var spaceWidth: CGFloat = 9
-    var lineSpacing: CGFloat = 2
+    var spaceWidth: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+    var alignment: HorizontalAlignment = .leading
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width, subviews: subviews).size
+    struct Cache {
+        var sizes: [CGSize] = []
+        var baselines: [CGFloat] = []
+        var lastWidth: CGFloat?
+        var lastAlignment: HorizontalAlignment?
+        var cachedSize: CGSize = .zero
+        var cachedFrames: [CGRect] = []
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = arrange(width: bounds.width, subviews: subviews)
-        for (index, frame) in result.frames.enumerated() {
+    func makeCache(subviews: Subviews) -> Cache {
+        var cache = Cache()
+        measure(subviews: subviews, into: &cache)
+        return cache
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        // 120Hz 扫光只变 progress，不改字号和文字内容；仅在 token 数量变化时重新量尺寸。
+        if cache.sizes.count != subviews.count {
+            measure(subviews: subviews, into: &cache)
+            cache.lastWidth = nil
+        }
+    }
+
+    private func measure(subviews: Subviews, into cache: inout Cache) {
+        var sizes: [CGSize] = []
+        var baselines: [CGFloat] = []
+        sizes.reserveCapacity(subviews.count)
+        baselines.reserveCapacity(subviews.count)
+        for subview in subviews {
+            let dims = subview.dimensions(in: .unspecified)
+            sizes.append(CGSize(width: dims.width, height: dims.height))
+            baselines.append(dims[.firstTextBaseline])
+        }
+        cache.sizes = sizes
+        cache.baselines = baselines
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        arrange(width: proposal.width, subviews: subviews, cache: &cache).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let result = arrange(width: bounds.width, subviews: subviews, cache: &cache)
+        for (index, frame) in result.frames.enumerated() where index < subviews.count {
             subviews[index].place(
                 at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 anchor: .topLeading,
@@ -1584,16 +1796,64 @@ struct LyricFlowLayout: Layout {
         }
     }
 
-    private func arrange(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+    private func arrange(width: CGFloat?, subviews: Subviews, cache: inout Cache) -> (size: CGSize, frames: [CGRect]) {
+        if cache.sizes.count != subviews.count {
+            measure(subviews: subviews, into: &cache)
+            cache.lastWidth = nil
+        }
+
+        if let lastW = cache.lastWidth,
+           cache.lastAlignment == alignment,
+           cache.cachedFrames.count == subviews.count,
+           (width == nil && !lastW.isFinite) || (width != nil && abs((width ?? 0) - lastW) < 0.5) {
+            return (cache.cachedSize, cache.cachedFrames)
+        }
+
         let limit = width ?? .infinity
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let sizes = cache.sizes
+        let baselines = cache.baselines
         var frames = Array(repeating: CGRect.zero, count: subviews.count)
 
+        // 先按视觉行分组，再统一做基线对齐与对唱右对齐
+        struct PlacedToken {
+            let index: Int
+            let x: CGFloat
+            let width: CGFloat
+            let height: CGFloat
+            let baseline: CGFloat
+        }
+        struct VisualRow {
+            var tokens: [PlacedToken]
+            var contentWidth: CGFloat
+            var ascent: CGFloat
+            var descent: CGFloat
+            var height: CGFloat { ascent + descent }
+        }
+
+        var visualRows: [VisualRow] = []
+        var currentTokens: [PlacedToken] = []
         var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
+        var rowContentWidth: CGFloat = 0
+        var rowAscent: CGFloat = 0
+        var rowDescent: CGFloat = 0
         var maxX: CGFloat = 0
         var index = 0
+
+        func flushRow() {
+            guard !currentTokens.isEmpty else { return }
+            visualRows.append(VisualRow(
+                tokens: currentTokens,
+                contentWidth: rowContentWidth,
+                ascent: rowAscent,
+                descent: rowDescent
+            ))
+            maxX = max(maxX, rowContentWidth)
+            currentTokens.removeAll(keepingCapacity: true)
+            x = 0
+            rowContentWidth = 0
+            rowAscent = 0
+            rowDescent = 0
+        }
 
         while index < subviews.count {
             // 收集一个不可断的单元：从 index 一直到第一个允许换行的位置
@@ -1607,23 +1867,62 @@ struct LyricFlowLayout: Layout {
             let trailing = subviews[end][LyricFlowItem.self].spaceAfter ? spaceWidth : 0
 
             if x > 0, x + unitWidth > limit + 0.5 {
-                x = 0
-                y += rowHeight + lineSpacing
-                rowHeight = 0
+                flushRow()
             }
+
+            // 超长无空格单词兜底：按比例压缩到行宽以内，配合 minimumScaleFactor 防止右侧裁切
+            let scale: CGFloat = (limit.isFinite && unitWidth > limit && unitWidth > 0)
+                ? (limit / unitWidth)
+                : 1
 
             var cursor = x
             for i in index...end {
-                frames[i] = CGRect(origin: CGPoint(x: cursor, y: y), size: sizes[i])
-                cursor += sizes[i].width
-                rowHeight = max(rowHeight, sizes[i].height)
+                let tokenWidth = sizes[i].width * scale
+                let tokenHeight = sizes[i].height
+                let baseline = baselines[i]
+                currentTokens.append(PlacedToken(
+                    index: i,
+                    x: cursor,
+                    width: tokenWidth,
+                    height: tokenHeight,
+                    baseline: baseline
+                ))
+                cursor += tokenWidth
+                rowAscent = max(rowAscent, baseline)
+                rowDescent = max(rowDescent, max(tokenHeight - baseline, 0))
             }
-            maxX = max(maxX, x + unitWidth)
-            x += unitWidth + trailing
+            rowContentWidth = cursor
+            x = cursor + trailing
             index = end + 1
         }
+        flushRow()
 
         let totalWidth = limit.isFinite ? limit : maxX
-        return (CGSize(width: totalWidth, height: y + rowHeight), frames)
+        var y: CGFloat = 0
+        for (rowIdx, row) in visualRows.enumerated() {
+            let offsetX: CGFloat = (alignment == .trailing && limit.isFinite)
+                ? max(totalWidth - row.contentWidth, 0)
+                : 0
+            for item in row.tokens {
+                let itemY = y + (row.ascent - item.baseline)
+                frames[item.index] = CGRect(
+                    x: offsetX + item.x,
+                    y: itemY,
+                    width: item.width,
+                    height: item.height
+                )
+            }
+            y += row.height
+            if rowIdx + 1 < visualRows.count {
+                y += lineSpacing
+            }
+        }
+
+        let finalSize = CGSize(width: totalWidth, height: y)
+        cache.lastWidth = limit
+        cache.lastAlignment = alignment
+        cache.cachedSize = finalSize
+        cache.cachedFrames = frames
+        return (finalSize, frames)
     }
 }

@@ -82,7 +82,7 @@ struct NowPlayingView: View {
                     controls(song, width: size.width)
                         .frame(width: size.width, height: size.height)
                         .id(Page.controls)
-                    LyricsPane(isLyricsDragging: $isLyricsDragging)
+                    LyricsPane(isLyricsDragging: $isLyricsDragging, isActivePage: page == .lyrics)
                         .frame(width: size.width, height: size.height)
                         .id(Page.lyrics)
                 }
@@ -250,6 +250,7 @@ private struct PressableButtonStyle: ButtonStyle {
 private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
     @Binding var isLyricsDragging: Bool
+    let isActivePage: Bool
     @State private var showOffsetControl = false
 
     var body: some View {
@@ -273,6 +274,7 @@ private struct LyricsPane: View {
                         timeline: session.lyrics.timeline,
                         player: session.player,
                         isDraggingLyrics: $isLyricsDragging,
+                        isActivePage: isActivePage,
                         // App 内默认忽略系统的「减弱动态效果」：波浪 / 扫光 / 模糊层次
                         // 是这个 App 的核心观感，被系统一并关掉就像功能坏了。
                         ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
@@ -357,7 +359,7 @@ private struct LyricsPane: View {
                 }
                 .accessibilityLabel("收起歌词偏移微调")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .padding(.horizontal, 6)
             .frame(height: 44)
             .tonicGlass(in: Capsule(), interactive: true)
