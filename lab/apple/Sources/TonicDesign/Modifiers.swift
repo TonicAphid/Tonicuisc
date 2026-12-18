@@ -338,7 +338,7 @@ public struct TonicPressableButtonStyle: ButtonStyle {
             configuration.label
                 .glassEffect(configuration.isPressed ? .clear.interactive() : .identity, in: Circle())
                 .scaleEffect(configuration.isPressed ? pressedScale : 1)
-                .animation(.spring(response: 0.24, dampingFraction: 0.64), value: configuration.isPressed)
+                .animation(.spring(response: 0.14, dampingFraction: 0.86), value: configuration.isPressed)
         } else {
             acrylicBody(configuration: configuration)
         }
@@ -358,7 +358,7 @@ public struct TonicPressableButtonStyle: ButtonStyle {
             }
             .scaleEffect(configuration.isPressed ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.80 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 0.62), value: configuration.isPressed)
+            .animation(.spring(response: 0.14, dampingFraction: 0.86), value: configuration.isPressed)
     }
 }
 
@@ -378,6 +378,6 @@ public struct TonicPlayPauseGlyph: View {
         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: size, weight: weight))
             .contentTransition(.symbolEffect(.replace))
-            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isPlaying)
+            .animation(.spring(response: 0.16, dampingFraction: 0.86), value: isPlaying)
     }
 }

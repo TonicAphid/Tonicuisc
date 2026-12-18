@@ -34,7 +34,7 @@ struct PlayerBar: View {
                 } label: {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 14))
-                        .symbolEffect(.bounce, value: previousTapCount)
+                        .symbolEffect(.bounce, options: .speed(2.0), value: previousTapCount)
                         .frame(width: 30, height: 30)
                         .contentShape(Circle())
                 }
@@ -64,7 +64,7 @@ struct PlayerBar: View {
                 } label: {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 14))
-                        .symbolEffect(.bounce, value: nextTapCount)
+                        .symbolEffect(.bounce, options: .speed(2.0), value: nextTapCount)
                         .frame(width: 30, height: 30)
                         .contentShape(Circle())
                 }

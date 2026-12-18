@@ -65,7 +65,7 @@ struct SongRow: View {
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(isLiked ? TonicColor.like : Color.secondary.opacity(0.75))
                     .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: isLiked)
+                    .symbolEffect(.bounce, options: .speed(2.0), value: isLiked)
                     .frame(width: 34, height: 34)
                     .contentShape(Circle())
             }

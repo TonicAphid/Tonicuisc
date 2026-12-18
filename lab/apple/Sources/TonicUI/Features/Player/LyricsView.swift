@@ -151,6 +151,7 @@ struct LyricsScroller: View {
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
         self.userOffset = userOffset
         self._syncedUserOffset = State(initialValue: userOffset)
+        self._preparedIdentity = State(initialValue: timeline.identity)
     }
 
     /// 点击跳转后钉住的那一行。
@@ -191,6 +192,10 @@ struct LyricsScroller: View {
                 viewportHeight = newHeight
             }
             .onChange(of: geo.size.width) {
+                heights = [:]
+                rebuildTops()
+            }
+            .onChange(of: timeline.identity) {
                 heights = [:]
                 rebuildTops()
             }
@@ -397,6 +402,7 @@ struct LyricsScroller: View {
                 )
                 .equatable()
                 .frame(width: fullWidth, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                     recordHeight(newHeight, for: row)
                 }
@@ -421,11 +427,13 @@ struct LyricsScroller: View {
                 ForEach(unmeasured) { row in
                     LyricRowMetrics(row: row)
                         .frame(width: width + LyricsLayout.padH * 2, alignment: .topLeading)
+                        .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                             recordHeight(newHeight, for: row)
                         }
                 }
             }
+            .id(timeline.identity)
             .opacity(0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -1221,11 +1229,11 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
                   let view = pan.view else { return true }
             let translation = pan.translation(in: view)
             let velocity = pan.velocity(in: view)
-            // 仅在明确竖滑时接管（竖向位移/速度明显大于横向），轻度斜向横滑平滑交还给外层横向翻页。
+            // 仅在明确竖滑时接管（竖向位移/速度明显大于横向），横滑直接交还给外层横向翻页返回控制页。
             if abs(translation.x) + abs(translation.y) > 0.5 {
-                return abs(translation.y) > abs(translation.x) * 1.25
+                return abs(translation.y) > abs(translation.x) * 1.35
             }
-            return abs(velocity.y) > abs(velocity.x) * 1.25
+            return abs(velocity.y) > abs(velocity.x) * 1.35
         }
 
         func gestureRecognizer(
@@ -1257,7 +1265,7 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let pan = UIPanGestureRecognizer()
         pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
+        pan.cancelsTouchesInView = false
         pan.delegate = context.coordinator
         return pan
     }
@@ -1288,7 +1296,7 @@ private struct IOSLyricsScrollModifier<TouchDown: Gesture>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .gesture(panGesture)
+            .simultaneousGesture(panGesture)
             .simultaneousGesture(touchDownGesture)
     }
 }

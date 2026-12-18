@@ -57,33 +57,22 @@ struct NowPlayingView: View {
     }
 
     private var topBar: some View {
-        ZStack {
-            // 居中下拉指示条，呼应 Apple Music 全屏播放页顶部比例
+        // Apple Music 风格：仅保留居中下拉指示条，避免与左上角收起按钮视觉重复；
+        // 点按指示条同样可以直接收起播放页（在歌词页也方便一键关闭）。
+        Button {
+            dismiss()
+        } label: {
             Capsule()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 36, height: 5)
-                .allowsHitTesting(false)
-
-            HStack {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 36, height: 36)
-                        .tonicGlass(in: Circle(), interactive: true)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
-                .accessibilityLabel("关闭播放页")
-
-                Spacer()
-            }
+                .fill(Color.white.opacity(0.32))
+                .frame(width: 38, height: 5)
+                .frame(width: 120, height: 28)
+                .contentShape(Rectangle())
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 14)
-        .padding(.bottom, 6)
+        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+        .accessibilityLabel("关闭播放页")
+        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     // MARK: - 左控制 / 右歌词
@@ -96,9 +85,17 @@ struct NowPlayingView: View {
                     controls(song, width: size.width)
                         .frame(width: size.width, height: size.height)
                         .id(Page.controls)
-                    LyricsPane(isLyricsDragging: $isLyricsDragging, isActivePage: page == .lyrics)
-                        .frame(width: size.width, height: size.height)
-                        .id(Page.lyrics)
+                    LyricsPane(
+                        isLyricsDragging: $isLyricsDragging,
+                        isActivePage: page == .lyrics,
+                        onReturnToControls: {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                page = .controls
+                            }
+                        }
+                    )
+                    .frame(width: size.width, height: size.height)
+                    .id(Page.lyrics)
                 }
                 .scrollTargetLayout()
             }
@@ -205,7 +202,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 29))
-                    .symbolEffect(.bounce, value: previousTapCount)
+                    .symbolEffect(.bounce, options: .speed(2.0), value: previousTapCount)
                     .frame(width: 56, height: 56)
                     .contentShape(Circle())
             }
@@ -231,7 +228,7 @@ struct NowPlayingView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 29))
-                    .symbolEffect(.bounce, value: nextTapCount)
+                    .symbolEffect(.bounce, options: .speed(2.0), value: nextTapCount)
                     .frame(width: 56, height: 56)
                     .contentShape(Circle())
             }
@@ -247,6 +244,7 @@ private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
     @Binding var isLyricsDragging: Bool
     let isActivePage: Bool
+    var onReturnToControls: () -> Void = {}
     @State private var showOffsetControl = false
 
     var body: some View {
@@ -417,6 +415,8 @@ private struct LyricsPane: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { onReturnToControls() }
         .padding(.horizontal, 30)
         .padding(.top, 6)
         .padding(.bottom, 4)

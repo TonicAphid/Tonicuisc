@@ -96,7 +96,7 @@ private struct MiniPlayerRowContent: View {
                             .font(.system(size: compact ? 13 : 15, weight: .semibold))
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.primary.opacity(0.80))
-                            .symbolEffect(.bounce, value: previousTapCount)
+                            .symbolEffect(.bounce, options: .speed(2.0), value: previousTapCount)
                             .frame(width: compact ? 28 : 34, height: 34)
                             .contentShape(Circle())
                     }
@@ -132,7 +132,7 @@ private struct MiniPlayerRowContent: View {
                             .font(.system(size: compact ? 13 : 15, weight: .semibold))
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.primary.opacity(0.80))
-                            .symbolEffect(.bounce, value: nextTapCount)
+                            .symbolEffect(.bounce, options: .speed(2.0), value: nextTapCount)
                             .frame(width: compact ? 28 : 34, height: 34)
                             .contentShape(Circle())
                     }
