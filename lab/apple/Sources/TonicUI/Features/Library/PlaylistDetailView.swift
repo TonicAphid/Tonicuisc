@@ -134,7 +134,7 @@ struct PlaylistDetailView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
-                    if let description = detail?.description, !description.isEmpty {
+                    if let description = displayDescription(detail?.description) {
                         Text(description)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -261,5 +261,37 @@ struct PlaylistDetailView: View {
         } catch {
             session.reportError("从歌单删除失败：\(error.localizedDescription)")
         }
+    }
+
+    /// 过滤服务端自动写入的「从 xxx 导入」来源文案，只保留用户自己写的歌单简介。
+    private func displayDescription(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let keptLines = raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                let lower = line.lowercased()
+                if lower.hasPrefix("imported from") || lower.hasPrefix("import from") {
+                    return false
+                }
+                if line.contains("导入") && (
+                    line.hasPrefix("从") ||
+                    line.hasPrefix("由") ||
+                    line.hasPrefix("导入自") ||
+                    line.hasPrefix("导入于") ||
+                    line.contains("歌单") ||
+                    lower.contains("qq") ||
+                    line.contains("网易") ||
+                    line.contains("酷我") ||
+                    line.contains("酷狗")
+                ) {
+                    return false
+                }
+                return true
+            }
+        let joined = keptLines.joined(separator: "
+")
+        return joined.isEmpty ? nil : joined
     }
 }
