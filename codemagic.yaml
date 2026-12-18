@@ -1,0 +1,174 @@
+workflows:
+  apple-ios-fast:
+    name: Apple iOS（极速未签名 IPA）
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+      vars:
+        PROJECT: Tonicuisc.xcodeproj
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+    scripts:
+      - name: 确认工具链与版本号
+        script: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+
+          RAW_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")
+          VERSION="${RAW_TAG#v}"
+          echo "VERSION=$VERSION" >> "$CM_ENV"
+          echo "BUILD_NUM=${BUILD_NUMBER:-1}" >> "$CM_ENV"
+          echo "版本: $VERSION (${BUILD_NUMBER:-1})"
+
+      - name: 安装 XcodeGen 并生成工程
+        script: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cd "$CM_BUILD_DIR/lab/apple"
+          xcodegen generate
+
+      - name: 构建未签名 iOS IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/lab/apple"
+          mkdir -p "$CM_BUILD_DIR/dist"
+
+          DATA="build/ipa-Tonicuisc-iOS"
+          APP="$DATA/Build/Products/Release-iphoneos/Tonicuisc.app"
+
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme Tonicuisc-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$DATA" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet build
+
+          test -d "$APP"
+          rm -rf build/payload-ios "$CM_BUILD_DIR/dist/tonicuisc-ios-unsigned.ipa"
+          mkdir -p build/payload-ios/Payload
+          cp -R "$APP" build/payload-ios/Payload/
+          (cd build/payload-ios && zip -qry "$CM_BUILD_DIR/dist/tonicuisc-ios-unsigned.ipa" Payload)
+          ls -lh "$CM_BUILD_DIR/dist"
+    artifacts:
+      - dist/*.ipa
+
+  apple-full:
+    name: Apple 完整构建（macOS DMG + iOS / iPadOS IPA）
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        PROJECT: Tonicuisc.xcodeproj
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+    scripts:
+      - name: 确认工具链与版本号
+        script: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+
+          RAW_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")
+          VERSION="${RAW_TAG#v}"
+          echo "VERSION=$VERSION" >> "$CM_ENV"
+          echo "BUILD_NUM=${BUILD_NUMBER:-1}" >> "$CM_ENV"
+
+      - name: 安装 XcodeGen
+        script: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 单元测试（TonicCore）
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/lab/apple"
+          swift test
+
+      - name: 生成 Xcode 工程
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/lab/apple"
+          xcodegen generate
+
+      - name: 构建并打包 macOS 通用 DMG
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/lab/apple"
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme Tonicuisc-macOS \
+            -configuration Release \
+            -derivedDataPath build/macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -quiet build
+
+          APP="build/macos/Build/Products/Release/Tonicuisc.app"
+          test -d "$APP"
+          codesign --force --deep --sign - \
+            --entitlements Apps/macOS/Tonicuisc.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          STAGE=$(mktemp -d)
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          mkdir -p "$CM_BUILD_DIR/dist"
+          rm -f "$CM_BUILD_DIR/dist/tonicuisc-macos-universal.dmg"
+          hdiutil create -volname "Tonicuisc" -srcfolder "$STAGE" \
+            -ov -format UDZO "$CM_BUILD_DIR/dist/tonicuisc-macos-universal.dmg"
+          rm -rf "$STAGE"
+
+      - name: 构建未签名 iOS / iPadOS IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/lab/apple"
+          mkdir -p "$CM_BUILD_DIR/dist"
+
+          build_ipa() {
+            local scheme="$1"
+            local product="$2"
+            local output="$3"
+            local data="build/ipa-$scheme"
+            local app="$data/Build/Products/Release-iphoneos/$product.app"
+
+            xcodebuild \
+              -project "$PROJECT" \
+              -scheme "$scheme" \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$data" \
+              MARKETING_VERSION="$VERSION" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+              -quiet build
+
+            test -d "$app"
+            rm -rf "build/payload-$scheme" "$CM_BUILD_DIR/dist/$output"
+            mkdir -p "build/payload-$scheme/Payload"
+            cp -R "$app" "build/payload-$scheme/Payload/"
+            (cd "build/payload-$scheme" && zip -qry "$CM_BUILD_DIR/dist/$output" Payload)
+          }
+
+          build_ipa Tonicuisc-iOS Tonicuisc tonicuisc-ios-unsigned.ipa
+          build_ipa Tonicuisc-iPadOS Tonicuisc-iPad tonicuisc-ipados-unsigned.ipa
+          ls -lh "$CM_BUILD_DIR/dist"
+    artifacts:
+      - dist/*.ipa
+      - dist/*.dmg
