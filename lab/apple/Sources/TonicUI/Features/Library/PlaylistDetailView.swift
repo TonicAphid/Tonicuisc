@@ -145,37 +145,33 @@ struct PlaylistDetailView: View {
                 }
                 .padding(.horizontal, TonicMetrics.pagePadding)
 
-                HStack(spacing: 12) {
-                    Button {
-                        if let first = songs.first {
-                            session.player.play(first, in: songs)
+                TonicGlassGroup(spacing: 12) {
+                    HStack(spacing: 12) {
+                        Button {
+                            if let first = songs.first {
+                                session.player.play(first, in: songs)
+                            }
+                        } label: {
+                            Label("播放", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
                         }
-                    } label: {
-                        Label("播放", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(TonicColor.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(songs.isEmpty)
+                        .tonicPrimaryButton()
+                        .controlSize(.large)
+                        .disabled(songs.isEmpty)
 
-                    Button {
-                        let shuffled = songs.shuffled()
-                        if let first = shuffled.first {
-                            session.player.play(first, in: shuffled)
+                        Button {
+                            let shuffled = songs.shuffled()
+                            if let first = shuffled.first {
+                                session.player.play(first, in: shuffled)
+                            }
+                        } label: {
+                            Label("随机播放", systemImage: "shuffle")
+                                .frame(maxWidth: .infinity)
                         }
-                    } label: {
-                        Label("随机播放", systemImage: "shuffle")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(TonicColor.accent)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .tonicSecondaryButton()
+                        .controlSize(.large)
+                        .disabled(songs.isEmpty)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(songs.isEmpty)
                 }
                 .padding(.horizontal, TonicMetrics.pagePadding)
                 .padding(.top, 2)

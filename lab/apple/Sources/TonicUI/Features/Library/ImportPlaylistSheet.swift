@@ -89,7 +89,7 @@ struct ImportPlaylistSheet: View {
                     .textFieldStyle(.roundedBorder)
                     .tonicPlainInput()
                 Button("粘贴") { pasteLink() }
-                    .buttonStyle(.bordered)
+                    .tonicSecondaryButton()
                     .controlSize(.small)
             }
 
@@ -112,8 +112,7 @@ struct ImportPlaylistSheet: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(TonicColor.accent)
+            .tonicPrimaryButton()
             .controlSize(.large)
             .disabled(isSubmitting || trimmedURL.isEmpty)
         }
@@ -314,19 +313,18 @@ struct ImportPlaylistSheet: View {
                         Text(isCancelling ? "正在取消…" : "取消导入")
                     }
                 }
-                .buttonStyle(.bordered)
+                .tonicSecondaryButton()
                 .disabled(isCancelling)
             } else {
                 Button("再导入一个") {
                     resetForm()
                 }
-                .buttonStyle(.bordered)
+                .tonicSecondaryButton()
 
                 Button("完成") {
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(TonicColor.accent)
+                .tonicPrimaryButton()
             }
 
             Spacer()

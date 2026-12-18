@@ -97,35 +97,31 @@ struct LibraryKindView: View {
     }
 
     private var actionHeader: some View {
-        HStack(spacing: 12) {
-            Button {
-                if let first = songs.first {
-                    session.player.play(first, in: songs)
+        TonicGlassGroup(spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    if let first = songs.first {
+                        session.player.play(first, in: songs)
+                    }
+                } label: {
+                    Label("播放", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
                 }
-            } label: {
-                Label("播放", systemImage: "play.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(TonicColor.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
+                .tonicPrimaryButton()
+                .controlSize(.large)
 
-            Button {
-                let shuffled = songs.shuffled()
-                if let first = shuffled.first {
-                    session.player.play(first, in: shuffled)
+                Button {
+                    let shuffled = songs.shuffled()
+                    if let first = shuffled.first {
+                        session.player.play(first, in: shuffled)
+                    }
+                } label: {
+                    Label("随机播放", systemImage: "shuffle")
+                        .frame(maxWidth: .infinity)
                 }
-            } label: {
-                Label("随机播放", systemImage: "shuffle")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(TonicColor.accent)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .tonicSecondaryButton()
+                .controlSize(.large)
             }
-            .buttonStyle(.plain)
         }
     }
 }

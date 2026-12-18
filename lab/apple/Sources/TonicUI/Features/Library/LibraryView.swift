@@ -142,30 +142,36 @@ struct LibraryView: View {
             Spacer()
 
             if session.isAuthenticated {
-                Button {
-                    activeSheet = .importPlaylist
-                } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(TonicColor.accent)
-                        .frame(width: 32, height: 32)
-                        .background(TonicColor.accentSoft, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("导入歌单")
-                .help("从 QQ 音乐导入歌单")
+                TonicGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            activeSheet = .importPlaylist
+                        } label: {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(TonicColor.accent)
+                                .frame(width: 34, height: 34)
+                                .tonicGlass(in: Circle(), interactive: true)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("导入歌单")
+                        .help("从 QQ 音乐导入歌单")
 
-                Button {
-                    activeSheet = .createPlaylist
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(TonicColor.accent)
-                        .frame(width: 32, height: 32)
-                        .background(TonicColor.accentSoft, in: Circle())
+                        Button {
+                            activeSheet = .createPlaylist
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(TonicColor.accent)
+                                .frame(width: 34, height: 34)
+                                .tonicGlass(in: Circle(), interactive: true)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("新建歌单")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新建歌单")
             }
         }
     }
@@ -413,9 +419,8 @@ struct LibraryView: View {
 
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
+                    .tonicPrimaryButton()
                     .controlSize(.small)
-                    .tint(TonicColor.accent)
             }
         }
         .padding(14)

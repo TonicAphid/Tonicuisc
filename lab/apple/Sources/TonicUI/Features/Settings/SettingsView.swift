@@ -99,7 +99,8 @@ struct SettingsView: View {
                     .tonicPlainInput()
                     .onSubmit { applyAddress() }
                 Button("应用") { applyAddress() }
-                    .buttonStyle(.bordered)
+                    .tonicSecondaryButton()
+                    .controlSize(.small)
             }
 
             if let addressError {

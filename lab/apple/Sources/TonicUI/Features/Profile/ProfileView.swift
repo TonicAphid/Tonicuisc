@@ -100,13 +100,10 @@ struct ProfileView: View {
                     showLogin = true
                 } label: {
                     Label("设备码登录", systemImage: "qrcode")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(TonicColor.accent, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .tonicPrimaryButton()
+                .controlSize(.large)
             }
         }
     }

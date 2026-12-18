@@ -63,8 +63,7 @@ struct SearchView: View {
             )
 
             Button("搜索") { session.runSearch() }
-                .buttonStyle(.borderedProminent)
-                .tint(TonicColor.accent)
+                .tonicPrimaryButton()
                 .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, TonicMetrics.pagePadding)

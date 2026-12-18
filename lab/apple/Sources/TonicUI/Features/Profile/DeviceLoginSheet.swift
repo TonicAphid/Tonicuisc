@@ -71,8 +71,7 @@ struct DeviceLoginSheet: View {
                 Button("重新生成") {
                     session.deviceLogin.begin(deviceName: DeviceName.current)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(TonicColor.accent)
+                .tonicPrimaryButton()
             }
         }
     }
@@ -104,8 +103,7 @@ struct DeviceLoginSheet: View {
             } label: {
                 Label("在浏览器中打开登录页", systemImage: "safari")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(TonicColor.accent)
+            .tonicPrimaryButton()
 
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)

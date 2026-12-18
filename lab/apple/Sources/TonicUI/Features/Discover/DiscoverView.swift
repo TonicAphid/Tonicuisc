@@ -145,54 +145,49 @@ struct DiscoverView: View {
                     Spacer(minLength: 4)
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        session.player.play(lead, in: songs)
-                    } label: {
-                        Label("播放", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(.white, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        let shuffled = songs.shuffled()
-                        if let first = shuffled.first {
-                            session.player.play(first, in: shuffled)
+                TonicGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            session.player.play(lead, in: songs)
+                        } label: {
+                            Label("播放", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
                         }
-                    } label: {
-                        Label("随机", systemImage: "shuffle")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(.white.opacity(0.20), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                        .tonicPrimaryButton()
 
-                    Button {
-                        Task { await load() }
-                    } label: {
-                        Group {
-                            if phase == .loading {
-                                ProgressView()
-                                    .tint(.white)
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.white)
+                        Button {
+                            let shuffled = songs.shuffled()
+                            if let first = shuffled.first {
+                                session.player.play(first, in: shuffled)
                             }
+                        } label: {
+                            Label("随机", systemImage: "shuffle")
+                                .frame(maxWidth: .infinity)
                         }
-                        .frame(width: 40, height: 40)
-                        .background(.white.opacity(0.20), in: Circle())
+                        .tonicSecondaryButton()
+
+                        Button {
+                            Task { await load() }
+                        } label: {
+                            Group {
+                                if phase == .loading {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 40, height: 40)
+                            .tonicGlass(in: Circle(), interactive: true)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(phase == .loading)
+                        .accessibilityLabel("换一批")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(phase == .loading)
-                    .accessibilityLabel("换一批")
                 }
             }
             .padding(18)

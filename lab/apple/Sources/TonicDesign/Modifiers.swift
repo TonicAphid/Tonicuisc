@@ -83,6 +83,20 @@ public extension View {
     func tonicAcrylic<S: InsettableShape>(in shape: S) -> some View {
         modifier(TonicAcrylic(shape: shape))
     }
+
+    /// 双派别主操作按钮：
+    /// - iOS 26+ / macOS 26+：原生 `.buttonStyle(.glassProminent)` + 品牌主色；
+    /// - iOS 26 以下：着色亚克力胶囊按钮（内透高光 + 切边微光 + 按压缩放）。
+    func tonicPrimaryButton() -> some View {
+        modifier(TonicAdaptiveButtonModifier(prominent: true))
+    }
+
+    /// 双派别次操作按钮：
+    /// - iOS 26+ / macOS 26+：原生 `.buttonStyle(.glass)`；
+    /// - iOS 26 以下：通透磨砂亚克力胶囊按钮。
+    func tonicSecondaryButton() -> some View {
+        modifier(TonicAdaptiveButtonModifier(prominent: false))
+    }
 }
 
 /// 相邻玻璃控件的协同容器：
@@ -182,5 +196,125 @@ public struct TonicAcrylic<S: InsettableShape>: ViewModifier {
                 }
                 .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
             }
+    }
+}
+
+/// 双派别按钮路由：iOS 26+ 走系统原生 `.glassProminent` / `.glass`，以下走亚克力按钮。
+public struct TonicAdaptiveButtonModifier: ViewModifier {
+    let prominent: Bool
+
+    public init(prominent: Bool) {
+        self.prominent = prominent
+    }
+
+    public func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            if prominent {
+                content
+                    .buttonStyle(.glassProminent)
+                    .tint(TonicColor.accent)
+            } else {
+                content
+                    .buttonStyle(.glass)
+            }
+        } else {
+            content.buttonStyle(TonicAcrylicButtonStyle(prominent: prominent))
+        }
+        #else
+        content.buttonStyle(TonicAcrylicButtonStyle(prominent: prominent))
+        #endif
+    }
+}
+
+/// iOS 26 以下派别专用亚克力按钮样式：自动适配 `.controlSize`，带按压缩放与切边高光。
+public struct TonicAcrylicButtonStyle: ButtonStyle {
+    let prominent: Bool
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init(prominent: Bool) {
+        self.prominent = prominent
+    }
+
+    private var horizontalPadding: CGFloat {
+        switch controlSize {
+        case .mini, .small: return 12
+        case .large, .extraLarge: return 20
+        default: return 16
+        }
+    }
+
+    private var verticalPadding: CGFloat {
+        switch controlSize {
+        case .mini, .small: return 6
+        case .large, .extraLarge: return 12
+        default: return 10
+        }
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(controlSize == .small ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background {
+                if prominent {
+                    ZStack {
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [TonicColor.accent, TonicColor.accent.opacity(0.84)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), Color.clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            )
+                        )
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.38), Color.white.opacity(0.10)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
+                    .shadow(color: TonicColor.accent.opacity(0.30), radius: 12, y: 5)
+                } else {
+                    ZStack {
+                        Capsule().fill(.thinMaterial)
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.11), Color.white.opacity(0.03), Color.black.opacity(0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.30), Color.white.opacity(0.08), Color.white.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
+                    .shadow(color: Color.black.opacity(0.24), radius: 12, y: 5)
+                }
+            }
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.86 : 1) : 0.45)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
