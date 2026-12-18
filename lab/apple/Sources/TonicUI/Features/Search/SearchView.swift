@@ -16,19 +16,22 @@ struct SearchView: View {
         @Bindable var search = session.search
 
         if useNativeSearchBar {
-            content(search)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .playerBarInset()
-                .background(TonicColor.canvas)
-                .navigationTitle("搜索")
-                .tonicLargeTitle()
-                .searchable(text: $search.query, prompt: "搜索歌曲、歌手、专辑")
-                .onSubmit(of: .search) { session.runSearch() }
-                .onChange(of: search.query) { _, newValue in
-                    if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        session.search.reset()
-                    }
+            ZStack {
+                TonicColor.canvas.ignoresSafeArea()
+                content(search)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .playerBarInset()
+            .navigationTitle("搜索")
+            .tonicLargeTitle()
+            .searchable(text: $search.query, prompt: "搜索歌曲、歌手、专辑")
+            .onSubmit(of: .search) { session.runSearch() }
+            .onChange(of: search.query) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   session.search.phase != .idle {
+                    session.search.reset()
                 }
+            }
         } else {
             VStack(spacing: 0) {
                 searchBar(text: $search.query)
@@ -144,27 +147,26 @@ struct SearchView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(history, id: \.self) { keyword in
-                                Button {
-                                    session.runSearch(keyword)
-                                } label: {
-                                    Text(keyword)
-                                        .font(.callout)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(TonicColor.surface, in: Capsule())
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
-                                        )
-                                }
-                                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
+                    SearchTagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(history, id: \.self) { keyword in
+                            Button {
+                                session.runSearch(keyword)
+                            } label: {
+                                Text(keyword)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(TonicColor.surface, in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
+                                    )
                             }
+                            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
                         }
-                        .padding(.vertical, 2)
                     }
+                    .padding(.vertical, 2)
 
                     Spacer(minLength: 0)
                 }
@@ -228,6 +230,59 @@ struct SearchView: View {
             .padding(.horizontal, TonicMetrics.pagePadding)
             .padding(.bottom, 12)
             .tonicReadableWidth()
+        }
+    }
+}
+
+/// 最近搜索标签的自动换行流式布局。
+private struct SearchTagFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                y += rowHeight + verticalSpacing
+                x = 0
+                rowHeight = 0
+            }
+            totalWidth = max(totalWidth, x + size.width)
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
+        }
+
+        return CGSize(
+            width: maxWidth.isFinite ? maxWidth : totalWidth,
+            height: y + rowHeight
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                y += rowHeight + verticalSpacing
+                x = bounds.minX
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(size)
+            )
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + horizontalSpacing
         }
     }
 }

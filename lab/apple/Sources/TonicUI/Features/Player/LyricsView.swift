@@ -878,7 +878,7 @@ private final class LyricsMotionEngine {
     // MARK: 手感参数（只改这里）
 
     /// 一次换行，单行弹簧从起步到落稳的时长（秒；前 0.35s 完成主体位移，尾部柔和收刹）。
-    static let moveDuration: Double = 0.56
+    nonisolated static let moveDuration: Double = 0.56
     /// 领头行（刚唱完的行）先往上走之后，新当前行跟上的间隔（55ms）。
     static let leadStep: Double = 0.055
     /// 下面每一行依次跟上的时间差（62ms），节奏利落不拖泥带水。
@@ -1296,7 +1296,7 @@ private struct IOSLyricsScrollModifier<TouchDown: Gesture>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .simultaneousGesture(panGesture)
+            .gesture(panGesture)
             .simultaneousGesture(touchDownGesture)
     }
 }
