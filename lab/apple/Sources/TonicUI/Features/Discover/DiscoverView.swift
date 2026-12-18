@@ -254,8 +254,7 @@ struct DiscoverView: View {
                                         .font(.system(size: 11, weight: .bold))
                                         .foregroundStyle(.white)
                                         .frame(width: 28, height: 28)
-                                        .background(.ultraThinMaterial, in: Circle())
-                                        .environment(\.colorScheme, .dark)
+                                        .tonicGlass(in: Circle(), interactive: true)
                                         .padding(8)
                                 }
 

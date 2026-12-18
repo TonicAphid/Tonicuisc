@@ -284,20 +284,22 @@ private struct LyricsPane: View {
                 showOffsetControl = false
             }
             .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 10) {
-                    if session.lyrics.state == .ready {
-                        offsetControl(for: song)
-                    }
+                TonicGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        if session.lyrics.state == .ready {
+                            offsetControl(for: song)
+                        }
 
-                    Button {
-                        session.player.togglePlayPause()
-                    } label: {
-                        PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
-                            .frame(width: 44, height: 44)
-                            .tonicGlass(in: Circle(), interactive: true)
-                            .contentShape(Circle())
+                        Button {
+                            session.player.togglePlayPause()
+                        } label: {
+                            PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
+                                .frame(width: 44, height: 44)
+                                .tonicGlass(in: Circle(), interactive: true)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(PressableButtonStyle())
                     }
-                    .buttonStyle(PressableButtonStyle())
                 }
                 .animation(.spring(response: 0.32, dampingFraction: 0.82), value: showOffsetControl)
                 .padding(.trailing, 22)

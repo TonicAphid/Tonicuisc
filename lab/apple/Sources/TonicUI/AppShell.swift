@@ -57,8 +57,7 @@ public struct AppShell: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(TonicColor.separator.opacity(0.5), lineWidth: 0.5))
+            .tonicGlass(in: Capsule())
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
