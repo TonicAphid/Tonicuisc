@@ -212,6 +212,7 @@ public struct TonicAdaptiveButtonModifier: ViewModifier {
         if #available(iOS 26.0, macOS 26.0, *) {
             if prominent {
                 content
+                    .foregroundStyle(.white)
                     .buttonStyle(.glassProminent)
                     .tint(TonicColor.accent)
             } else {
@@ -316,5 +317,67 @@ public struct TonicAcrylicButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .opacity(isEnabled ? (configuration.isPressed ? 0.86 : 1) : 0.45)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+/// 通用按压弹性按钮样式：按下微缩 + 轻微降透明度，可选 Apple Music 风格圆形高光底盘。
+public struct TonicPressableButtonStyle: ButtonStyle {
+    public let pressedScale: CGFloat
+    public let highlightCircle: Bool
+
+    public init(pressedScale: CGFloat = 0.84, highlightCircle: Bool = false) {
+        self.pressedScale = pressedScale
+        self.highlightCircle = highlightCircle
+    }
+
+    @ViewBuilder
+    public func makeBody(configuration: Configuration) -> some View {
+        #if compiler(>=6.2)
+        if highlightCircle, #available(iOS 26.0, macOS 26.0, *) {
+            // iOS 26+ / macOS 26+：静默时完全通透无底圈，按下瞬间浮现原生透明液态玻璃透镜，贴近 Apple Music 质感
+            configuration.label
+                .glassEffect(configuration.isPressed ? .clear.interactive() : .identity, in: Circle())
+                .scaleEffect(configuration.isPressed ? pressedScale : 1)
+                .animation(.spring(response: 0.24, dampingFraction: 0.64), value: configuration.isPressed)
+        } else {
+            acrylicBody(configuration: configuration)
+        }
+        #else
+        acrylicBody(configuration: configuration)
+        #endif
+    }
+
+    private func acrylicBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if highlightCircle {
+                    Circle()
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0))
+                        .scaleEffect(configuration.isPressed ? 1.0 : 0.72)
+                }
+            }
+            .scaleEffect(configuration.isPressed ? pressedScale : 1)
+            .opacity(configuration.isPressed ? 0.80 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.62), value: configuration.isPressed)
+    }
+}
+
+/// 播放 / 暂停动态图标：使用系统原生 SF Symbol 替换过渡 + 弹性动画，切换流畅不生硬。
+public struct TonicPlayPauseGlyph: View {
+    public let isPlaying: Bool
+    public let size: CGFloat
+    public let weight: Font.Weight
+
+    public init(isPlaying: Bool, size: CGFloat = 40, weight: Font.Weight = .regular) {
+        self.isPlaying = isPlaying
+        self.size = size
+        self.weight = weight
+    }
+
+    public var body: some View {
+        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: size, weight: weight))
+            .contentTransition(.symbolEffect(.replace))
+            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isPlaying)
     }
 }

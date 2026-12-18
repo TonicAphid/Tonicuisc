@@ -15,6 +15,10 @@ struct ProfileView: View {
     @State private var heatmapPhase: Phase = .idle
     @State private var pollTask: Task<Void, Never>?
 
+    private enum ProfileRoute: Hashable {
+        case settings
+    }
+
     private enum Phase: Equatable {
         case idle
         case loading
@@ -40,13 +44,17 @@ struct ProfileView: View {
         .tonicLargeTitle()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                NavigationLink {
-                    SettingsView()
-                } label: {
+                NavigationLink(value: ProfileRoute.settings) {
                     Image(systemName: "gearshape")
                         .fontWeight(.medium)
                 }
                 .accessibilityLabel("设置")
+            }
+        }
+        .navigationDestination(for: ProfileRoute.self) { route in
+            switch route {
+            case .settings:
+                SettingsView()
             }
         }
         .sheet(isPresented: $showLogin) {

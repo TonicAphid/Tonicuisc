@@ -14,7 +14,6 @@ struct LibraryView: View {
     @State private var playlistsPhase: Phase = .idle
     @State private var activeSheet: Sheet?
     @State private var pendingDelete: Playlist?
-    @State private var selectedKind: LibraryKind?
 
     private enum Phase: Equatable {
         case idle
@@ -62,8 +61,13 @@ struct LibraryView: View {
         .background(TonicColor.canvas)
         .navigationTitle(AppSection.library.title)
         .tonicLargeTitle()
-        .navigationDestination(item: $selectedKind) { kind in
+        .navigationDestination(for: LibraryKind.self) { kind in
             LibraryKindView(kind: kind, onRequestLogin: onRequestLogin)
+        }
+        .navigationDestination(for: Playlist.self) { playlist in
+            PlaylistDetailView(playlist: playlist) {
+                Task { await loadPlaylists() }
+            }
         }
         .task { await refresh() }
         .refreshable { await refresh() }
@@ -109,16 +113,14 @@ struct LibraryView: View {
             spacing: 10
         ) {
             ForEach(LibraryKind.allCases) { kind in
-                Button {
-                    selectedKind = kind
-                } label: {
+                NavigationLink(value: kind) {
                     LibraryTile(
                         kind: kind,
                         count: session.library.summary.counts.count(for: kind),
                         isAuthenticated: session.isAuthenticated
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
             }
         }
         .frame(maxWidth: 600, alignment: .leading)
@@ -154,7 +156,7 @@ struct LibraryView: View {
                                 .tonicGlass(in: Circle(), interactive: true)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
                         .accessibilityLabel("导入歌单")
                         .help("从 QQ 音乐导入歌单")
 
@@ -168,7 +170,7 @@ struct LibraryView: View {
                                 .tonicGlass(in: Circle(), interactive: true)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
                         .accessibilityLabel("新建歌单")
                     }
                 }
@@ -258,11 +260,7 @@ struct LibraryView: View {
 
     private var playlistRows: some View {
         ForEach(orderedPlaylists) { playlist in
-            NavigationLink {
-                PlaylistDetailView(playlist: playlist) {
-                    Task { await loadPlaylists() }
-                }
-            } label: {
+            NavigationLink(value: playlist) {
                 playlistRow(playlist)
             }
             .listRowInsets(EdgeInsets(

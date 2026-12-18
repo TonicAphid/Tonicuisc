@@ -9,18 +9,36 @@ import TonicDesign
 struct SearchView: View {
     @Environment(AppSession.self) private var session
     @FocusState private var searchFocused: Bool
+    /// iOS 26+ 底部搜索 Tab 使用系统原生 `.searchable`，自动承载底部液态玻璃搜索框变形动画。
+    var useNativeSearchBar: Bool = false
 
     var body: some View {
         @Bindable var search = session.search
 
-        VStack(spacing: 0) {
-            searchBar(text: $search.query)
-            Divider().opacity(0.35)
+        if useNativeSearchBar {
             content(search)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .playerBarInset()
+                .background(TonicColor.canvas)
+                .navigationTitle("搜索")
+                .tonicLargeTitle()
+                .searchable(text: $search.query, prompt: "搜索歌曲、歌手、专辑")
+                .onSubmit(of: .search) { session.runSearch() }
+                .onChange(of: search.query) { _, newValue in
+                    if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        session.search.reset()
+                    }
+                }
+        } else {
+            VStack(spacing: 0) {
+                searchBar(text: $search.query)
+                Divider().opacity(0.35)
+                content(search)
+            }
+            .background(TonicColor.canvas)
+            .navigationTitle("搜索")
+            .tonicInlineTitle()
         }
-        .background(TonicColor.canvas)
-        .navigationTitle("搜索")
-        .tonicInlineTitle()
     }
 
     // MARK: - 搜索框
@@ -48,7 +66,7 @@ struct SearchView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(.tertiary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82))
                 }
             }
             .padding(.horizontal, 10)
@@ -121,7 +139,7 @@ struct SearchView: View {
                             .font(TonicFont.sectionTitle)
                         Spacer()
                         Button("清空") { session.clearSearchHistory() }
-                            .buttonStyle(.plain)
+                            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -142,7 +160,7 @@ struct SearchView: View {
                                                 .strokeBorder(TonicColor.separator.opacity(0.6), lineWidth: 0.5)
                                         )
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
                             }
                         }
                         .padding(.vertical, 2)

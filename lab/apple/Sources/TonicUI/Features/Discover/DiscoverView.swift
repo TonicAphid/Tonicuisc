@@ -10,6 +10,7 @@ import TonicDesign
 /// 4. 下方完整 30 首推荐曲目列表 + 换一批。
 struct DiscoverView: View {
     @Environment(AppSession.self) private var session
+    var showsSearchToolbar: Bool = true
 
     @State private var songs: [Song] = []
     @State private var phase: Phase = .idle
@@ -37,14 +38,16 @@ struct DiscoverView: View {
         .navigationTitle(AppSection.discover.title)
         .tonicLargeTitle()
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showSearch = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .fontWeight(.medium)
+            if showsSearchToolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .fontWeight(.medium)
+                    }
+                    .accessibilityLabel("搜索")
                 }
-                .accessibilityLabel("搜索")
             }
         }
         .sheet(isPresented: $showSearch) {
@@ -117,17 +120,7 @@ struct DiscoverView: View {
     // MARK: - 今日精选大画幅混音卡
 
     private func featuredHeroCard(lead: Song) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            ArtworkBackdrop(url: lead.coverURL)
-                .frame(height: 214)
-
-            LinearGradient(
-                colors: [Color.black.opacity(0.08), Color.black.opacity(0.68)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 14) {
                     AsyncCover(url: lead.coverURL, size: 86)
                         .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
@@ -184,15 +177,23 @@ struct DiscoverView: View {
                             .tonicGlass(in: Circle(), interactive: true)
                             .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
                         .disabled(phase == .loading)
                         .accessibilityLabel("换一批")
                     }
                 }
             }
-            .padding(18)
+        .padding(18)
+        .background {
+            ZStack {
+                ArtworkBackdrop(url: lead.coverURL)
+                LinearGradient(
+                    colors: [Color.black.opacity(0.10), Color.black.opacity(0.66)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
         }
-        .frame(height: 214)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -245,8 +246,7 @@ struct DiscoverView: View {
                                                 .padding(.horizontal, 10)
                                         }
 
-                                    Image(systemName: isCurrent && session.player.isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 11, weight: .bold))
+                                    TonicPlayPauseGlyph(isPlaying: isCurrent && session.player.isPlaying, size: 11, weight: .bold)
                                         .foregroundStyle(.white)
                                         .frame(width: 28, height: 28)
                                         .tonicGlass(in: Circle(), interactive: true)
@@ -266,7 +266,7 @@ struct DiscoverView: View {
                                 .frame(width: 146, alignment: .leading)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
                     }
                 }
                 .padding(.horizontal, TonicMetrics.pagePadding)
@@ -292,7 +292,7 @@ struct DiscoverView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(TonicColor.accent)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
                 .disabled(phase == .loading)
             }
 

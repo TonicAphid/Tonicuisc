@@ -15,6 +15,9 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     /// 手指正在竖向拖动歌词。配合歌词页原生 pan 手势，同时锁住横向翻页，防止斜滑时外层晃动。
     @State private var isLyricsDragging = false
+    /// 上一首 / 下一首点击计数，用于触发 SF Symbol 弹性跳动动画。
+    @State private var previousTapCount = 0
+    @State private var nextTapCount = 0
 
     /// 横向翻页现在停在哪一页。
     private enum Page: Hashable {
@@ -54,22 +57,33 @@ struct NowPlayingView: View {
     }
 
     private var topBar: some View {
-        HStack {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+        ZStack {
+            // 居中下拉指示条，呼应 Apple Music 全屏播放页顶部比例
+            Capsule()
+                .fill(Color.white.opacity(0.28))
+                .frame(width: 36, height: 5)
+                .allowsHitTesting(false)
 
-            Spacer()
+            HStack {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .tonicGlass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+                .accessibilityLabel("关闭播放页")
+
+                Spacer()
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
     }
 
     // MARK: - 左控制 / 右歌词
@@ -149,16 +163,20 @@ struct NowPlayingView: View {
                 Button {
                     session.cyclePlaybackMode()
                 } label: {
-                    Label(session.player.mode.title, systemImage: session.player.mode.symbol)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        Image(systemName: session.player.mode.symbol)
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(session.player.mode.title)
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
                 .accessibilityHint("点按切换播放模式")
-                .animation(.easeInOut(duration: 0.16), value: session.player.mode)
+                .animation(.spring(response: 0.28, dampingFraction: 0.78), value: session.player.mode)
 
                 Button {
                     showQueue = true
@@ -169,7 +187,7 @@ struct NowPlayingView: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
             }
             .foregroundStyle(.secondary)
         }
@@ -182,12 +200,14 @@ struct NowPlayingView: View {
     private var transport: some View {
         HStack(spacing: 54) {
             Button {
+                previousTapCount += 1
                 session.player.previous()
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 29))
+                    .symbolEffect(.bounce, value: previousTapCount)
                     .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
+                    .contentShape(Circle())
             }
 
             Button {
@@ -198,50 +218,26 @@ struct NowPlayingView: View {
                         ProgressView()
                             .controlSize(.regular)
                     } else {
-                        PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 40)
+                        TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 40)
                     }
                 }
                 .frame(width: 64, height: 64)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
             }
 
             Button {
+                nextTapCount += 1
                 session.player.next()
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 29))
+                    .symbolEffect(.bounce, value: nextTapCount)
                     .frame(width: 56, height: 56)
-                    .contentShape(Rectangle())
+                    .contentShape(Circle())
             }
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
         .padding(.vertical, 8)
-    }
-}
-
-/// 播放 / 暂停图标。两个符号叠着做交叉淡入，直接换会「啪」地跳一下。
-private struct PlayPauseGlyph: View {
-    let isPlaying: Bool
-    var size: CGFloat = 40
-
-    var body: some View {
-        ZStack {
-            Image(systemName: "play.fill")
-                .opacity(isPlaying ? 0 : 1)
-            Image(systemName: "pause.fill")
-                .opacity(isPlaying ? 1 : 0)
-        }
-        .font(.system(size: size))
-        .animation(.easeInOut(duration: 0.16), value: isPlaying)
-    }
-}
-
-/// 按下时缩一下：`.plain` 在 iOS 上完全没有反馈，点了像没点上。
-private struct PressableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.86 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
 
@@ -295,12 +291,12 @@ private struct LyricsPane: View {
                         Button {
                             session.player.togglePlayPause()
                         } label: {
-                            PlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
+                            TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
                                 .frame(width: 44, height: 44)
                                 .tonicGlass(in: Circle(), interactive: true)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(PressableButtonStyle())
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
                     }
                 }
                 .animation(.spring(response: 0.32, dampingFraction: 0.82), value: showOffsetControl)
@@ -359,7 +355,7 @@ private struct LyricsPane: View {
                 }
                 .accessibilityLabel("收起歌词偏移微调")
             }
-            .buttonStyle(PressableButtonStyle())
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
             .padding(.horizontal, 6)
             .frame(height: 44)
             .tonicGlass(in: Capsule(), interactive: true)
@@ -389,7 +385,7 @@ private struct LyricsPane: View {
                     }
                 }
             }
-            .buttonStyle(PressableButtonStyle())
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
             .accessibilityLabel("调整歌词偏移")
             .transition(.scale(scale: 0.9, anchor: .trailing).combined(with: .opacity))
         }

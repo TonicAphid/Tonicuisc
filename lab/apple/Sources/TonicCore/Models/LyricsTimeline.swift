@@ -339,7 +339,12 @@ public struct LyricsTimeline: Sendable {
                     : lhs.offset < rhs.offset
             }
             .map { $0.element }
-            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { line in
+                if !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return true
+                }
+                return line.words.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
 
         var rows: [LyricRow] = []
 

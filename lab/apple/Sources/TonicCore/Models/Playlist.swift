@@ -4,7 +4,7 @@ import Foundation
 ///
 /// `/api/playlists`（列表）和 `/api/playlists/{id}?with_items=true`（详情）共用这个结构：
 /// 列表接口不带 `items`，详情接口才带，所以这里默认空数组。
-public struct Playlist: Identifiable, Sendable, Equatable, Decodable {
+public struct Playlist: Identifiable, Hashable, Sendable, Equatable, Decodable {
     public let id: String
     public let name: String
     public let description: String

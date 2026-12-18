@@ -152,8 +152,12 @@ struct PlaylistDetailView: View {
                                 session.player.play(first, in: songs)
                             }
                         } label: {
-                            Label("播放", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 6) {
+                                Image(systemName: "play.fill")
+                                Text("播放")
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
                         }
                         .tonicPrimaryButton()
                         .controlSize(.large)

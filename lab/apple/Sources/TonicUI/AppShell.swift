@@ -14,12 +14,25 @@ public struct AppShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selection: AppSection = .discover
+    /// 各标签页独立导航栈：切离某个标签页（或再次点按当前标签页）时自动退回根页面，
+    /// 避免在歌单详情里切走再切回来时一直停留在旧子页面。
+    @State private var discoverPath = NavigationPath()
+    @State private var libraryPath = NavigationPath()
+    @State private var profilePath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    @State private var splitPath = NavigationPath()
+    /// 全屏播放页提升到根外壳统一托管：切歌、自动连播或 iOS 26 底部 accessory 重绘时绝不会误关播放页。
+    @State private var showNowPlaying = false
 
     public init() {}
 
     public var body: some View {
         content
+            .environment(\.openNowPlaying) { showNowPlaying = true }
             .overlay(alignment: .top) { errorBanner }
+            .sheet(isPresented: $showNowPlaying) {
+                NowPlayingView()
+            }
     }
 
     @ViewBuilder
@@ -68,7 +81,7 @@ public struct AppShell: View {
 
     private var splitLayout: some View {
         NavigationSplitView {
-            List(AppSection.allCases, selection: selectionBinding) { section in
+            List(AppSection.sidebarCases, selection: selectionBinding) { section in
                 Label(section.title, systemImage: section.symbol)
                     .tag(section)
             }
@@ -80,7 +93,7 @@ public struct AppShell: View {
             // 外层时，栈内页面的 scroll content inset 不会更新，歌单最后一首会被
             // 播放条盖住（Apple 的已知问题）。改由每个页面自己用 `playerBarInset()`
             // 挂在内容上，push 出来的页面也能正确留白。
-            NavigationStack {
+            NavigationStack(path: $splitPath) {
                 destination
             }
         }
@@ -90,9 +103,38 @@ public struct AppShell: View {
         Binding(
             get: { selection },
             set: { value in
-                if let value { selection = value }
+                guard let value else { return }
+                if !splitPath.isEmpty { splitPath = NavigationPath() }
+                selection = value
             }
         )
+    }
+
+    private var tabSelectionBinding: Binding<AppSection> {
+        Binding(
+            get: { selection },
+            set: { newValue in
+                let previous = selection
+                resetNavigationPath(for: previous)
+                if newValue == previous {
+                    resetNavigationPath(for: newValue)
+                }
+                selection = newValue
+            }
+        )
+    }
+
+    private func resetNavigationPath(for section: AppSection) {
+        switch section {
+        case .discover:
+            if !discoverPath.isEmpty { discoverPath = NavigationPath() }
+        case .library:
+            if !libraryPath.isEmpty { libraryPath = NavigationPath() }
+        case .profile:
+            if !profilePath.isEmpty { profilePath = NavigationPath() }
+        case .search:
+            if !searchPath.isEmpty { searchPath = NavigationPath() }
+        }
     }
 
     private var sidebarFooter: some View {
@@ -155,18 +197,65 @@ public struct AppShell: View {
     /// 迷你播放器不在这里挂：它和播放条一样，由每个页面自己 `playerBarInset()`
     /// 挂在内容上。挂在 NavigationStack 外层时，push 进歌单详情等页面后，
     /// iOS 26 不会把这层安全区传给栈里的滚动视图，底部的歌就被盖住了。
+    @ViewBuilder
     private var tabLayout: some View {
-        TabView(selection: $selection) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // iOS 26+ 派别：使用系统原生 role: .search 将搜索独立为右下角液态玻璃圆钮，
+            // 点按时自动折叠左侧标签栏并展开为底部液态玻璃搜索框（与 Apple Music 一致）。
+            TabView(selection: tabSelectionBinding) {
+                Tab(value: AppSection.discover) {
+                    NavigationStack(path: $discoverPath) {
+                        DiscoverView(showsSearchToolbar: false)
+                    }
+                } label: {
+                    Label(AppSection.discover.title, systemImage: AppSection.discover.symbol)
+                }
+
+                Tab(value: AppSection.library) {
+                    NavigationStack(path: $libraryPath) {
+                        LibraryView(onRequestLogin: { selection = .profile })
+                    }
+                } label: {
+                    Label(AppSection.library.title, systemImage: AppSection.library.symbol)
+                }
+
+                Tab(value: AppSection.profile) {
+                    NavigationStack(path: $profilePath) {
+                        ProfileView()
+                    }
+                } label: {
+                    Label(AppSection.profile.title, systemImage: AppSection.profile.symbol)
+                }
+
+                Tab(value: AppSection.search, role: .search) {
+                    NavigationStack(path: $searchPath) {
+                        SearchView(useNativeSearchBar: true)
+                    }
+                }
+            }
+            .tint(TonicColor.accent)
+            .modifier(MinimizeTabBarOnScroll(showMiniPlayer: session.player.current != nil))
+        } else {
+            legacyTabLayout
+        }
+        #else
+        legacyTabLayout
+        #endif
+    }
+
+    private var legacyTabLayout: some View {
+        TabView(selection: tabSelectionBinding) {
             Tab(value: AppSection.discover) {
-                NavigationStack {
-                    DiscoverView()
+                NavigationStack(path: $discoverPath) {
+                    DiscoverView(showsSearchToolbar: true)
                 }
             } label: {
                 Label(AppSection.discover.title, systemImage: AppSection.discover.symbol)
             }
 
             Tab(value: AppSection.library) {
-                NavigationStack {
+                NavigationStack(path: $libraryPath) {
                     LibraryView(onRequestLogin: { selection = .profile })
                 }
             } label: {
@@ -174,7 +263,7 @@ public struct AppShell: View {
             }
 
             Tab(value: AppSection.profile) {
-                NavigationStack {
+                NavigationStack(path: $profilePath) {
                     ProfileView()
                 }
             } label: {
@@ -197,6 +286,8 @@ public struct AppShell: View {
             LibraryView(onRequestLogin: { selection = .profile })
         case .profile:
             ProfileView()
+        case .search:
+            SearchView()
         }
     }
 
@@ -216,5 +307,16 @@ public struct AppShell: View {
         case .unknown: return "未连接"
         case .offline: return "离线"
         }
+    }
+}
+
+private struct OpenNowPlayingKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openNowPlaying: (() -> Void)? {
+        get { self[OpenNowPlayingKey.self] }
+        set { self[OpenNowPlayingKey.self] = newValue }
     }
 }

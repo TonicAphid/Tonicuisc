@@ -8,6 +8,12 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case discover
     case library
     case profile
+    case search
+
+    /// 侧栏（macOS / iPad）展示的一级入口；搜索在 iOS 26+ 底部以独立 Liquid Glass 胶囊呈现。
+    public static var sidebarCases: [AppSection] {
+        [.discover, .library, .profile]
+    }
 
     public var id: AppSection { self }
 
@@ -16,6 +22,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .discover: return "推荐"
         case .library: return "列表"
         case .profile: return "我的"
+        case .search: return "搜索"
         }
     }
 
@@ -24,6 +31,7 @@ public enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .discover: return "sparkles"
         case .library: return "music.note.list"
         case .profile: return "person.crop.circle"
+        case .search: return "magnifyingglass"
         }
     }
 }

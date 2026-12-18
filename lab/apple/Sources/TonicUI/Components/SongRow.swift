@@ -64,10 +64,12 @@ struct SongRow: View {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(isLiked ? TonicColor.like : Color.secondary.opacity(0.75))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: isLiked)
                     .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.78))
             .help(likeTip)
         }
         .padding(.vertical, 6)

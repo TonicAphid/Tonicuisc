@@ -16,9 +16,22 @@ import AppKit
 /// `LyricRowView`、`LyricRowMetrics`、`LyricsScroller` 三处必须用同一组数，否则量出来的高度和画出来的对不上。
 private enum LyricsLayout {
     static let padH: CGFloat = 12
-    static let padV: CGFloat = 12
+    /// 有译文的行保留较宽松上下内边距；纯单语行（如纯中文歌）收紧内边距避免行间空隙过大。
+    static let padVWithTranslation: CGFloat = 11
+    static let padVSingleLanguage: CGFloat = 7
     /// 行与行之间额外的缝隙（内边距已经占了 2 × padV）。
-    static let gap: CGFloat = 2
+    static let gapWithTranslation: CGFloat = 6
+    static let gapSingleLanguage: CGFloat = 2
+
+    static func padV(for row: LyricRow) -> CGFloat {
+        if row.isInterlude { return 8 }
+        return row.translation.isEmpty ? padVSingleLanguage : padVWithTranslation
+    }
+
+    static func gap(after row: LyricRow) -> CGFloat {
+        if row.isInterlude { return 4 }
+        return row.translation.isEmpty ? gapSingleLanguage : gapWithTranslation
+    }
     /// 正文字号与译文字号（LyricRowView 与 LyricRowMetrics 共享）。
     static let fontSize: CGFloat = 32
     static let translationFontSize: CGFloat = 19
@@ -238,7 +251,8 @@ struct LyricsScroller: View {
 
     private func estimatedHeight(of row: LyricRow) -> CGFloat {
         // 量过的是含内边距的真实高度；没量过的估计值也要带上内边距，量完前后不至于差一截
-        heights[row.id] ?? ((row.isInterlude ? 44 : 80) + LyricsLayout.padV * 2)
+        let fallbackBody: CGFloat = row.isInterlude ? 44 : (row.translation.isEmpty ? 42 : 76)
+        return heights[row.id] ?? (fallbackBody + LyricsLayout.padV(for: row) * 2)
     }
 
     /// 每一行顶部在「内容坐标」里的 y（优先读缓存）。
@@ -259,18 +273,19 @@ struct LyricsScroller: View {
         var y: CGFloat = 0
         for row in timeline.rows {
             result.append(y)
-            y += estimatedHeight(of: row) + LyricsLayout.gap
+            y += estimatedHeight(of: row) + LyricsLayout.gap(after: row)
         }
         return result
     }
 
-    /// 二分定位当前视口（含宽裕动画缓冲）内的行切片，避免每帧对整首歌上百行做全量 diff。
+    /// 二分定位当前视口（含宽裕动画缓冲与所有正在波浪滚动的行）的切片，
+    /// 避免每帧全量 diff，同时杜绝跳转动画中途有行提前卸载或突然跳进画面。
     private func visibleSlice(tops: [CGFloat], height: CGFloat) -> ArraySlice<LyricRow> {
         let count = timeline.rows.count
         guard count > 0, tops.count == count else { return timeline.rows[...] }
         let anchorY = height * Self.anchorRatio
         let pos = motion.scrollPosition
-        let buffer: CGFloat = 720
+        let buffer: CGFloat = max(height * 1.2, 960)
         let minTop = pos - anchorY - buffer
         let maxTop = pos + height - anchorY + buffer
 
@@ -284,13 +299,18 @@ struct LyricsScroller: View {
                 high = mid
             }
         }
-        let startIdx = max(0, low - 1)
+        var startIdx = max(0, low - 1)
 
         var endIdx = startIdx
         while endIdx < count && tops[endIdx] <= maxTop {
             endIdx += 1
         }
-        let upper = min(count, endIdx + 1)
+        var upper = min(count, endIdx + 1)
+
+        if let lagBounds = motion.activeLagBounds {
+            startIdx = min(startIdx, max(0, lagBounds.min))
+            upper = max(upper, min(count, lagBounds.max + 1))
+        }
         guard startIdx < upper else { return timeline.rows[0..<0] }
         return timeline.rows[startIdx..<upper]
     }
@@ -334,7 +354,7 @@ struct LyricsScroller: View {
     /// 计算一次跳转前后会出现在屏幕（含上下缓冲区）里的行 id，只给它们挂动画。
     private func visibleRowIDs(tops: [CGFloat], toPos: CGFloat) -> [Int] {
         let anchorY = viewportHeight * Self.anchorRatio
-        let margin: CGFloat = 320
+        let margin: CGFloat = max(viewportHeight * 1.2, 960)
         var ids: [Int] = []
         for row in timeline.rows {
             let rowHeight = estimatedHeight(of: row)
@@ -721,8 +741,8 @@ struct LyricsScroller: View {
         // 离得近的跳转带「一行接一行」的波浪；跳太远（> 6 行）直接瞬移，
         // 让几十行一起飞过屏幕反而更晕。上一段动画还在走时也整块走，保证绝不再叠。
         let distance = abs(row.id - oldRef)
-        let farJump = distance > 6
-        let stepped = !reduceMotion && !farJump && distance > 0
+        let farJump = distance > 12
+        let stepped = !reduceMotion && distance <= 6 && distance > 0
         staggered = stepped
         armStaggerReset()
         // 钉住被点的那一行，seek 落地之前高亮不会被播放器的旧读数拉回去
@@ -877,6 +897,11 @@ private final class LyricsMotionEngine {
 
     /// 还有行没追上目标（正在动画）。快歌判断「上一段动画走没走完」用。
     var isAnimating: Bool { !lags.isEmpty }
+    /// 当前仍在做波浪/位移补间的行号范围，确保跳转中途不会被视口切片误裁。
+    var activeLagBounds: (min: Int, max: Int)? {
+        guard let lo = lags.keys.min(), let hi = lags.keys.max() else { return nil }
+        return (lo, hi)
+    }
     var isDragging: Bool { dragging }
     var isCoasting: Bool { coasting }
 
@@ -1196,10 +1221,11 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
                   let view = pan.view else { return true }
             let translation = pan.translation(in: view)
             let velocity = pan.velocity(in: view)
+            // 仅在明确竖滑时接管（竖向位移/速度明显大于横向），轻度斜向横滑平滑交还给外层横向翻页。
             if abs(translation.x) + abs(translation.y) > 0.5 {
-                return abs(translation.y) >= abs(translation.x)
+                return abs(translation.y) > abs(translation.x) * 1.25
             }
-            return abs(velocity.y) >= abs(velocity.x)
+            return abs(velocity.y) > abs(velocity.x) * 1.25
         }
 
         func gestureRecognizer(
@@ -1213,11 +1239,14 @@ private struct LyricsPanGesture: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            if otherGestureRecognizer is UIPanGestureRecognizer {
-                return true
+            // 绝不阻塞外层横向翻页 ScrollView 的 pan 手势，确保歌词页随时可以右滑回到控制界面。
+            if let scrollView = otherGestureRecognizer.view as? UIScrollView,
+               scrollView.contentSize.width > scrollView.bounds.width + 1 {
+                return false
             }
+            // 只抢占外层 .sheet 的下拉关闭手势，防止竖滑歌词时弹窗跟着橡皮筋抖动。
             let typeName = String(describing: type(of: otherGestureRecognizer))
-            return typeName.contains("Sheet") || typeName.contains("Pan")
+            return typeName.contains("Sheet") || typeName.contains("Dismiss")
         }
     }
 
@@ -1299,7 +1328,7 @@ private struct LyricRowView: View {
     private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
     private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
     private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
-    private var scaleAnchor: UnitPoint { row.isSecondaryVoice ? .trailing : .leading }
+    private var scaleAnchor: UnitPoint { row.isSecondaryVoice ? .topTrailing : .topLeading }
 
     /// 一行里每个字的「已唱比例」：唱过的整行写死 1，没唱的写死 0，只有当前行才跟着时间走。
     private func progress(of token: LyricToken, at time: TimeInterval) -> Double {
@@ -1314,8 +1343,9 @@ private struct LyricRowView: View {
         let _ = (isCurrent && (row.hasWordTiming || row.isInterlude)) ? player.elapsed : 0
 
         content
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, LyricsLayout.padH)
-            .padding(.vertical, LyricsLayout.padV)
+            .padding(.vertical, LyricsLayout.padV(for: row))
             .frame(maxWidth: .infinity, alignment: frameAlignment)
             .contentShape(Rectangle())
             .scaleEffect(scale, anchor: scaleAnchor)
@@ -1480,7 +1510,7 @@ private struct LyricRowMetrics: View {
             Color.clear
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, LyricsLayout.padH)
-                .padding(.vertical, LyricsLayout.padV)
+                .padding(.vertical, LyricsLayout.padV(for: row))
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
                 if row.hasWordTiming {
@@ -1512,8 +1542,9 @@ private struct LyricRowMetrics: View {
                         .multilineTextAlignment(textAlignment)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, LyricsLayout.padH)
-            .padding(.vertical, LyricsLayout.padV)
+            .padding(.vertical, LyricsLayout.padV(for: row))
             .frame(maxWidth: .infinity, alignment: frameAlignment)
         }
     }
