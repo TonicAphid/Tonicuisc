@@ -106,10 +106,9 @@ jobs:
     name: Apple（macOS / iOS / iPadOS）
     needs: gate
     if: needs.gate.outputs.full == 'true'
-    # 必须 macos-26（自带 Xcode 26 / Swift 6.2+ / iOS 26 SDK）：
-    # 用 macos-15 默认 Xcode 16 (iOS 18 SDK) 构建会让 iOS 26 真机强行降级为旧版兼容模式，
-    # 且 #if compiler(>=6.2) 不会编译，导致系统原生 Liquid Glass 无法生效。
-    runs-on: macos-26
+    # 使用 macos-15（排队比拥挤的 macos-26 机池快得多），并在构建前显式切换到预装的 Xcode 26
+    # （自带 Swift 6.2+ 与 iOS 26 SDK，确保 #if compiler(>=6.2) 与原生 Liquid Glass 正常编译）。
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       PROJECT: Tonicuisc.xcodeproj
@@ -121,6 +120,18 @@ jobs:
         working-directory: lab/apple
     steps:
       - uses: actions/checkout@v7
+
+      - name: 切换至预装的 Xcode 26
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::未在 runner 上找到预装的 Xcode 26"
+            exit 1
+          fi
+          echo "选用 Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
 
       - name: 确认工具链
         run: |
