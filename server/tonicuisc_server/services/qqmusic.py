@@ -33,6 +33,7 @@ from functools import lru_cache
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from ..core.config import SETTINGS
 from ..core.logging import timing_log
@@ -163,6 +164,25 @@ def _record_success(host: str) -> None:
         timing_log("QQ 封面接口已恢复，继续查询")
 
 
+_HTTP_SESSION: requests.Session | None = None
+_HTTP_SESSION_LOCK = threading.Lock()
+
+
+def _http_session() -> requests.Session:
+    """复用连接池，避免 QQ 封面 8 路并发时每次重新做 TCP + TLS 握手。"""
+    global _HTTP_SESSION
+    if _HTTP_SESSION is not None:
+        return _HTTP_SESSION
+    with _HTTP_SESSION_LOCK:
+        if _HTTP_SESSION is None:
+            session = requests.Session()
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            _HTTP_SESSION = session
+    return _HTTP_SESSION
+
+
 def _search_payload(host: str, keyword: str, timeout: float) -> dict[str, Any]:
     """向一个节点发一次搜索。任何「不像正常响应」的情况都当失败往外抛。
 
@@ -170,7 +190,7 @@ def _search_payload(host: str, keyword: str, timeout: float) -> dict[str, Any]:
     一旦落库这首歌就再也不查了。HTTP 200 但返回限流 HTML 的情况真的出现过。
     """
     try:
-        resp = requests.get(
+        resp = _http_session().get(
             f"https://{host}{SEARCH_PATH}",
             params={"w": keyword, "format": "json", "n": 3, "p": 1, "cr": 1, "t": 0, "aggr": 1, "catZhida": 1},
             headers=HEADERS,

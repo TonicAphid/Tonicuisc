@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.config import SETTINGS, resolve_sources
 from ..core.logging import timing_log
+from ..core.mime import is_playable_ext
 from ..core.text import split_artists
 from ..core.locks import bounded_lock
 from .song_item import song_to_item
@@ -92,7 +93,7 @@ class SearchMixin:
                 timing_log(f"search '{keyword}' -> 命中缓存（并发等待后）")
                 return cached
             timing_log(f"search '{keyword}' -> 缓存不够/没有，真的去搜（要 {need or SETTINGS.search_size} 条）")
-            items = self._search_sources(keyword, set(selected), limit, warm_covers=warm_covers)
+            items = self._search_sources(keyword, set(selected), limit, warm_covers=warm_covers, background=not warm_covers)
             self._save_cache(key, items)
             return [dict(item) for item in items]
 
@@ -117,7 +118,7 @@ class SearchMixin:
             started = time.perf_counter()
             try:
                 with self._search_lock(key):
-                    items = self._search_sources(keyword, set(selected), limit, record=False)
+                    items = self._search_sources(keyword, set(selected), limit, record=False, background=True)
                     self._save_cache(key, items)
                 timing_log(
                     f"search '{keyword}' -> 后台刷新完成（{len(items)} 条 / {time.perf_counter() - started:.2f}s）"
@@ -203,6 +204,10 @@ class SearchMixin:
             return None
         if items is None:
             return None
+        # 过滤历史缓存里可能残留的非标准/加密格式（如 .mflac）
+        items = [item for item in items if is_playable_ext(item.get("ext"))]
+        if not items:
+            return None
         if need and len(items) < need and not allow_short:
             return None
         page = items if not need else items[:need]
@@ -255,14 +260,16 @@ class SearchMixin:
         *,
         record: bool = True,
         warm_covers: bool = True,
+        background: bool = False,
     ) -> list[dict[str, Any]]:
         source_started = time.perf_counter()
         self._prune_search_dirs()
-        results = self._search_selected(keyword, wanted, limit)
+        results = self._search_selected(keyword, wanted, limit, background=background)
         source_elapsed = time.perf_counter() - source_started
 
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
+        skipped_ext = 0
         for source_name, songs in results.items():
             if source_name not in wanted:
                 continue
@@ -273,9 +280,14 @@ class SearchMixin:
                     continue
                 if item["id"] in seen or not item["ext"]:
                     continue
+                if not is_playable_ext(item["ext"]):
+                    skipped_ext += 1
+                    continue
                 seen.add(item["id"])
                 self._remember(song)
                 items.append(item)
+        if skipped_ext:
+            timing_log(f"search '{keyword}' -> 已过滤 {skipped_ext} 条非标准/加密音频结果")
         if limit:
             items = items[:limit]
 

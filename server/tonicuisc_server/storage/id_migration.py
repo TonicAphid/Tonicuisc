@@ -30,6 +30,23 @@ class IdMigrationMixin:
         """歌曲表里所有歌的存储 id（``Source:identifier``）。"""
         return list(self.client.zrange(self._songs_key, 0, -1))
 
+    @property
+    def _id_migrated_key(self) -> str:
+        return self._k("meta", "song_id_migrated")
+
+    def is_song_id_migrated(self) -> bool:
+        """本次库是否已经跑完过一次无错迁移（启动时用来 1ms 跳过全库扫描）。"""
+        try:
+            return self.client.get(self._id_migrated_key) == "1"
+        except Exception:
+            return False
+
+    def mark_song_id_migrated(self) -> None:
+        try:
+            self.client.set(self._id_migrated_key, "1")
+        except Exception:
+            pass
+
     def migrate_song_ids(self) -> dict[str, Any]:
         """跑完整个迁移，返回每一步处理了多少条。"""
         report: dict[str, Any] = {"errors": []}
@@ -47,6 +64,8 @@ class IdMigrationMixin:
             except Exception as exc:  # 一步失败不能连累别的步骤
                 report[name] = 0
                 report["errors"].append(f"{name}: {type(exc).__name__}: {exc}")
+        if not report["errors"]:
+            self.mark_song_id_migrated()
         return report
 
     # ------------------------------------------------------------------ 歌曲表

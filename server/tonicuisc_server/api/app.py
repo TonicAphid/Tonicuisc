@@ -53,7 +53,13 @@ async def _sweep_sessions() -> None:
 
 
 def _migrate_on_startup(service) -> None:
-    """启动时顺手把存量的 ``Source:identifier`` 老数据收拢到哈希 id（幂等，已迁完时只是一遍轻量扫描）。"""
+    """启动时顺手把存量的 ``Source:identifier`` 老数据收拢到哈希 id。
+
+    已经无错跑完过一次后，Redis 里会留 ``meta:song_id_migrated`` 标记，后续重启
+    1ms 直接跳过（不再全库 SCAN 几千条记录）；手动运行 ``migrate-ids`` 仍会强制全扫。
+    """
+    if service.storage.is_song_id_migrated():
+        return
     try:
         report = service.storage.migrate_song_ids()
         files = service.migrate_cache_files()
@@ -133,11 +139,11 @@ def create_app() -> FastAPI:
         ],
     )
     # 注册顺序决定嵌套顺序：后注册的在外层。
-    # web_session 必须在 auth_guard 外层——它要把 Cookie 换成 X-API-Key，闸门才认；
-    # access_log 在最外层，连 401 也记一行。
-    app.middleware("http")(mw.auth_guard)
-    app.middleware("http")(mw.web_session)
-    app.middleware("http")(mw.access_log)
+    # WebSessionMiddleware 必须在 AuthGuardMiddleware 外层——它要把 Cookie 换成 X-API-Key，闸门才认；
+    # AccessLogMiddleware 在最外层，连 401 也记一行；三者均为纯 ASGI 中间件，零 BaseHTTPMiddleware 额外拷贝。
+    app.add_middleware(mw.AuthGuardMiddleware)
+    app.add_middleware(mw.WebSessionMiddleware)
+    app.add_middleware(mw.AccessLogMiddleware)
     for module in (health, account, library, media, cache, search, update, login, discover, importer):
         app.include_router(module.router)
     # 内置网页：/、/music、/music/api/session、/download/*

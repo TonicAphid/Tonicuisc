@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..core.config import SETTINGS, resolve_sources
 from ..core.logging import timing_log
+from ..core.mime import is_playable_ext
+from .kuwo_fast import fast_search_kuwo
 
 
 class _SilentProgress:
@@ -160,12 +162,16 @@ def _prefer_official_parser(source_client: Any) -> None:
 
     def _official_first(search_result: Any, *args: Any, **kwargs: Any) -> Any:
         song = official(search_result, *args, **kwargs)
-        if getattr(song, "with_valid_download_url", False):
+        if getattr(song, "with_valid_download_url", False) and is_playable_ext(getattr(song, "ext", None)):
             return song
         try:
-            return third(search_result, kwargs.get("request_overrides"))
-        except Exception:  # 兜底也失败：保留官方的结果，让上层照常过滤
-            return song
+            fallback = third(search_result, kwargs.get("request_overrides"))
+            # 拦截第三方聚合解析返回的加密格式（如 QQ .mflac / .mgg / .kwm）
+            if getattr(fallback, "with_valid_download_url", False) and is_playable_ext(getattr(fallback, "ext", None)):
+                return fallback
+            return _empty_song(source)
+        except Exception:  # 兜底也失败：若官方结果本身是加密后缀同样丢弃
+            return song if is_playable_ext(getattr(song, "ext", None)) else _empty_song(source)
 
     source_client._parsewithofficialapiv1 = _official_first
     source_client._parsewiththirdpartapis = _no_third_party
@@ -186,38 +192,54 @@ class SourceMixin:
         _locks_guard: Any
 
     # ------------------------------------------------------------------ client
+    def _build_music_client(self) -> Any:
+        from musicdl.musicdl import MusicClient  # heavy import, keep lazy
+
+        sources = resolve_sources(SETTINGS.sources)
+        client = MusicClient(
+            music_sources=sources,
+            init_music_clients_cfg={
+                name: {
+                    "work_dir": str(self.work_dir),
+                    "search_size_per_source": SETTINGS.search_size,
+                    # 每页 1 条 → musicdl 会拆成 search_size 个请求
+                    "search_size_per_page": SETTINGS.search_size_per_page,
+                    "strict_limit_search_size_per_page": True,
+                    "disable_print": True,
+                }
+                for name in sources
+            },
+            # 每个音源并发请求数
+            clients_threadings={name: SETTINGS.search_threads for name in sources},
+        )
+        # 酷我：官方解析比第三方快一个数量级，第三方退化为兜底（见函数注释）
+        for name, source_client in (getattr(client, "music_clients", None) or {}).items():
+            try:
+                _prefer_official_parser(source_client)
+            except Exception as exc:  # 调顺序失败不能影响服务启动
+                timing_log(f"{name}: 解析顺序调整失败（忽略）: {exc}")
+        # client 一建好就把音源模块里的 rich 进度条换掉（search / download 都受影响）
+        silence_musicdl_progress()
+        return client
+
     @property
     def client(self) -> Any:
         with self._client_lock:
             if self._client is None:
-                from musicdl.musicdl import MusicClient  # heavy import, keep lazy
-
-                sources = resolve_sources(SETTINGS.sources)
-                self._client = MusicClient(
-                    music_sources=sources,
-                    init_music_clients_cfg={
-                        name: {
-                            "work_dir": str(self.work_dir),
-                            "search_size_per_source": SETTINGS.search_size,
-                            # 每页 1 条 → musicdl 会拆成 search_size 个请求
-                            "search_size_per_page": SETTINGS.search_size_per_page,
-                            "strict_limit_search_size_per_page": True,
-                            "disable_print": True,
-                        }
-                        for name in sources
-                    },
-                    # 每个音源并发请求数
-                    clients_threadings={name: SETTINGS.search_threads for name in sources},
-                )
-                # 酷我：官方解析比第三方快一个数量级，第三方退化为兜底（见函数注释）
-                for name, source_client in (getattr(self._client, "music_clients", None) or {}).items():
-                    try:
-                        _prefer_official_parser(source_client)
-                    except Exception as exc:  # 调顺序失败不能影响服务启动
-                        timing_log(f"{name}: 解析顺序调整失败（忽略）: {exc}")
-                # client 一建好就把音源模块里的 rich 进度条换掉（search / download 都受影响）
-                silence_musicdl_progress()
+                self._client = self._build_music_client()
             return self._client
+
+    @property
+    def bg_client(self) -> Any:
+        """后台软刷新 / 歌单导入专用 MusicClient，避免后台任务抢占前台搜索音源锁。"""
+        # 兼容单测注入的桩 _client（没有 music_clients 属性时直接复用）
+        if self._client is not None and not hasattr(self._client, "music_clients"):
+            return self._client
+        lock = getattr(self, "_bg_client_lock", None) or self._client_lock
+        with lock:
+            if getattr(self, "_bg_client", None) is None:
+                self._bg_client = self._build_music_client()
+            return self._bg_client
 
     def silence_progress(self) -> None:
         """关掉 musicdl 自己的 rich 进度条。
@@ -263,23 +285,31 @@ class SourceMixin:
         except Exception:
             pass
 
-    def _source_lock(self, name: str) -> Any:
+    def _source_lock(self, name: str, *, background: bool = False) -> Any:
         """每个音源一把锁：``search_size_per_source`` 是写在**共享 client 对象**上的。
 
-        不同音源之间依然并行（这是主要的并行度），但同一个音源上，
-        两次不同 ``need`` 的搜索不能同时改这两个字段，否则抓取量和请求数会互相覆盖。
+        前后台各持独立锁表（``_source_locks`` vs ``_bg_source_locks``），
+        后台软刷新与歌单导入绝不会堵住前台用户的实时搜索。
         """
         with self._locks_guard:
-            return self._source_locks.setdefault(name, threading.Lock())
+            table = getattr(self, "_bg_source_locks", self._source_locks) if background else self._source_locks
+            return table.setdefault(name, threading.Lock())
 
-    def _search_selected(self, keyword: str, wanted: set[str], need: int | None = None) -> dict[str, list[Any]]:
+    def _search_selected(
+        self,
+        keyword: str,
+        wanted: set[str],
+        need: int | None = None,
+        *,
+        background: bool = False,
+    ) -> dict[str, list[Any]]:
         """只请求被选中的音源。
 
         musicdl 的 ``MusicClient.search()`` 会把配置里所有音源都打一遍，
         所以这里直接调用对应音源 client 的 ``search()``。
         ``need`` 是这次想要多少条（分页时会变大），用来调整抓取量。
         """
-        client = self.client
+        client = self.bg_client if background else self.client
         clients = getattr(client, "music_clients", None)
         if not isinstance(clients, dict) or not clients:
             # 兜底：没有 music_clients 结构的桩 / 旧版 musicdl
@@ -300,11 +330,24 @@ class SourceMixin:
 
         def run(name: str) -> tuple[str, list[Any], float, float]:
             source_client = clients[name]
+            # 真实 KuwoMusicClient 走无锁极速搜索：1 个 HTTP 请求拿整页（不预解析直链和歌词），
+            # 失败或返回空时自动回退到 musicdl 原生 search()。单测里的 _SourceStub 不走这里。
+            if name == "KuwoMusicClient" and type(source_client).__name__ == "KuwoMusicClient":
+                started = time.perf_counter()
+                try:
+                    # 一次至少多拿一页（30 条），翻到第 2 页直接命中缓存不用再联网
+                    fetch_count = min(max(per_source, SETTINGS.search_page_size * 2), SETTINGS.search_max)
+                    fast_songs = fast_search_kuwo(keyword, count=fetch_count)
+                    if fast_songs:
+                        return name, fast_songs, time.perf_counter() - started, 0.0
+                except Exception as exc:
+                    timing_log(f"  {name}: 极速搜索失败，回退 musicdl（{type(exc).__name__}: {exc}）")
+
             # 「改抓取量 → 发请求」整段锁住：抓取量是写在共享 client 上的，
             # 并发搜索各写各的会让 musicdl 按错的尺寸去分页。
             # 等锁时间单独记账：它和「音源本身慢」长得一模一样，不拆开看不出来。
             queued = time.perf_counter()
-            with self._source_lock(name):
+            with self._source_lock(name, background=background):
                 waited = time.perf_counter() - queued
                 self._tune_fetch_size(source_client, per_source)
                 started = time.perf_counter()

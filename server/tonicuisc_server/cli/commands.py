@@ -19,10 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..auth import AuthManager
 from ..core.config import SETTINGS
-from ..core.tls import cert_paths, generate_self_signed
-from ..storage import Storage, redis_runtime
 
 #: 能直接从命令行派发的命令
 MANAGEMENT_COMMANDS = (
@@ -145,6 +142,8 @@ def revoke_command(store, device_id: str) -> int:
 
 def account_command(store, mode: str, username: str) -> int:
     """``set-password`` / ``recovery-code``：忘密码时的兜底入口。"""
+    from ..auth import AuthManager
+
     auth = AuthManager(store)
     if mode == "recovery-code":
         code = auth.issue_recovery_code(username)
@@ -209,6 +208,8 @@ def migrate_ids_command(store, files_dir: Path | None = None) -> int:
 
 
 def redis_command() -> int:
+    from ..storage import redis_runtime
+
     client = redis_runtime.ensure_redis_client()
     info = client.info() if hasattr(client, "info") else {}
     version = info.get("redis_version") if isinstance(info, dict) else None
@@ -223,6 +224,8 @@ def redis_command() -> int:
 
 def cert_command(name: str, out_dir: Path | None = None) -> int:
     """生成自签证书，并把要设的环境变量直接打出来。"""
+    from ..core.tls import cert_paths, generate_self_signed
+
     name = (name or "").strip()
     if not name:
         print(f"用法: python -m tonicuisc_server {_USAGE['cert']}")
@@ -537,6 +540,8 @@ def run_management_command(name: str, args: list[str]) -> int:
         return caddy_command(args)
     if name == "ddns":
         return ddns_command(args)
+
+    from ..storage import Storage, redis_runtime
 
     store = Storage()
     try:

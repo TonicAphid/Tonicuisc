@@ -32,6 +32,7 @@ from ..core.song_ids import resolve_song_id
 from ..core.text import clean  # noqa: F401
 from ..lyrics import LyricService
 from .song_item import song_to_item  # noqa: F401
+from .kuwo_fast import resolve_kuwo_song
 from .searching import SearchMixin
 from .sources import SourceMixin
 from ..storage import Storage, url_ttl_seconds
@@ -44,6 +45,9 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
     def __init__(self) -> None:
         self._client: Any | None = None
         self._client_lock = threading.Lock()
+        #: 后台软刷新 / 歌单导入专用音源客户端，与前台实时搜索彻底隔离锁
+        self._bg_client: Any | None = None
+        self._bg_client_lock = threading.Lock()
         self._songs: dict[str, tuple[Any, float]] = {}
         #: 保护 ``_songs`` / ``_url_fresh_until``：搜索线程、后台软刷新线程、
         #: 下载线程和请求线程都会写它，遍历时不加锁会偶发
@@ -61,6 +65,7 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         self._download_locks: dict[str, threading.Lock] = {}
         #: 同一音源一次只跑一个搜索（抓取量字段是写在共享 client 上的，见 sources.py）
         self._source_locks: dict[str, threading.Lock] = {}
+        self._bg_source_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         #: 后台软刷新线程池（懒建，见 searching.py）
         self._revalidate_pool: Any | None = None
@@ -117,11 +122,17 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
     def _remember(self, song: Any) -> None:
         item = song_to_item(song)
         now = time.time()
+        raw_url = getattr(song, "download_url", None)
+        has_url = isinstance(raw_url, str) and raw_url.startswith("http")
+        ttl = url_ttl_seconds(item.get("source")) if has_url else 0.0
         with self._songs_lock:
             self._songs[item["id"]] = (song, now + ITEM_TTL_SECONDS)
-            self._url_fresh_until[item["id"]] = now + url_ttl_seconds(item.get("source"))
+            if has_url:
+                self._url_fresh_until[item["id"]] = now + ttl
+            else:
+                self._url_fresh_until.pop(item["id"], None)
             self._purge(now)
-        self.storage.upsert_song(item, song)
+        self.storage.upsert_song(item, song, url_ttl=ttl)
 
     def _purge(self, now: float | None = None) -> None:
         """清掉过期的内存条目。
@@ -190,7 +201,30 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
             return None
 
     def _refresh(self, song: Any) -> Any:
-        """直链失效后就地重搜一次，拿到新的 download_url。失败返回原对象。"""
+        """直链缺失或失效后刷新单首直链。失败返回原对象。
+
+        酷我优先按 ``identifier`` 直接解析这一首（~0.2s，不重搜整页、不抢搜索锁）；
+        其它音源或单曲直解失败时，再回退到关键词重搜。
+        """
+        source = str(getattr(song, "source", "") or "")
+        if source == "KuwoMusicClient" and getattr(song, "identifier", None):
+            try:
+                clients = getattr(self.client, "music_clients", None)
+            except Exception:
+                clients = None
+            source_client = clients.get(source) if isinstance(clients, dict) else None
+            if type(source_client).__name__ == "KuwoMusicClient":
+                try:
+                    resolved = resolve_kuwo_song(song, source_client=source_client)
+                except Exception:
+                    resolved = None
+                if resolved is not None:
+                    try:
+                        self._remember(resolved)
+                    except Exception:
+                        pass
+                    return resolved
+
         keyword = " ".join(
             part for part in (str(getattr(song, "song_name", "") or ""), str(getattr(song, "singers", "") or "")) if part
         ).strip()
@@ -198,7 +232,7 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
             return song
         try:
             # 只重搜这首歌所在的音源，别把其他音源也打一遍
-            results = self._search_selected(keyword, {str(getattr(song, "source", ""))})
+            results = self._search_selected(keyword, {source})
         except Exception:
             return song
         for candidate in results.get(getattr(song, "source", None), []) or []:
@@ -240,12 +274,13 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         # 从 Redis 重建出来的 payload 可能缺字段（老数据 / 手工写过），一律取不到就当没有，
         # 不能直接属性访问抛 AttributeError → 500
         url, problem = self._usable_url(song, check=check)
-        if problem is not None and check:
-            # 缓存里的直链过期了：重搜这一首换条新的，再验一次
+        # 延迟解析的歌（download_url 为空，url is None）即使 check=False（如 302 路径）也要现拿一次直链；
+        # 已有链接但探测失败则只在 check=True 时刷新。
+        if problem is not None and (check or url is None):
             refreshed = self._refresh(song)
             if refreshed is not song:
                 song = refreshed
-                url, problem = self._usable_url(song)
+                url, problem = self._usable_url(song, check=check)
         if problem is not None or not isinstance(url, str):
             raise DownloadFailed(f"直链不可用（{problem or '未知原因'}），请改用中转播放")
         headers = {str(k): str(v) for k, v in dict(getattr(song, "default_download_headers", None) or {}).items()}

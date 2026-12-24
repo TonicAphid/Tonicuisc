@@ -267,41 +267,70 @@ class PlaylistMixin:
             view["items"] = items
         return view
 
-    def user_playlists(self, user_id: str) -> list[dict[str, Any]]:
-        ids = self.client.zrevrange(self._user_playlists_key(user_id), 0, -1)
-        out = []
-        for playlist_id in ids:
-            meta = self._playlist_meta(playlist_id)
-            if meta:
-                out.append(self._view(meta, viewer_id=user_id))
+    def _views_batch(
+        self,
+        playlist_ids: list[str],
+        *,
+        viewer_id: str | None = None,
+        require_public: bool = False,
+    ) -> list[dict[str, Any]]:
+        """一次 pipeline 批量读取歌单元信息、首曲封面和曲目数，消除列表 N+1 查询。"""
+        if not playlist_ids:
+            return []
+        pipe = self.client.pipeline(transaction=False)
+        for pid in playlist_ids:
+            pipe.hgetall(self._pl_key(pid))
+            pipe.lindex(self._pl_items_key(pid), 0)
+            pipe.llen(self._pl_items_key(pid))
+        values = pipe.execute()
+
+        out: list[dict[str, Any]] = []
+        for idx, _pid in enumerate(playlist_ids):
+            meta = values[3 * idx]
+            first_raw = values[3 * idx + 1]
+            count = values[3 * idx + 2]
+            if not meta:
+                continue
+            is_public = _text(meta.get("public")) == "1"
+            if require_public and not is_public:
+                continue
+            entry = _json_dict(first_raw)
+            song = entry.get("song")
+            cover = _text(song.get("cover_url")) if isinstance(song, dict) else ""
+            owner = _text(meta.get("owner"))
+            out.append(
+                {
+                    "id": _text(meta.get("id")),
+                    "name": _text(meta.get("name")),
+                    "description": _text(meta.get("description")),
+                    "public": is_public,
+                    "cover": cover,
+                    "owner": owner,
+                    "mine": bool(viewer_id) and owner == viewer_id,
+                    "count": int(count or 0),
+                    "created_at": _number(meta.get("created")) or 0.0,
+                    "updated_at": _number(meta.get("updated")) or 0.0,
+                }
+            )
         return out
 
+    def user_playlists(self, user_id: str) -> list[dict[str, Any]]:
+        ids = list(self.client.zrevrange(self._user_playlists_key(user_id), 0, -1))
+        return self._views_batch(ids, viewer_id=user_id)
+
     def public_playlists(self, limit: int = 50) -> list[dict[str, Any]]:
-        ids = self.client.zrevrange(self._pl_public_key(), 0, max(limit, 1) - 1)
-        out = []
-        for playlist_id in ids:
-            meta = self._playlist_meta(playlist_id)
-            if meta and _text(meta.get("public")) == "1":
-                out.append(self._view(meta))
-        return out
+        ids = list(self.client.zrevrange(self._pl_public_key(), 0, max(limit, 1) - 1))
+        return self._views_batch(ids, require_public=True)
 
     def search_public_playlists(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         """只在**公开**歌单里按名字搜；空查询返回最新公开歌单。"""
-        public_ids = set(self.client.zrevrange(self._pl_public_key(), 0, -1))
+        # _pl_public_key() 本身就是按 updated 倒序排列的 ZSET，直接保留顺序即可，无需逐条 hgetall 排序
+        public_ids = list(self.client.zrevrange(self._pl_public_key(), 0, -1))
         if not public_ids:
             return []
-        names = self.client.hgetall(self._pl_names_key()) or {}
         needle = query.strip().lower()
-        hits: list[str] = []
-        for playlist_id in public_ids:
-            name = _text(names.get(playlist_id)).lower()
-            if not needle or needle in name:
-                hits.append(playlist_id)
-        hits.sort(key=lambda pid: -(_number((self._playlist_meta(pid) or {}).get("updated")) or 0))
-        return [
-            view
-            for view in (
-                self.get_playlist(pid) for pid in hits[: max(limit, 1)]
-            )
-            if view
-        ]
+        if not needle:
+            return self._views_batch(public_ids[: max(limit, 1)], require_public=True)
+        names = self.client.hgetall(self._pl_names_key()) or {}
+        hits = [pid for pid in public_ids if needle in _text(names.get(pid)).lower()]
+        return self._views_batch(hits[: max(limit, 1)], require_public=True)

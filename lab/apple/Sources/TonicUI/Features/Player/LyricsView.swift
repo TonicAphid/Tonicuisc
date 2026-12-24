@@ -785,9 +785,9 @@ struct LyricsScroller: View {
                 resetBrowse: true
             )
         }
-        // 多送 50ms：seek 的时间精度是 1/600 秒，落点可能比这一行的开始早一点点，
-        // 那样高亮会先落回上一行、过一会儿再跳回来。
-        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset + 0.05, 0))
+        // 只需要极小的 10ms 余量避免 1/600s 舍入落到上一行尾部（且已有 seekLock 兜底）；
+        // 以前多送 50ms 会让刚跳过去的第一拍字提前一点。
+        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset + 0.01, 0))
     }
 
     @ViewBuilder

@@ -43,7 +43,6 @@ public struct AppShell: View {
     public var body: some View {
         content
             .environment(\.openNowPlaying) { showNowPlaying = true }
-            .overlay(alignment: .top) { errorBanner }
             .sheet(isPresented: $showNowPlaying) {
                 NowPlayingView()
             }
@@ -60,35 +59,6 @@ public struct AppShell: View {
             tabLayout
         }
         #endif
-    }
-
-    /// 全局错误提示。
-    ///
-    /// 列表的写操作是乐观更新 + 回滚的，失败时必须让用户知道「刚才那下没成」，
-    /// 否则红心闪一下就还原，看起来像 App 抽风。
-    @ViewBuilder
-    private var errorBanner: some View {
-        if let message = session.lastError {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                Text(message)
-                    .font(.caption)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                Button("知道了") { session.dismissError() }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .tonicGlass(in: Capsule())
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .transition(.move(edge: .top).combined(with: .opacity))
-        }
     }
 
     // MARK: - 分栏（macOS / iPad）

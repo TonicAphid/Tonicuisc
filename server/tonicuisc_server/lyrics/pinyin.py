@@ -23,11 +23,24 @@ from dataclasses import replace
 from .clean import is_credit_line
 from .models import LyricsLine
 
-try:  # 可选依赖：requirements.txt 里有，但不是播放歌词的硬依赖
-    from pypinyin import Style, lazy_pinyin
-except ImportError:  # pragma: no cover - 环境没装时走这里
-    Style = None  # type: ignore[assignment]
-    lazy_pinyin = None  # type: ignore[assignment]
+_PYPINYIN_LOADED = False
+Style: object = None
+lazy_pinyin: object = None
+
+
+def _ensure_pypinyin() -> None:
+    """按需懒加载 ``pypinyin``：导入它会读取完整拼音词典（~170ms），启动时不该为它买单。"""
+    global _PYPINYIN_LOADED, Style, lazy_pinyin
+    if _PYPINYIN_LOADED:
+        return
+    _PYPINYIN_LOADED = True
+    try:  # 可选依赖：requirements.txt 里有，但不是播放歌词的硬依赖
+        from pypinyin import Style as _Style
+        from pypinyin import lazy_pinyin as _lazy_pinyin
+    except ImportError:  # pragma: no cover - 环境没装时走这里
+        return
+    Style = _Style
+    lazy_pinyin = _lazy_pinyin
 
 #: 汉字（含扩展 A 区）
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
@@ -62,6 +75,7 @@ def fill_pinyin(lines: tuple[LyricsLine, ...], credit_count: int = 0) -> tuple[L
     ``credit_count`` 是开头有多少行是制作名单（:func:`~.clean.credit_prefix_length`），
     这些行**保留原文，但不注音**。
     """
+    _ensure_pypinyin()
     out: list[LyricsLine] = []
     for index, line in enumerate(lines):
         if index < credit_count or is_credit_line(line.text):
@@ -86,6 +100,7 @@ def _without_roman(line: LyricsLine) -> LyricsLine:
 
 
 def _pinyin(text: str) -> str:
+    _ensure_pypinyin()
     if lazy_pinyin is None:
         return ""
     return " ".join(lazy_pinyin(text, style=Style.TONE)).strip()

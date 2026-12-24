@@ -519,10 +519,11 @@ public final class AudioPlayer {
         // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
         // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
         //
-        // `PreferPreciseDurationAndTiming`：对本地文件开它（几毫秒扫完）可以让 VBR seek 精确；
-        // 对网络流绝不能开——AVFoundation 会为了建完整帧索引在起播前猛拉一大截甚至整首歌，
-        // 40MB 的 FLAC 直接卡住好几秒才出声，「边下边播」也就变成了「下完才播」。
-        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: url.isFileURL]
+        // `PreferPreciseDurationAndTiming`：音源大多是 VBR MP3 / FLAC，关掉它后
+        // AVPlayer 会按平均码率估算字节偏移来 seek，导致落点音频和 `currentTime()`
+        // 报出来的时间永久错位（典型表现：点歌词跳转后，歌词一直比音乐快或慢半拍到一两秒）。
+        // 现在播放已经改回 CDN 直链优先（不再先走慢速服务端缓存），必须保持开启以保证跳转精准。
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
 
         streamLoader?.invalidate()
         streamLoader = nil

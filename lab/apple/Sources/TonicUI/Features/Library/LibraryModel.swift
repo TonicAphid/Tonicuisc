@@ -54,6 +54,12 @@ public final class LibraryModel {
             summary = .empty
             items = [:]
             lastError = error.localizedDescription
+        } catch is CancellationError {
+            return
+        } catch let error as APIError where error == .cancelled {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
             lastError = error.localizedDescription
             Log.library.error("列表加载失败：\(error.localizedDescription, privacy: .public)")
@@ -77,6 +83,12 @@ public final class LibraryModel {
             let page = try await api.libraryItems(kind)
             items[kind] = page.items
             lastError = nil
+        } catch is CancellationError {
+            apply(adding: !adding, kind: kind, song: song)
+        } catch let error as APIError where error == .cancelled {
+            apply(adding: !adding, kind: kind, song: song)
+        } catch let error as URLError where error.code == .cancelled {
+            apply(adding: !adding, kind: kind, song: song)
         } catch {
             apply(adding: !adding, kind: kind, song: song)
             lastError = error.localizedDescription

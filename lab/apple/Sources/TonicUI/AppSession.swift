@@ -113,6 +113,12 @@ public final class AppSession {
         } catch let error as APIError where error == .unauthorized {
             // Key 被吊销 / 服务端换了 Redis：本地凭证已经没用了，清掉去重新配对
             signOut()
+        } catch is CancellationError {
+            return
+        } catch let error as APIError where error == .cancelled {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
             lastError = error.localizedDescription
         }
@@ -181,6 +187,12 @@ public final class AppSession {
             } else {
                 devices = try await api.devices()
             }
+        } catch is CancellationError {
+            return
+        } catch let error as APIError where error == .cancelled {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
             lastError = error.localizedDescription
         }

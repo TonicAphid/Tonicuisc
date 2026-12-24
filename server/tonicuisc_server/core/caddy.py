@@ -478,8 +478,15 @@ def start_caddy(
         if sink is not None:
             sink.close()
 
-    # 给它一点时间；起不来（比如 443 被占）会立刻退出，这里就能发现
-    time.sleep(wait_seconds)
+    # 轮询就绪而不是死等 2 秒：Caddy 正常 ~100ms 就能把 2019 管理端口拉起来，
+    # 端口被占也会立刻退出，两种情况都不用白等满 wait_seconds。
+    deadline = time.monotonic() + max(wait_seconds, 0.0)
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            break
+        if admin_alive(timeout=0.15):
+            break
+        time.sleep(min(0.05, max(deadline - time.monotonic(), 0.0)))
     if process.poll() is not None:
         # 用**实际写过的那个文件**，别再查一遍全局 SETTINGS（那样测试里会读到别处）
         detail = tail_log(path=log_target)
@@ -488,10 +495,9 @@ def start_caddy(
     if not console:
         _log(f"日志在 {log_target}（实时刷屏：TONICUISC_CADDY_LOG=console）")
     return process
-    return process
 
 
-def admin_alive(*, timeout: float = 1.0) -> bool:
+def admin_alive(*, timeout: float = 0.35) -> bool:
     """Caddy 的管理端点（默认 ``127.0.0.1:2019``）有没有人在听。
 
     **管理端点是全机唯一的**：已经有一个 Caddy 在跑时，再起一个会直接失败：

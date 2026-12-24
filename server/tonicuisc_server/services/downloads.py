@@ -17,14 +17,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_FALLBACK_SESSION = requests.Session()
+_FALLBACK_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+_FALLBACK_SESSION.mount("https://", _FALLBACK_ADAPTER)
+_FALLBACK_SESSION.mount("http://", _FALLBACK_ADAPTER)
 
 from ..core.config import SETTINGS
 from ..core.constants import AUDIO_SUFFIXES, SEARCH_RESIDUE_MAX_AGE, USER_AGENT
 from ..core.errors import DownloadFailed, SongNotFound
 from ..core.logging import download_log, timing_log
+from ..core.mime import is_playable_ext, is_valid_audio_bytes, is_valid_audio_file
 from ..core.song_ids import legacy_parts, public_song_id, resolve_song_id
 from ..core.text import clean
 from ..core.locks import bounded_lock
+from .kuwo_fast import fetch_kuwo_lyric
 
 if TYPE_CHECKING:
     from ..storage import Storage
@@ -164,6 +172,12 @@ class DownloadMixin:
 
     def _promote(self, source_path: Path, target: Path) -> Path:
         """把 musicdl 下载的文件挪到稳定缓存路径，并清掉那次的时间戳目录。"""
+        if target.suffix.lower() not in AUDIO_SUFFIXES or not is_valid_audio_bytes(source_path):
+            try:
+                source_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise DownloadFailed(f"音频格式不受支持或文件已加密，拒绝写入缓存: {target.name}")
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             if source_path.resolve() == target.resolve():
@@ -316,12 +330,14 @@ class DownloadMixin:
         """下载这首歌并返回本地路径（线程安全）。"""
         song = self.get_song(item_id)
         target = self.cache_path(song)
+        if target.suffix.lower() not in AUDIO_SUFFIXES:
+            raise DownloadFailed(f"不支持的加密或非标准音频格式: {target.suffix}")
         existing = self._migrate_legacy(song, target)
-        if existing is not None:
+        if existing is not None and is_valid_audio_file(existing):
             return existing
         with self._lock_for(item_id):
             existing = self._migrate_legacy(song, target)
-            if existing is not None:
+            if existing is not None and is_valid_audio_file(existing):
                 return existing
             # 之前 musicdl 直接下到时间戳目录的情况，直接搬过来复用
             legacy = self._legacy_path(song)
@@ -347,6 +363,10 @@ class DownloadMixin:
         """真正去 musicdl 取文件（``ensure_file`` 负责日志 / 锁 / 缓存命中）。"""
         last_error: Exception | None = None
         for attempt in range(2):
+            if not (isinstance(getattr(song, "download_url", None), str) and getattr(song, "download_url", "").startswith("http")):
+                refreshed = self._refresh(song)
+                if refreshed is not song:
+                    song = refreshed
             try:
                 # musicdl 的 download() 里写死了 rich 进度条，先换成空实现，
                 # 日志统一由 [download] 那几行说明（见 core/logging.py）。
@@ -374,13 +394,21 @@ class DownloadMixin:
         """已经下载好的文件就返回路径，否则返回 None（不会再触发下载）。"""
         song = self.get_song(item_id)
         target = self.cache_path(song)
+        if target.suffix.lower() not in AUDIO_SUFFIXES:
+            return None
         existing = self._migrate_legacy(song, target)
         if existing is not None:
-            return existing
+            if is_valid_audio_file(existing):
+                return existing
+            timing_log(f"本地缓存文件头异常（可能为加密/损坏文件），忽略：{existing.name}")
+            return None
         # musicdl 自己算出来的老保存路径（时间戳目录里）也照旧收编
         legacy = self._legacy_path(song)
         if legacy is not None and legacy.exists() and legacy.stat().st_size > 0:
-            return self._promote(legacy, target)
+            try:
+                return self._promote(legacy, target)
+            except DownloadFailed:
+                return None
         return None
 
     def cached_info(self, item_id: str) -> tuple[Path, int] | None:
@@ -444,9 +472,20 @@ class DownloadMixin:
         last_error: Exception | None = None
         extra = {"Range": range_header} if range_header else None
         for attempt in range(2):
+            if not is_playable_ext(getattr(song, "ext", None)):
+                refreshed = self._refresh(song)
+                if attempt == 0 and refreshed is not song and is_playable_ext(getattr(refreshed, "ext", None)):
+                    song = refreshed
+                else:
+                    raise DownloadFailed(f"不支持的加密或非标准音频格式: .{getattr(song, 'ext', '')}")
             url = getattr(song, "download_url", None)
             if not isinstance(url, str) or not url.startswith("http"):
-                raise DownloadFailed("该歌曲没有可用下载链接")
+                refreshed = self._refresh(song)
+                if attempt == 0 and refreshed is not song:
+                    song = refreshed
+                    url = getattr(song, "download_url", None)
+                if not isinstance(url, str) or not url.startswith("http"):
+                    raise DownloadFailed("该歌曲没有可用下载链接")
             try:
                 response = self._open_url(song, url, extra_headers=extra)
                 break
@@ -486,7 +525,7 @@ class DownloadMixin:
         if source_client is not None and hasattr(source_client, "get"):
             response = source_client.get(url, **kwargs)
         else:  # 兜底：至少带上 UA
-            response = requests.get(url, stream=True, timeout=timeout, headers=headers or {"User-Agent": USER_AGENT})
+            response = _FALLBACK_SESSION.get(url, stream=True, timeout=timeout, headers=headers or {"User-Agent": USER_AGENT})
         response.raise_for_status()
         return response
 
@@ -511,7 +550,7 @@ class DownloadMixin:
         finally:
             response.close()
 
-    def forward(self, response: Any, chunk_size: int = 512 * 1024) -> Iterator[bytes]:
+    def forward(self, response: Any, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
         """把上游的分段响应原样转发，**不写缓存**。
 
         只用于「未缓存 + 客户端要跳转」那种 206：这段字节是从中间开始的，
@@ -524,7 +563,7 @@ class DownloadMixin:
         finally:
             response.close()
 
-    def relay(self, response: Any, target: Path, temp_path: Path, chunk_size: int = 512 * 1024) -> Iterator[bytes]:
+    def relay(self, response: Any, target: Path, temp_path: Path, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
         """边吐给播放器边写缓存；中断就丢掉半截文件，不污染缓存。"""
         expected = int(response.headers.get("Content-Length") or 0)
         written, completed = 0, False
@@ -548,12 +587,16 @@ class DownloadMixin:
             self._exit_relay()
             response.close()
             if completed:
-                try:
-                    temp_path.replace(target)
-                except OSError:
-                    # Windows 上目标正被 Range 读占用时会失败：这份就当没下过，
-                    # 不能让异常冒泡把整个响应打断
+                if target.suffix.lower() not in AUDIO_SUFFIXES or not is_valid_audio_bytes(temp_path):
+                    timing_log(f"音频头校验未通过（可能为加密/错误页），丢弃不落盘：{target.name}")
                     temp_path.unlink(missing_ok=True)
+                else:
+                    try:
+                        temp_path.replace(target)
+                    except OSError:
+                        # Windows 上目标正被 Range 读占用时会失败：这份就当没下过，
+                        # 不能让异常冒泡把整个响应打断
+                        temp_path.unlink(missing_ok=True)
             else:
                 temp_path.unlink(missing_ok=True)
 
@@ -570,6 +613,15 @@ class DownloadMixin:
                 lrc = old_lrc
         if lrc.exists():
             return lrc.read_text(encoding="utf-8", errors="ignore")
+        # 酷我极速搜索阶段不预拉 LRC；客户端明确请求纯文本歌词时再按需拉一次并缓存到内存
+        if getattr(song, "source", None) == "KuwoMusicClient" and getattr(song, "identifier", None):
+            fetched = fetch_kuwo_lyric(str(song.identifier))
+            if fetched:
+                try:
+                    song.lyric = fetched
+                except Exception:
+                    pass
+                return fetched
         return ""
 
     # -------------------------------------------------- 听过后后台补缓存

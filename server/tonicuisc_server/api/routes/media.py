@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
@@ -101,6 +102,11 @@ _PROBE_UA = (
 _NEGATIVE_TTL = 300.0  # 探测失败（疑似不支持）只记 5 分钟
 _POSITIVE_TTL = 24 * 3600.0  # 探通了记一天
 
+_PROBE_SESSION = requests.Session()
+_PROBE_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+_PROBE_SESSION.mount("https://", _PROBE_ADAPTER)
+_PROBE_SESSION.mount("http://", _PROBE_ADAPTER)
+
 
 def _host_supports_https(url: str, timeout: float = 6.0) -> bool:
     """这条直链换成 https 能不能通（很多音源只给 http 的直链）。
@@ -125,7 +131,7 @@ def _host_supports_https(url: str, timeout: float = 6.0) -> bool:
             return ok
     ok = False
     try:
-        response = requests.get(
+        response = _PROBE_SESSION.get(
             url,
             headers={"Range": "bytes=0-0", "User-Agent": _PROBE_UA, "Accept": "*/*"},
             timeout=timeout,

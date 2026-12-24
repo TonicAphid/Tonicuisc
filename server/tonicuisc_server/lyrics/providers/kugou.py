@@ -15,6 +15,7 @@ import base64
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from ...core.logging import timing_log
 from ..clean import credit_prefix_length, strip_header
@@ -42,6 +43,10 @@ class KugouProvider:
     def __init__(self, *, timeout: float = 6.0, min_score: float = 0.6) -> None:
         self.timeout = timeout
         self.min_score = min_score
+        self._session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+        self._session.mount("https://", adapter)
+        self._session.mount("http://", adapter)
 
     # ------------------------------------------------------------------ 对外
     def fetch(self, song: Any) -> EnhancedLyrics | None:
@@ -171,7 +176,7 @@ class KugouProvider:
 
     # ------------------------------------------------------------------ HTTP
     def _get_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
-        response = requests.get(url, params=params, headers=HEADERS, timeout=self.timeout)
+        response = self._session.get(url, params=params, headers=HEADERS, timeout=self.timeout)
         response.raise_for_status()
         payload = response.json()
         return payload if isinstance(payload, dict) else {}
