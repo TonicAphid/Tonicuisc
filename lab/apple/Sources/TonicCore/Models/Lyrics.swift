@@ -1,7 +1,7 @@
 import Foundation
 
 /// 逐字歌词里的一个字（也可能是标点 / 空格）。
-public struct LyricWord: Sendable, Hashable, Decodable {
+public struct LyricWord: Sendable, Hashable, Codable {
     /// 毫秒，与后端 `lyrics/models.py` 一致。
     public let start: Int
     public let end: Int
@@ -35,7 +35,7 @@ public struct LyricWord: Sendable, Hashable, Decodable {
 }
 
 /// 一行歌词：整行时间轴 + 逐字时间轴 + 翻译 / 罗马音。
-public struct LyricLine: Sendable, Hashable, Identifiable, Decodable {
+public struct LyricLine: Sendable, Hashable, Identifiable, Codable {
     public let start: Int
     public let end: Int
     public let text: String
@@ -80,7 +80,7 @@ public struct LyricLine: Sendable, Hashable, Identifiable, Decodable {
 ///
 /// 服务端是「有结论才返回」的：还没抓完时 `ready == false`，
 /// 客户端过两秒再问（和封面补齐同一套语义）。
-public struct EnhancedLyrics: Sendable, Equatable, Decodable {
+public struct EnhancedLyrics: Sendable, Equatable, Codable {
     public let format: String
     public let ready: Bool
     public let provider: String

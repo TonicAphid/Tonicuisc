@@ -26,11 +26,12 @@ from pathlib import Path
 from . import download
 from .config import ENVIRONMENT, SETTINGS
 
-#: lego 版本（固定，避免「今天能下明天不能」）
+#: lego 兜底版本（默认优先自动获取最新版）
 LEGO_VERSION = "5.5.2"
 _LEGO_RELEASE = f"https://github.com/go-acme/lego/releases/download/v{LEGO_VERSION}"
 WINDOWS_ZIP_URL = f"{_LEGO_RELEASE}/lego_v{LEGO_VERSION}_windows_amd64.zip"
 LINUX_TAR_URL = f"{_LEGO_RELEASE}/lego_v{LEGO_VERSION}_linux_amd64.tar.gz"
+CHECKSUMS_URL = f"{_LEGO_RELEASE}/lego_{LEGO_VERSION}_checksums.txt"
 
 #: Let's Encrypt 生产 / 测试环境
 LE_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory"
@@ -119,10 +120,27 @@ def find_lego(*, auto_download: bool = True) -> Path | None:
 
 
 def download_lego() -> Path:
-    """下载并解出 lego 到 ``deploy/<win|linux>/``。"""
+    """下载并解出 lego（优先自动获取官方最新版并做 SHA-256 校验）到 ``deploy/<win|linux>/``。"""
+    try:
+        from .binaries import update_binary
+
+        result = update_binary("lego", force=True)
+        if result.updated and result.path and result.path.exists():
+            return result.path
+    except Exception as exc:
+        _log(f"自动获取最新版 lego 失败（{exc}），回退到内置版本 v{LEGO_VERSION}")
+
     target = bin_dir() / binary_name()
     target.parent.mkdir(parents=True, exist_ok=True)
     url = WINDOWS_ZIP_URL if is_windows() else LINUX_TAR_URL
+    asset_name = url.rsplit("/", 1)[-1]
+    expected_sha256 = ""
+    try:
+        expected_sha256 = download.parse_checksums(download.fetch_text(CHECKSUMS_URL, prefer_direct=True)).get(
+            asset_name, ""
+        )
+    except Exception:
+        expected_sha256 = ""
     _log(f"本地没有 lego，开始下载 v{LEGO_VERSION}（走 gh-proxy 镜像，多个源逐个试）")
 
     errors: list[str] = []
@@ -131,6 +149,8 @@ def download_lego() -> Path:
         try:
             _log(f"尝试 {host}")
             archive = download.download_file(candidate, target.parent / f"lego-{LEGO_VERSION}.part-download")
+            if expected_sha256:
+                download.verify_sha256(archive, expected_sha256, label="lego")
             _extract(archive, target)
             archive.unlink(missing_ok=True)
             _log(f"已就绪：{target}")

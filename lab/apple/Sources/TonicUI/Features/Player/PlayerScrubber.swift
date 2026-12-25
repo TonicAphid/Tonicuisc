@@ -17,6 +17,8 @@ struct PlayerScrubber: View {
     let player: AudioPlayer
     /// 手指是否按在进度条上。外面的横向翻页要据此暂时锁住，不然横着拖进度条会把页面翻走。
     @Binding var isScrubbing: Bool
+    /// 副歌 / 高潮起始位置（秒）；非空时在进度条上画一个小圆点，点按可精准跳到副歌。
+    var chorusTime: TimeInterval? = nil
 
     /// 手指拖动时的位置（0...1）；nil 表示没在拖，显示真实进度。
     @State private var dragFraction: Double?
@@ -26,8 +28,16 @@ struct PlayerScrubber: View {
     private static let restHeight: CGFloat = 5
     private static let activeHeight: CGFloat = 11
     private static let hitHeight: CGFloat = 30
+    /// 点按吸附到副歌点的水平容差（pt）。
+    private static let chorusTapTolerance: CGFloat = 14
 
     private var duration: TimeInterval { max(player.duration, 0) }
+
+    /// 副歌点在进度条上的比例（0...1）；太靠两端或没识别到时不画。
+    private var chorusFraction: Double? {
+        guard let chorusTime, duration > 0, chorusTime > 2, chorusTime < duration - 2 else { return nil }
+        return min(max(chorusTime / duration, 0.03), 0.97)
+    }
 
     private var isDragging: Bool { dragFraction != nil }
 
@@ -103,15 +113,29 @@ struct PlayerScrubber: View {
             let followAnimation: Animation? = isDragging ? nil : Animation.linear(duration: 0.25)
 
             ZStack(alignment: .leading) {
-                Color.white.opacity(0.22)
-                Color.white.opacity(0.22)
-                    .frame(width: width * min(max(player.bufferedProgress, 0), 1))
-                Color.white.opacity(isDragging ? 1 : 0.88)
-                    .frame(width: width * fraction)
-                    .animation(followAnimation, value: fraction)
+                ZStack(alignment: .leading) {
+                    Color.white.opacity(0.22)
+                    Color.white.opacity(0.22)
+                        .frame(width: width * min(max(player.bufferedProgress, 0), 1))
+                    Color.white.opacity(isDragging ? 1 : 0.88)
+                        .frame(width: width * fraction)
+                        .animation(followAnimation, value: fraction)
+                }
+                .frame(width: width, height: barHeight)
+                .clipShape(Capsule())
+
+                // 副歌高潮标记点：嵌在进度条上，未播到时更亮，已播过略柔；点击附近直接吸附跳副歌
+                if let chorusFraction {
+                    let dotSize: CGFloat = isDragging ? 9 : 7
+                    let passed = fraction >= chorusFraction
+                    Circle()
+                        .fill(Color.white.opacity(passed ? 0.55 : 0.96))
+                        .frame(width: dotSize, height: dotSize)
+                        .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 0.5)
+                        .offset(x: width * chorusFraction - dotSize / 2)
+                        .allowsHitTesting(false)
+                }
             }
-            .frame(width: width, height: barHeight)
-            .clipShape(Capsule())
             // 条画在热区正中间；热区比条高得多，手指不用瞄得很准
             .frame(width: width, height: proxy.size.height)
             .animation(.spring(response: 0.3, dampingFraction: 0.72), value: isDragging)
@@ -131,8 +155,16 @@ struct PlayerScrubber: View {
             .onEnded { value in
                 // seek 会立刻把 `elapsed` 写成目标值，所以先 seek 再清掉预览位置，条不会闪回旧位置
                 if duration > 0, width > 0 {
-                    let target = min(max(value.location.x / width, 0), 1) * duration
-                    player.seek(to: target)
+                    let isTap = abs(value.translation.width) < 6 && abs(value.translation.height) < 6
+                    if isTap,
+                       let chorusTime,
+                       let chorusFraction,
+                       abs(value.location.x - width * chorusFraction) <= Self.chorusTapTolerance {
+                        player.seek(to: chorusTime)
+                    } else {
+                        let target = min(max(value.location.x / width, 0), 1) * duration
+                        player.seek(to: target)
+                    }
                 }
                 dragFraction = nil
                 isScrubbing = false

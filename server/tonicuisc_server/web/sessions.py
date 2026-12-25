@@ -39,6 +39,8 @@ WEB_ID_TTL = 365 * 24 * 3600
 
 #: 默认会话有效期（秒）：7 天
 DEFAULT_TTL = 7 * 24 * 3600
+#: 内存会话表硬上限，防止匿名请求无限制创建会话导致内存耗尽
+MAX_SESSIONS = 4096
 
 
 @dataclass
@@ -62,15 +64,39 @@ class SessionStore:
     （和 Node 版「最后一次访问 + TTL」的语义一致）。
     """
 
-    def __init__(self, ttl: float = DEFAULT_TTL) -> None:
+    def __init__(self, ttl: float = DEFAULT_TTL, max_sessions: int = MAX_SESSIONS) -> None:
         self.ttl = float(ttl)
+        self.max_sessions = max(int(max_sessions), 1)
         self._items: dict[str, WebSession] = {}
 
     def __len__(self) -> int:
         return len(self._items)
 
+    def _evict_if_full(self) -> None:
+        if len(self._items) < self.max_sessions:
+            return
+        self.sweep()
+        if len(self._items) < self.max_sessions:
+            return
+        # 优先淘汰未登录的匿名/过期占位会话，其次淘汰最久未活跃的会话
+        ordered = sorted(
+            self._items.items(),
+            key=lambda item: (bool(item[1].api_key), item[1].last_seen),
+        )
+        drop_count = len(self._items) - self.max_sessions + 1
+        for key, _ in ordered[:drop_count]:
+            self._items.pop(key, None)
+
     def create(self) -> WebSession:
+        self._evict_if_full()
         session = WebSession(id=secrets.token_urlsafe(32))
+        self._items[session.id] = session
+        return session
+
+    def put(self, session: WebSession) -> WebSession:
+        """把临时创建的会话写入表里（用于仅在恢复登录成功后才落表的场景）。"""
+        if session.id not in self._items:
+            self._evict_if_full()
         self._items[session.id] = session
         return session
 

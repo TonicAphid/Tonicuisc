@@ -1,9 +1,9 @@
-fastapi>=0.110
-uvicorn[standard]>=0.27
-requests>=2.31
-musicdl>=2.0.0
-redis>=5.0
+fastapi>=0.115
+uvicorn[standard]>=0.32
+requests>=2.32.4
+musicdl>=2.14.0
+redis>=5.2
 # 只为 `python -m tonicuisc_server cert` 生成自签证书；没装则退回调用 openssl
-cryptography>=42
+cryptography>=44.0.1
 # 中文歌词拼音（增强歌词的附加行；没装则跳过拼音，不影响原文/翻译）
-pypinyin>=0.51
+pypinyin>=0.53

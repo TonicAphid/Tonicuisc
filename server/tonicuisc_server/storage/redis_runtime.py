@@ -23,6 +23,7 @@ from __future__ import annotations
 import atexit
 import ctypes
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -49,13 +50,12 @@ WINDOWS_ZIP_URL = "https://github.com/tporadowski/redis/releases/download/v5.0.1
 #: zip 里我们真正要留的文件（其余 redis-benchmark 之类丢掉），另外所有 *.dll 都会保留
 WINDOWS_KEEP_FILES = ("redis-server.exe", "redis-cli.exe")
 
-#: Linux 官方 deb（Ubuntu noble，Redis 7.2.5）。2026-02 实测可用：HTTP 200，84_108 字节起。
-#: 注意路径是 ``pool/<发行版代号>/r/re/``，不是 ``pool/main/r/redis/``（那条会 403）。
-LINUX_DEB_URL = "https://packages.redis.io/deb/pool/noble/r/re/redis-server_7.2.5-1rl1~noble1_amd64.deb"
+#: Linux 官方 deb（Ubuntu noble，Redis 7.2.11+ 已修复 CVE-2025-49844 等 Lua 漏洞）。
+LINUX_DEB_URL = "https://packages.redis.io/deb/pool/noble/r/re/redis-server_7.2.11-1rl1~noble1_amd64.deb"
 #: 兜底：官方源码包（deb 解不出来、或没有 ar 时，机器上有 gcc/make 就现场编译）
-LINUX_SOURCE_URL = "https://download.redis.io/releases/redis-7.2.5.tar.gz"
+LINUX_SOURCE_URL = "https://download.redis.io/releases/redis-7.2.11.tar.gz"
 #: 源码包解出来的目录名（跟上面版本保持一致）
-LINUX_SOURCE_DIR = "redis-7.2.5"
+LINUX_SOURCE_DIR = "redis-7.2.11"
 
 #: 连接/读写超时（秒）：连不上时别让整个服务卡死
 CONNECT_TIMEOUT = 5.0
@@ -240,13 +240,22 @@ class RedisRuntime:
                 return self._client
 
             # ① 现有配置能不能连上？能连上就直接用，绝不启动、绝不关闭
-            client = self._build_client()
+            #    如果本地已有我们上次生成的托管密码文件，先带密码试连；若未配外部密码则再试无密码兼容旧实例
+            client = self._build_client(use_managed_password=True)
             if self._ping(client):
                 self._client = client
                 self.started_by_us = False
                 self.server_path = None
                 _log(f"已连上现有 Redis（{self._target()}），由外部管理，退出时不会关闭它")
                 return client
+            if not self._settings.redis_url and not getattr(self._settings, "redis_password", None) and self._read_managed_password():
+                no_auth_client = self._build_client(use_managed_password=False)
+                if self._ping(no_auth_client):
+                    self._client = no_auth_client
+                    self.started_by_us = False
+                    self.server_path = None
+                    _log(f"已连上现有无密 Redis（{self._target()}），由外部管理，退出时不会关闭它")
+                    return no_auth_client
 
             # ①b 给了 TONICUISC_REDIS_URL 就只连这一台：连不上也绝不另起一个本地实例
             #     （用户自己提供的 Redis，我们只有连接权，没有启动/关闭权）
@@ -280,6 +289,9 @@ class RedisRuntime:
                 server = self._download_server()
             self.server_path = server
 
+            # 确保托管实例有随机密码后再写配置与建客户端
+            self._ensure_managed_password()
+            client = self._build_client(use_managed_password=True)
             process = self._spawn(server)
             try:
                 self._wait_ready(client)
@@ -364,26 +376,65 @@ class RedisRuntime:
 
     # -------------------------------------------------------------- 配置文件
 
-    def build_config(self) -> str:
-        """生成托管实例的 redis.conf 内容（兼容 Windows 上的 Redis 5.0.14.1）。
+    def _pass_file(self) -> Path:
+        return self._settings.redis_data_dir / "redis.pass"
 
-        只用 5.0 就有的指令；路径统一写成带引号的正斜杠形式（``dir "D:/x/y"``），
-        免得 Windows 反斜杠被当成转义。
+    def _read_managed_password(self) -> str:
+        """读取托管 Redis 的持久化随机密码；不存在返回空串。"""
+        if self._settings.redis_url or getattr(self._settings, "redis_password", None):
+            return ""
+        path = self._pass_file()
+        try:
+            if path.is_file():
+                return path.read_text(encoding="ascii").strip()
+        except OSError:
+            return ""
+        return ""
+
+    def _ensure_managed_password(self) -> str:
+        """确保托管 Redis 拥有独立的随机密码（避免本机无密访问）。"""
+        if self._settings.redis_url:
+            return ""
+        configured_pw = getattr(self._settings, "redis_password", None)
+        if configured_pw:
+            return str(configured_pw)
+        existing = self._read_managed_password()
+        if existing:
+            return existing
+        password = secrets.token_urlsafe(32)
+        path = self._pass_file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(password, encoding="ascii")
+            if os.name != "nt":
+                path.chmod(0o600)
+        except OSError:
+            pass
+        return password
+
+    def build_config(self) -> str:
+        """生成托管实例的 redis.conf 内容（兼容原生 Windows、MSYS2/Cygwin Redis 7/8 与 Linux）。
+
+        使用相对路径 ``dir .``（``_spawn`` 固定以 ``data_dir`` 为 ``cwd``），
+        同时兼容原生 Windows 与 Cygwin/MSYS2 路径语义；启用 ``protected-mode yes``、
+        随机 ``requirepass`` 并禁用不使用的 Lua 命令（缓解 CVE-2025-49844 等 Lua 漏洞）。
         """
-        data_dir = self._settings.redis_data_dir
-        posix_dir = data_dir.as_posix()
+        password = getattr(self._settings, "redis_password", None) or self._read_managed_password()
         lines = [
             "# Tonicuisc 托管 Redis 配置：由 redis_runtime.py 自动生成，手改会被覆盖。",
             "bind 127.0.0.1",
             f"port {self._settings.redis_port}",
-            f'dir "{posix_dir}"',
+            'dir "."',
             "daemonize no",
-            # 只监听回环地址，protected-mode 开着反而会在没有密码时拒连，这里关掉
-            "protected-mode no",
+            "protected-mode yes",
             "loglevel notice",
-            f'logfile "{posix_dir}/redis.log"',
-            f'pidfile "{posix_dir}/redis.pid"',
+            'logfile "redis.log"',
+            'pidfile "redis.pid"',
+            'rename-command EVAL ""',
+            'rename-command EVALSHA ""',
         ]
+        if password:
+            lines.append(f'requirepass "{password}"')
         if self._settings.redis_appendonly:
             # 全量数据都在 Redis 里，靠 AOF 保证重启不丢；RDB 就没必要了
             lines += ['save ""', "appendonly yes", "appendfsync everysec"]
@@ -399,7 +450,7 @@ class RedisRuntime:
             return self._settings.redis_url
         return f"{self._settings.redis_host}:{self._settings.redis_port}/{self._settings.redis_db}"
 
-    def _build_client(self) -> redis.Redis:
+    def _build_client(self, *, use_managed_password: bool = True) -> redis.Redis:
         """按 ``SETTINGS.redis_config()`` 造客户端，两种返回形态都能吃。"""
         params = dict(self._settings.redis_config())
         common: dict[str, Any] = {
@@ -409,6 +460,10 @@ class RedisRuntime:
         }
         url = params.pop("url", None)
         if not url:
+            if use_managed_password and not params.get("password"):
+                managed_pw = self._read_managed_password()
+                if managed_pw:
+                    params["password"] = managed_pw
             params = {key: value for key, value in params.items() if value is not None}
 
         # 两处坑，都在 redis-py 8.x 上实测过：
@@ -449,8 +504,17 @@ class RedisRuntime:
         while True:
             process = self._process
             if process is not None and process.poll() is not None:
+                detail = ""
+                stderr_log = self._settings.redis_data_dir / "redis-stderr.log"
+                try:
+                    if stderr_log.is_file():
+                        lines = [ln.strip() for ln in stderr_log.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                        if lines:
+                            detail = f"\n  详情：{lines[-1]}"
+                except OSError:
+                    pass
                 raise RuntimeError(
-                    f"redis-server 启动后立刻退出（退出码 {process.returncode}）。"
+                    f"redis-server 启动后立刻退出（退出码 {process.returncode}）。{detail}\n"
                     f"请看日志 {self._settings.redis_data_dir / 'redis.log'}；"
                     "常见原因：端口被占用，或配置文件不兼容当前版本。"
                 )
@@ -465,15 +529,42 @@ class RedisRuntime:
 
     # ---------------------------------------------------------------- 子进程
 
+    @staticmethod
+    def _reconcile_legacy_aof(data_dir: Path) -> None:
+        """如果旧版 Redis 5 的 ``appendonly.aof`` 比残留的 ``appendonlydir`` 更新，先把旧目录挪走。
+
+        Redis 7/8 启动时只要看见 ``appendonlydir`` 存在就会优先读它而忽略根目录的 ``appendonly.aof``；
+        把它备份挪走后，Redis 7/8 会自动把最新的 ``appendonly.aof`` 迁移成新版多段 AOF。
+        """
+        legacy_aof = data_dir / "appendonly.aof"
+        aof_dir = data_dir / "appendonlydir"
+        if not legacy_aof.is_file() or not aof_dir.is_dir():
+            return
+        try:
+            aof_mtime = legacy_aof.stat().st_mtime
+            dir_mtimes = [p.stat().st_mtime for p in aof_dir.iterdir() if p.is_file()]
+            latest_dir_mtime = max(dir_mtimes) if dir_mtimes else 0.0
+            if aof_mtime > latest_dir_mtime:
+                backup = data_dir / f"appendonlydir.old-{int(time.time())}"
+                aof_dir.rename(backup)
+                _log(f"检测到更新的 appendonly.aof，已将旧 appendonlydir 备份为 {backup.name} 以便新版 Redis 自动迁移")
+        except OSError:
+            pass
+
     def _spawn(self, server: Path) -> subprocess.Popen[bytes]:
         """写配置、起子进程、记 pid、挂 Job Object / 信号处理。"""
         data_dir = self._settings.redis_data_dir
         data_dir.mkdir(parents=True, exist_ok=True)
+        if self._settings.redis_appendonly:
+            self._reconcile_legacy_aof(data_dir)
         conf_path = data_dir / "redis.conf"
+        # 必须显式写 LF（\n）：MSYS2/Cygwin 编译的 Windows Redis 7/8 按 POSIX 方式读配置，
+        # Windows 默认的 CRLF（\r\n）会把行尾 \r 当成参数导致启动立刻退出（退出码 1）。
+        config_text = self.build_config()
         try:
-            conf_path.write_text(self.build_config(), encoding="utf-8")
+            conf_path.write_text(config_text, encoding="utf-8", newline="\n")
         except UnicodeEncodeError:
-            conf_path.write_text(self.build_config(), encoding="gbk", errors="replace")
+            conf_path.write_text(config_text, encoding="gbk", errors="replace", newline="\n")
 
         creationflags = 0
         if os.name == "nt":
@@ -481,14 +572,28 @@ class RedisRuntime:
             creationflags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
 
         _log(f"启动 redis-server：{server} --conf {conf_path}")
-        process = subprocess.Popen(
-            [str(server), str(conf_path)],
-            cwd=str(data_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
-        )
+        stderr_path = data_dir / "redis-stderr.log"
+        stderr_file = None
+        try:
+            stderr_file = stderr_path.open("wb")
+        except OSError:
+            stderr_file = None
+        try:
+            process = subprocess.Popen(
+                # 传相对文件名 redis.conf（cwd 已是 data_dir），避免 MSYS2/Cygwin 解析 D:\ 盘符路径异常
+                [str(server), conf_path.name],
+                cwd=str(data_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=stderr_file if stderr_file is not None else subprocess.DEVNULL,
+                stderr=stderr_file if stderr_file is not None else subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        finally:
+            if stderr_file is not None:
+                try:
+                    stderr_file.close()
+                except OSError:
+                    pass
         self._process = process
         self._write_pid_file(process.pid)
         self._job_handle = _join_job_object(process.pid) if os.name == "nt" else None
@@ -595,9 +700,17 @@ class RedisRuntime:
         return work
 
     def _download_server(self) -> Path:
-        """按平台自动下载 redis-server 到 ``redis/<win|linux>/``。失败给中文可操作报错。"""
+        """按平台自动下载最新版 redis-server 到 ``redis/<win|linux>/``。失败回退兜底源。"""
         bin_dir = self._settings.redis_bin_dir
         bin_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            from ..core.binaries import update_binary
+
+            result = update_binary("redis", force=True)
+            if result.updated and result.path and result.path.is_file():
+                return result.path
+        except Exception as exc:
+            _log(f"自动获取最新版 Redis 失败（{exc}），回退到内置版本下载")
         if os.name == "nt":
             return self._download_windows(bin_dir)
         return self._download_linux(bin_dir)
@@ -704,7 +817,10 @@ class RedisRuntime:
         try:
             tarball = _download_file(LINUX_SOURCE_URL, work / f"{LINUX_SOURCE_DIR}.tar.gz")
             with tarfile.open(tarball) as tar:
-                tar.extractall(work)  # noqa: S202 - 官方源码包，来源可信
+                try:
+                    tar.extractall(work, filter="data")
+                except TypeError:
+                    tar.extractall(work)
             source_dir = work / LINUX_SOURCE_DIR
             if not source_dir.is_dir():
                 source_dir = next((p for p in work.iterdir() if p.is_dir() and p.name.startswith("redis-")), None)

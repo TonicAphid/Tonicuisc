@@ -14,6 +14,8 @@ failed_login_guard = FailedLoginGuard(limit=5, window=300)
 #: 客户端是「切歌 / 暂停时上报一次」，正常远低于这个数；不封顶的话，
 #: 一条循环脚本就能把热歌榜刷成任意形状。
 listen_limiter = SlidingWindowLimiter(limit=60, window=60)
+#: 每 IP 每分钟最多尝试 20 次手动粘贴 API Key 登录（防止穿透缓存刷 Redis）
+manual_session_limiter = SlidingWindowLimiter(limit=20, window=60)
 
 
 def reset_limiters() -> None:
@@ -22,3 +24,4 @@ def reset_limiters() -> None:
     device_start_limiter.reset()
     failed_login_guard.limiter.reset()
     listen_limiter.reset()
+    manual_session_limiter.reset()

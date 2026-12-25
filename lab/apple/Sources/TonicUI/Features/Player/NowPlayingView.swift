@@ -191,7 +191,11 @@ struct NowPlayingView: View {
     }
 
     private var progress: some View {
-        PlayerScrubber(player: session.player, isScrubbing: $isScrubbing)
+        PlayerScrubber(
+            player: session.player,
+            isScrubbing: $isScrubbing,
+            chorusTime: session.lyrics.timeline.chorusTime
+        )
     }
 
     private var transport: some View {

@@ -96,6 +96,18 @@ class AuthManager:
         return self.devices.pending_request(user_code)
 
     # ------------------------------------------------------------------ 校验
+    def verify_cached(self, api_key: str | None) -> dict[str, Any] | None:
+        """纯内存快路径：命中 5 秒校验缓存直接返回，不触碰 Redis，可在事件循环同步调用。"""
+        if not api_key:
+            return None
+        key_hash = hash_key(api_key)
+        now = time.monotonic()
+        with self._verified_lock:
+            hit = self._verified.get(key_hash)
+        if hit is not None and hit[1] > now:
+            return dict(hit[0])
+        return None
+
     def verify(self, api_key: str | None) -> dict[str, Any] | None:
         """校验设备 key；顺带刷新 ``last_seen``。
 
@@ -107,12 +119,11 @@ class AuthManager:
         """
         if not api_key:
             return None
+        cached = self.verify_cached(api_key)
+        if cached is not None:
+            return cached
         key_hash = hash_key(api_key)
         now = time.monotonic()
-        with self._verified_lock:
-            hit = self._verified.get(key_hash)
-        if hit is not None and hit[1] > now:
-            return dict(hit[0])
 
         device = self.storage.find_device_by_hash(key_hash)
         if device is None or device.get("revoked"):

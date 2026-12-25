@@ -26,6 +26,13 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+
+_ORIG_REQUESTS_GET = requests.get
+_HTTP_SESSION = requests.Session()
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
+_HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
 from .qqmusic import cover_url_for_album
 from .song_item import meta_to_item
@@ -134,7 +141,8 @@ def playlist_id_from_url(value: str) -> str:
 
 def _fetch_payload(host: str, disstid: str, timeout: float) -> dict[str, Any]:
     """向一个 QQ 节点要歌单数据；任何异常响应都直接抛，让上层换节点 / 重试。"""
-    resp = requests.get(
+    getter = _HTTP_SESSION.get if requests.get is _ORIG_REQUESTS_GET else requests.get
+    resp = getter(
         f"https://{host}{QQ_PLAYLIST_PATH}",
         params={
             "type": 1,

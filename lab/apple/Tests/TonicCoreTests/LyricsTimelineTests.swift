@@ -180,4 +180,35 @@ struct LyricsTimelineTests {
         #expect(timeline.activeIndices(at: 2.0) == Set([0, 1]))
         #expect(timeline.activeIndices(at: 5.5) == Set([2]))
     }
+
+    @Test("副歌识别：从重复段落定位首次副歌起始时间并扣除 offset")
+    func detectsChorusFromRepeatedBlock() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 5_000, end: 12_000, text: "故事的小黄花"),
+            LyricLine(start: 15_000, end: 25_000, text: "从出生那年就飘着"),
+            LyricLine(start: 30_000, end: 40_000, text: "童年的荡秋千"),
+            // 副歌第一次出现（52s）
+            LyricLine(start: 52_000, end: 60_000, text: "刮风这天我试过握着你手"),
+            LyricLine(start: 60_000, end: 68_000, text: "但偏偏雨渐渐大到我看你不见"),
+            LyricLine(start: 80_000, end: 90_000, text: "第二段主歌"),
+            // 副歌第二次出现（115s）
+            LyricLine(start: 115_000, end: 123_000, text: "刮风这天我试过握着你手"),
+            LyricLine(start: 123_000, end: 131_000, text: "但偏偏雨渐渐大到我看你不见"),
+            LyricLine(start: 145_000, end: 160_000, text: "尾声")
+        ], offsetMS: 500))
+        #expect(timeline.chorusTime == 51.5)
+    }
+
+    @Test("副歌识别：无重复段落的歌不强行标点")
+    func noChorusWhenNoRepeats() {
+        let timeline = LyricsTimeline(lyrics: lyrics([
+            LyricLine(start: 5_000, end: 15_000, text: "第一句不同的词"),
+            LyricLine(start: 20_000, end: 30_000, text: "第二句不同的词"),
+            LyricLine(start: 35_000, end: 45_000, text: "第三句不同的词"),
+            LyricLine(start: 50_000, end: 60_000, text: "第四句不同的词"),
+            LyricLine(start: 65_000, end: 75_000, text: "第五句不同的词"),
+            LyricLine(start: 80_000, end: 95_000, text: "第六句不同的词")
+        ]))
+        #expect(timeline.chorusTime == nil)
+    }
 }

@@ -327,19 +327,19 @@ def test_build_config_has_port_dir_and_appendonly(work_dir: Path, monkeypatch: p
     runtime = rr.RedisRuntime(_settings(work_dir, redis_port=6390, redis_appendonly=True))
 
     text = runtime.build_config()
-    data_dir = (work_dir / "cache" / "redis").as_posix()
 
     assert "port 6390" in text
-    assert f'dir "{data_dir}"' in text
+    assert 'dir "."' in text
     assert "appendonly yes" in text
     assert "appendfsync everysec" in text
     assert 'save ""' in text, "开了 AOF 就不用落 RDB"
-    # 只兼容 Redis 5 有的指令：这几个都得在
     assert "bind 127.0.0.1" in text
     assert "daemonize no" in text
-    assert "protected-mode no" in text
-    assert f'logfile "{data_dir}/redis.log"' in text
-    assert "\\" not in text.split('dir "')[1].split('"')[0], "Windows 路径要写成正斜杠，别用反斜杠"
+    assert "protected-mode yes" in text
+    assert 'logfile "redis.log"' in text
+    assert 'rename-command EVAL ""' in text
+    assert 'rename-command EVALSHA ""' in text
+    assert "\\" not in text.split('dir "')[1].split('"')[0], "路径不能用反斜杠"
 
 
 def test_build_config_without_appendonly_keeps_rdb(work_dir: Path) -> None:

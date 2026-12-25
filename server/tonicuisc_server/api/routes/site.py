@@ -44,9 +44,9 @@ from fastapi.responses import (
 from ...auth import CODE_ALPHABET, DEVICE_ID_RE, DeviceStatus, hash_key, new_api_key, normalize_user_code
 from ...core.config import SETTINGS
 from ...web import pages
-from ...web.sessions import SESSION_COOKIE, SESSIONS, WEB_ID_COOKIE, WEB_ID_TTL
+from ...web.sessions import SESSION_COOKIE, SESSIONS, WEB_ID_COOKIE, WEB_ID_TTL, WebSession
 from ..deps import client_key, get_auth, get_service
-from ..limiters import device_start_limiter
+from ..limiters import device_start_limiter, manual_session_limiter
 
 router = APIRouter()
 
@@ -80,10 +80,11 @@ PLATFORMS = frozenset({"windows", "macos", "linux"})
 
 # ---------------------------------------------------------------- 小工具
 def _is_https(request: Request) -> bool:
-    """判断对外是不是 HTTPS：优先信反代写的 ``X-Forwarded-Proto``。"""
-    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    if forwarded in {"http", "https"}:
-        return forwarded == "https"
+    """判断对外是不是 HTTPS：仅在信任反代时采信 ``X-Forwarded-Proto``。"""
+    if SETTINGS.trust_proxy:
+        forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            return forwarded == "https"
     return request.url.scheme == "https"
 
 
@@ -306,8 +307,17 @@ async def session_status(request: Request):
     """前端轮询：``ready`` / ``pending`` / ``anonymous`` / ``expired`` / ``denied`` …"""
     session = _session_of(request)
     web_id, fresh = _web_id_of(request)
+
     if session is None:
-        session = SESSIONS.create()
+        # 匿名探活不预先在 SESSIONS 里占坑（防止无 Cookie 刷接口打爆内存）；
+        # 只有按指纹恢复登录成功时才把会话写入 SESSIONS。
+        candidate = WebSession(id=secrets.token_urlsafe(32))
+        if not fresh and await asyncio.to_thread(_restore, candidate, web_id):
+            SESSIONS.put(candidate)
+            return _reply(_ready(candidate), request=request, cookies=_session_cookies(candidate, web_id))
+        cookies = [(WEB_ID_COOKIE, web_id, WEB_ID_TTL)] if fresh else []
+        return _reply({"authenticated": False, "state": "anonymous"}, request=request, cookies=cookies)
+
     cookies = _session_cookies(session, web_id, new_web_id=fresh)
 
     if session.api_key:
@@ -339,7 +349,7 @@ async def session_status(request: Request):
             device = await asyncio.to_thread(get_auth().verify, session.api_key)
             if device is not None:
                 session.me = _me(device)
-            _remember(session, web_id)
+            await asyncio.to_thread(_remember, session, web_id)
             return _reply(_ready(session), request=request, cookies=cookies)
         if state == DeviceStatus.PENDING:
             return _reply(_pending_payload(session), request=request, cookies=cookies)
@@ -376,6 +386,13 @@ async def session_cancel(request: Request):
 @router.post("/music/api/session/manual")
 async def session_manual(request: Request):
     """手动粘贴 API Key（App「我的」页能看到），不走设备码。"""
+    allowed, retry_after = manual_session_limiter.check(client_key(request))
+    if not allowed:
+        return _reply(
+            {"detail": f"请求太频繁，请 {retry_after} 秒后再试"},
+            request=request,
+            status=429,
+        )
     try:
         payload = await request.json()
     except Exception:
@@ -393,7 +410,7 @@ async def session_manual(request: Request):
     session.me = _me(device)
     session.pending = None
     web_id, fresh = _web_id_of(request)
-    _remember(session, web_id)
+    await asyncio.to_thread(_remember, session, web_id)
     return _reply(
         _ready(session),
         request=request,
@@ -467,7 +484,10 @@ def _public_dir() -> Path:
 
 def _resolve(pathname: str) -> Path | None:
     """URL 路径 → 磁盘文件；越界（``../``）或不存在都返回 None。"""
-    root = _public_dir()
+    try:
+        root = _public_dir().resolve()
+    except (OSError, ValueError):
+        return None
     relative = pathname.lstrip("/")
     if relative in {"", "index.html"}:
         relative = "index.html"

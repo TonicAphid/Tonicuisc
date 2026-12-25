@@ -8,6 +8,7 @@ pytest-cache-files-*/
 server/.cache/
 server/tests/_scratch/
 server/.env
+*.pkl
 
 # ---- 部署 ----
 deploy/aaaa.txt

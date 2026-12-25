@@ -37,17 +37,19 @@ DOWNLOAD_TIMEOUT = 180.0
 #: 下载缓冲块
 DOWNLOAD_CHUNK = 256 * 1024
 
-#: 官方 release 地址模板（版本固定，和 Redis 那边一样避免「今天能下明天不能」）
-CADDY_VERSION = "2.10.0"
+#: 官方 release 兜底版本（已修复 CVE-2026-30851 / CVE-2026-30852）；默认优先自动获取最新版
+CADDY_VERSION = "2.11.2"
 _RELEASE = f"https://github.com/caddyserver/caddy/releases/download/v{CADDY_VERSION}"
 WINDOWS_ZIP_URL = f"{_RELEASE}/caddy_{CADDY_VERSION}_windows_amd64.zip"
 LINUX_TAR_URL = f"{_RELEASE}/caddy_{CADDY_VERSION}_linux_amd64.tar.gz"
+CHECKSUMS_URL = f"{_RELEASE}/caddy_{CADDY_VERSION}_checksums.txt"
 
 #: GitHub 加速镜像（前缀式：把原始 URL 整个接在后面）。
 #: 家里 / 国内机器直连 GitHub Releases 经常很慢或直接失败，所以**优先走代理**。
 #: 想换别的（或直连）就用 ``TONICUISC_GH_PROXY`` 覆盖，设成空串 = 只直连。
 DEFAULT_GH_PROXIES = (
     "https://gh-proxy.com/",
+    "https://v4.gh-proxy.org/",
     "https://ghfast.top/",
     "https://ghproxy.net/",
 )
@@ -154,14 +156,32 @@ def _extract_linux(archive: Path, target: Path) -> None:
 
 
 def download_caddy() -> Path:
-    """下载并解出 caddy；返回可执行文件路径。
+    """下载并解出 caddy（优先自动获取官方最新版并做 SHA-256 校验）；返回可执行文件路径。
 
     按 :func:`download_candidates` 的顺序逐个试（镜像 → 直连），
     哪个先成功用哪个；**全失败才报错**，并把「手动放哪、去哪下」讲清楚。
     """
+    try:
+        from .binaries import update_binary
+
+        result = update_binary("caddy", force=True)
+        if result.updated and result.path and result.path.exists():
+            return result.path
+    except Exception as exc:
+        _log(f"自动获取最新版 Caddy 失败（{exc}），回退到内置安全版本 v{CADDY_VERSION}")
+
+    from .download import fetch_text, parse_checksums, verify_sha256
+
     target = bin_dir() / binary_name()
     target.parent.mkdir(parents=True, exist_ok=True)
     source = WINDOWS_ZIP_URL if is_windows() else LINUX_TAR_URL
+    asset_name = source.rsplit("/", 1)[-1]
+    expected_sha256 = ""
+    try:
+        expected_sha256 = parse_checksums(fetch_text(CHECKSUMS_URL, prefer_direct=True)).get(asset_name, "")
+    except Exception:
+        expected_sha256 = ""
+
     candidates = download_candidates(source)
     suffix = ".zip" if is_windows() else ".tar.gz"
     archive = target.parent / f"caddy{suffix}"
@@ -173,6 +193,8 @@ def download_caddy() -> Path:
         _log(f"[{index}/{len(candidates)}] {host}")
         try:
             _download_file(url, archive)
+            if expected_sha256:
+                verify_sha256(archive, expected_sha256, label="caddy")
             if is_windows():
                 _extract_windows(archive, target)
             else:

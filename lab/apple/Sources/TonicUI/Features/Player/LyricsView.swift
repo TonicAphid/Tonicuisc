@@ -17,12 +17,12 @@ import AppKit
 /// `LyricRowView`、`LyricRowMetrics`、`LyricsScroller` 三处必须用同一组数，否则量出来的高度和画出来的对不上。
 private enum LyricsLayout {
     static let padH: CGFloat = 12
-    /// 有译文的行保留较宽松上下内边距；纯单语行（如纯中文歌）收紧内边距避免行间空隙过大。
-    static let padVWithTranslation: CGFloat = 11
-    static let padVSingleLanguage: CGFloat = 7
-    /// 行与行之间额外的缝隙（内边距已经占了 2 × padV）。
-    static let gapWithTranslation: CGFloat = 6
-    static let gapSingleLanguage: CGFloat = 2
+    /// 有译文的行保留较宽松上下内边距；纯单语行（如纯中文歌）适度留白，避免行间看着过密。
+    static let padVWithTranslation: CGFloat = 15
+    static let padVSingleLanguage: CGFloat = 11
+    /// 行与行之间额外的缝隙（内边距已经占了 2 × padV；相比旧版每行间距整体拉开 16pt）。
+    static let gapWithTranslation: CGFloat = 14
+    static let gapSingleLanguage: CGFloat = 10
 
     static func padV(for row: LyricRow) -> CGFloat {
         if row.isInterlude { return 8 }

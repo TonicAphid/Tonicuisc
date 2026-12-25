@@ -150,20 +150,32 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
                     self._songs.pop(key, None)
                     self._url_fresh_until.pop(key, None)
 
-    def get_song(self, item_id: str) -> Any:
+    def get_song(self, item_id: str, *, refresh_url: bool = True) -> Any:
         # 内存里一律按哈希 id 存；老 id 的请求折算后也能命中同一条
         public = resolve_song_id(item_id)
+        now = time.time()
         with self._songs_lock:
             entry = self._songs.get(public) or self._songs.get(item_id)
-        if entry is not None and entry[1] >= time.time():
-            return entry[0]
-        song = self._restore(item_id)
+            fresh_until = self._url_fresh_until.get(public)
+        if entry is not None and entry[1] >= now:
+            song = entry[0]
+            # 若此前由 refresh_url=False 恢复入内存且直链已过期（fresh_until <= 0），
+            # 本次需要直链时再按需刷新一次。
+            if refresh_url and fresh_until is not None and fresh_until <= 0.0:
+                refreshed = self._refresh(song)
+                if refreshed is not song:
+                    with self._songs_lock:
+                        self._songs[public] = (refreshed, now + ITEM_TTL_SECONDS)
+                        self._url_fresh_until[public] = now + url_ttl_seconds(getattr(refreshed, "source", None))
+                    return refreshed
+            return song
+        song = self._restore(item_id, refresh_url=refresh_url)
         if song is None:
             raise SongNotFound(item_id)
         return song
 
-    def _restore(self, item_id: str) -> Any | None:
-        """内存没有就去 Redis 找；音源直链过期就重搜一次刷新。"""
+    def _restore(self, item_id: str, *, refresh_url: bool = True) -> Any | None:
+        """内存没有就去 Redis 找；仅当 ``refresh_url=True`` 且直链过期时才联网刷新。"""
         payload = self.storage.load_song(item_id)
         if payload is None:
             return None
@@ -173,6 +185,11 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         now = time.time()
         public = resolve_song_id(item_id)
         if self.storage.url_expired(item_id):
+            if not refresh_url:
+                with self._songs_lock:
+                    self._songs[public] = (song, now + ITEM_TTL_SECONDS)
+                    self._url_fresh_until[public] = 0.0
+                return song
             refreshed = self._refresh(song)
             if refreshed is song:
                 # 刷新失败：不写内存，下次请求再试一次

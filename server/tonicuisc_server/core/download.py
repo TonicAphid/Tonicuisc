@@ -13,23 +13,32 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 #: 单个文件的下载超时（秒）
 DOWNLOAD_TIMEOUT = 180.0
+#: 元数据 / 校验文件拉取超时（秒）
+META_TIMEOUT = 20.0
 #: 下载缓冲块
 DOWNLOAD_CHUNK = 256 * 1024
 
 #: GitHub 加速镜像（前缀式：把原始 URL 整个接在后面）
 DEFAULT_GH_PROXIES = (
     "https://gh-proxy.com/",
+    "https://v4.gh-proxy.org/",
     "https://ghfast.top/",
     "https://ghproxy.net/",
 )
+
+_SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
 
 
 def download_candidates(url: str) -> list[str]:
@@ -46,6 +55,106 @@ def download_candidates(url: str) -> list[str]:
         candidates.append(prefix.rstrip("/") + "/" + url)
     candidates.append(url)  # 直连兜底
     return candidates
+
+
+def sha256_file(path: Path) -> str:
+    """计算本地文件的 SHA-256 十六进制摘要（小写）。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as fp:
+        while True:
+            chunk = fp.read(DOWNLOAD_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
+def verify_sha256(path: Path, expected: str, *, label: str = "") -> None:
+    """校验下载文件的 SHA-256，不匹配直接抛 RuntimeError。"""
+    want = expected.strip().lower()
+    if want.startswith("sha256:"):
+        want = want[7:].strip()
+    if len(want) != 64:
+        raise RuntimeError(f"{label or path.name} 的期望 SHA-256 格式无效：{expected!r}")
+    actual = sha256_file(path)
+    if actual != want:
+        raise RuntimeError(
+            f"{label or path.name} SHA-256 校验失败（可能镜像被篡改或文件损坏）："
+            f"期望 {want[:16]}…，实际 {actual[:16]}…"
+        )
+
+
+def parse_checksums(text: str) -> dict[str, str]:
+    """解析标准 ``<sha256>  <filename>`` 校验文件内容，返回 ``{basename: sha256}``。"""
+    out: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        match = _SHA256_LINE_RE.match(line.strip())
+        if not match:
+            continue
+        digest, name = match.group(1).lower(), Path(match.group(2).strip()).name
+        if name:
+            out[name] = digest
+    return out
+
+
+def fetch_github_latest(repo: str, *, token: str = "", timeout: float = META_TIMEOUT) -> dict[str, Any]:
+    """从 GitHub 官方 API 拉取仓库最新正式 Release 元数据（不经第三方镜像）。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "tonicuisc-updater/1.0",
+    }
+    tok = (token or os.getenv("TONICUISC_GITHUB_TOKEN") or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    url = f"https://api.github.com/repos/{repo.strip('/')}/releases/latest"
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(2 * 1024 * 1024)
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError(f"GitHub API 返回格式异常：{repo}")
+    return data
+
+
+def fetch_text(url: str, *, prefer_direct: bool = True, timeout: float = META_TIMEOUT) -> str:
+    """下载小型文本文件（如 checksums.txt）。默认优先直连官方源以防镜像篡改校验和。"""
+    urls = [url] + [u for u in download_candidates(url) if u != url] if prefer_direct else download_candidates(url)
+    last_error: Exception | None = None
+    for candidate in urls:
+        try:
+            request = urllib.request.Request(candidate, headers={"User-Agent": "tonicuisc-fetch/1.0"})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read(1024 * 1024).decode("utf-8", errors="replace")
+        except Exception as exc:
+            last_error = exc
+            continue
+    raise last_error or RuntimeError(f"获取 {url} 失败")
+
+
+def atomic_replace_binary(staged: Path, target: Path) -> None:
+    """原子替换二进制文件（兼容 Windows 正在运行的 .exe 占用）。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            staged.chmod(0o755)
+        except OSError:
+            pass
+        os.replace(staged, target)
+        return
+
+    # 清理上次替换留下的 .old
+    backup = target.with_name(target.name + ".old")
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        os.replace(staged, target)
+    except OSError:
+        # Windows 上运行中的 .exe 允许重命名但不允许直接覆盖：先挪走旧文件再换入新文件
+        if target.exists():
+            os.replace(target, backup)
+        os.replace(staged, target)
 
 
 def download_file(url: str, dest: Path, *, label: str = "") -> Path:
@@ -86,6 +195,13 @@ __all__ = [
     "DEFAULT_GH_PROXIES",
     "DOWNLOAD_CHUNK",
     "DOWNLOAD_TIMEOUT",
+    "META_TIMEOUT",
+    "atomic_replace_binary",
     "download_candidates",
     "download_file",
+    "fetch_github_latest",
+    "fetch_text",
+    "parse_checksums",
+    "sha256_file",
+    "verify_sha256",
 ]

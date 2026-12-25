@@ -70,6 +70,9 @@ async def cache_check(ids: str = Query("", description="逗号分隔的歌曲 id
     service = get_service()
 
     def work() -> dict[str, Any]:
+        batch_fn = getattr(service, "cached_info_batch", None)
+        if callable(batch_fn):
+            return batch_fn(wanted)
         cached: list[dict[str, Any]] = []
         missing: list[str] = []
         unknown: list[str] = []

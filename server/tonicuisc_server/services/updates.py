@@ -26,12 +26,18 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from ..core.config import SETTINGS
 from ..core.download import download_candidates
 from ..core.logging import timing_log
 
 _HTTP_TIMEOUT = 10.0
+_MAX_ATOM_BYTES = 1024 * 1024  # 1 MB 上限，防止异常/恶意 Atom XML 占用过多内存
+_HTTP_SESSION = requests.Session()
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16)
+_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
+_HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 _CACHE_TTL = 5 * 60
 #: 「还没上传完」时允许多久就问一次 GitHub（秒）：传完了要能马上看见
 _READY_RETRY_AFTER = 60.0
@@ -119,7 +125,7 @@ class UpdateService:
         self.repo = (repo or SETTINGS.github_repo).strip().strip("/")
         self.token = (token if token is not None else SETTINGS.github_token).strip()
         self.ttl = ttl
-        self._http_get = http_get or requests.get
+        self._http_get = http_get or _HTTP_SESSION.get
         #: 保护「缓存」本身：只在读写内存时短暂持有，**绝不跨网络请求**。
         self._lock = threading.Lock()
         #: 单飞：同一时刻只让一个线程去问 GitHub，其余线程等它的结果。
@@ -348,6 +354,8 @@ class UpdateService:
                 )
                 response.raise_for_status()
                 text = response.text
+                if len(text.encode("utf-8", "ignore")) > _MAX_ATOM_BYTES:
+                    raise ValueError("Atom feed 体积超过上限")
                 if "<feed" not in text:
                     raise ValueError("返回内容不是 Atom feed")
                 root = ET.fromstring(text)

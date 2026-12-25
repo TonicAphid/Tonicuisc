@@ -24,14 +24,16 @@ final class LyricsModel {
     private(set) var songID: String?
 
     var api: TonicAPI
+    private let cache: LyricsCache
 
     private var task: Task<Void, Never>?
     /// 上一次是「请求失败」（网络 / 服务端错误），而不是「确实没有歌词」。
     /// 失败的歌下次进播放页应该重试，而不是一直停在「歌词加载失败」。
     private var lastLoadFailed = false
 
-    init(api: TonicAPI) {
+    init(api: TonicAPI, cache: LyricsCache = .shared) {
         self.api = api
+        self.cache = cache
     }
 
     func load(songID: String) {
@@ -78,6 +80,17 @@ final class LyricsModel {
     }
 
     private func fetch(songID: String) async {
+        // 先查本地内存 + 磁盘缓存：命中直接秒开，不再重复请求服务端，离线听歌也能显示歌词
+        if let cached = await cache.load(for: songID) {
+            guard !Task.isCancelled, self.songID == songID else { return }
+            let built = LyricsTimeline(lyrics: cached)
+            if built.hasLines {
+                timeline = built
+                state = .ready
+                return
+            }
+        }
+
         do {
             var lyrics = try await api.lyrics(for: songID)
             var attempts = 0
@@ -93,6 +106,7 @@ final class LyricsModel {
             timeline = built
             if built.hasLines {
                 state = .ready
+                await cache.save(lyrics, for: songID)
             } else {
                 // 等满 20 秒服务端还是没抓完（`ready == false`）≠ 确实没有歌词：
                 // 标成「可重试」，下次进播放页会重新问，而不是这首歌整个会话都没词

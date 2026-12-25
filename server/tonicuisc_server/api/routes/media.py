@@ -71,11 +71,16 @@ async def lyric(item_id: str, fmt: str = Query("text", alias="format")):
       客户端过两秒再问（和封面同一套「有结论才返回」的语义）。
     """
     if fmt in {"enhanced", "json"}:
+        service = get_service()
+        # 先直查 Redis 歌词缓存：命中直接返回（~1ms），不触发歌曲恢复或音源初始化
+        cached = await asyncio.to_thread(service.storage.load_lyrics, item_id)
+        if cached is not None:
+            return {"format": "enhanced", "ready": False} if cached.get("empty") else cached
         try:
-            song = await asyncio.to_thread(get_service().get_song, item_id)
+            song = await asyncio.to_thread(service.get_song, item_id, refresh_url=False)
         except SongNotFound:
             raise HTTPException(status_code=404, detail="歌曲不存在或已过期，请重新搜索")
-        return await asyncio.to_thread(get_service().lyrics.enhanced, item_id, song)
+        return await asyncio.to_thread(service.lyrics.enhanced, item_id, song)
     try:
         text = await asyncio.to_thread(get_service().lyric, item_id)
         return PlainTextResponse(text, media_type="text/plain; charset=utf-8")
@@ -389,7 +394,7 @@ async def stream(
 async def download(item_id: str, request: Request) -> Response:
     path = await _prepare(item_id)
     try:
-        song = get_service().get_song(item_id)
+        song = await asyncio.to_thread(get_service().get_song, item_id, refresh_url=False)
         item = song_to_item(song)
         filename = f"{item['name']} - {item['singers']}.{item['ext']}"
     except SongNotFound:

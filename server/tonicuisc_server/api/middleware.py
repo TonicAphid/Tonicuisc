@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import asyncio
+import queue
+import threading
 import time
 from http.cookies import SimpleCookie
 from typing import Any
@@ -22,6 +24,39 @@ from ..web.sessions import SESSION_COOKIE, SESSIONS
 from .deps import get_auth
 
 _API_KEY_HEADER_BYTES = API_KEY_HEADER.lower().encode("latin-1")
+
+#: 异步访问日志队列：避免事件循环里直接同步 ``print(..., flush=True)`` 阻塞协程
+_LOG_QUEUE: queue.Queue[str] = queue.Queue(maxsize=4096)
+_LOG_THREAD_STARTED = False
+_LOG_THREAD_LOCK = threading.Lock()
+
+
+def _ensure_log_writer() -> None:
+    global _LOG_THREAD_STARTED
+    if _LOG_THREAD_STARTED:
+        return
+    with _LOG_THREAD_LOCK:
+        if _LOG_THREAD_STARTED:
+            return
+
+        def _worker() -> None:
+            while True:
+                line = _LOG_QUEUE.get()
+                try:
+                    print(line, flush=True)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, name="access-log-writer", daemon=True).start()
+        _LOG_THREAD_STARTED = True
+
+
+def _emit_access_log(line: str) -> None:
+    _ensure_log_writer()
+    try:
+        _LOG_QUEUE.put_nowait(line)
+    except queue.Full:
+        pass
 
 
 def _get_header(scope: dict[str, Any], name_lower: bytes) -> str | None:
@@ -86,7 +121,11 @@ class AuthGuardMiddleware:
         path = str(scope.get("path") or "")
         if auth.enabled and path.startswith("/api") and path not in PUBLIC_PATHS:
             api_key = _get_header(scope, _API_KEY_HEADER_BYTES)
-            device = await asyncio.to_thread(auth.verify, api_key)
+            # 先走纯内存快路径，命中 5 秒缓存时不派发线程池
+            verify_cached = getattr(auth, "verify_cached", None)
+            device = verify_cached(api_key) if callable(verify_cached) else None
+            if device is None:
+                device = await asyncio.to_thread(auth.verify, api_key)
             if device is None:
                 response = JSONResponse({"detail": "未授权：请先在 App 里配对设备"}, status_code=401)
                 await response(scope, receive, send)
@@ -127,7 +166,7 @@ class AccessLogMiddleware:
                 return
             logged = True
             elapsed = time.perf_counter() - started
-            print(f"[access] {method} {path} {status_code} {elapsed:.3f}s", flush=True)
+            _emit_access_log(f"[access] {method} {path} {status_code} {elapsed:.3f}s")
 
         async def send_wrapper(message: dict[str, Any]) -> None:
             nonlocal status_code

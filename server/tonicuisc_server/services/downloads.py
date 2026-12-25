@@ -391,8 +391,8 @@ class DownloadMixin:
         raise DownloadFailed("下载失败：音源未返回可用文件")
 
     def cached_file(self, item_id: str) -> Path | None:
-        """已经下载好的文件就返回路径，否则返回 None（不会再触发下载）。"""
-        song = self.get_song(item_id)
+        """已经下载好的文件就返回路径，否则返回 None（不会再触发下载或直链刷新）。"""
+        song = self.get_song(item_id, refresh_url=False)
         target = self.cache_path(song)
         if target.suffix.lower() not in AUDIO_SUFFIXES:
             return None
@@ -425,6 +425,78 @@ class DownloadMixin:
         except OSError:
             return None
         return (path, size) if size > 0 else None
+
+    def cached_info_batch(self, item_ids: list[str]) -> dict[str, Any]:
+        """批量查缓存状态（纯本地 + 单次 Redis pipeline，不触发任何网络刷新）。"""
+        cached: list[dict[str, Any]] = []
+        missing: list[str] = []
+        unknown: list[str] = []
+        if not item_ids:
+            return {"cached": cached, "missing": missing, "unknown": unknown}
+
+        # 1) 一次性扫描缓存目录，避免对 200 首逐个 stat
+        disk_files: dict[str, tuple[Path, int]] = {}
+        try:
+            if self.files_dir.exists():
+                for path in self.files_dir.iterdir():
+                    try:
+                        if not path.is_file() or path.suffix.lower() not in AUDIO_SUFFIXES:
+                            continue
+                        size = path.stat().st_size
+                        if size > 0:
+                            disk_files[path.stem] = (path, size)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+        # 2) 批量判定「服务端是否认识这首歌」（先查内存，其余用单次 Redis pipeline）
+        now = time.time()
+        known: dict[str, bool] = {}
+        need_redis: list[str] = []
+        with self._songs_lock:
+            for sid in item_ids:
+                public = resolve_song_id(sid)
+                entry = self._songs.get(public) or self._songs.get(sid)
+                if entry is not None and entry[1] >= now:
+                    known[sid] = True
+                else:
+                    need_redis.append(sid)
+
+        if need_redis:
+            storage = self.storage
+            client = getattr(storage, "client", None)
+            if client is not None and hasattr(storage, "_k"):
+                songs_key = storage._k("songs")
+                id_map_key = storage._k("song_ids")
+                pipe = client.pipeline(transaction=False)
+                for sid in need_redis:
+                    public = resolve_song_id(sid)
+                    pipe.hexists(songs_key, sid)
+                    pipe.hexists(songs_key, public)
+                    pipe.hexists(id_map_key, public)
+                results = pipe.execute()
+                for idx, sid in enumerate(need_redis):
+                    known[sid] = bool(results[3 * idx] or results[3 * idx + 1] or results[3 * idx + 2])
+            else:
+                for sid in need_redis:
+                    known[sid] = bool(storage.known_song(sid))
+
+        # 3) 归类：已知且本地有有效音频文件 → cached，否则 missing；不认识 → unknown
+        for sid in item_ids:
+            if not known.get(sid):
+                unknown.append(sid)
+                continue
+            public = resolve_song_id(sid)
+            hit = disk_files.get(public)
+            if hit is not None:
+                path, size = hit
+                if is_valid_audio_file(path):
+                    cached.append({"id": sid, "bytes": size, "ext": path.suffix.lstrip(".").lower()})
+                    continue
+            missing.append(sid)
+
+        return {"cached": cached, "missing": missing, "unknown": unknown}
 
     def cache_stats(self) -> dict[str, Any]:
         """缓存目录现状：整首数量、占用字节、上限。
@@ -602,7 +674,7 @@ class DownloadMixin:
 
     # ------------------------------------------------------------------ 歌词
     def lyric(self, item_id: str) -> str:
-        song = self.get_song(item_id)
+        song = self.get_song(item_id, refresh_url=False)
         text = clean(getattr(song, "lyric", None))  # 从 Redis 重建的对象可能没这个字段
         if text:
             return text
@@ -648,7 +720,7 @@ class DownloadMixin:
         / ``unknown``（这首歌服务端不认识）。
         """
         try:
-            song = self.get_song(item_id)
+            song = self.get_song(item_id, refresh_url=False)
         except SongNotFound:
             return "unknown"
         if self._migrate_legacy(song, self.cache_path(song)) is not None:

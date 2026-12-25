@@ -312,6 +312,8 @@ public struct LyricsTimeline: Sendable {
 
     public let rows: [LyricRow]
     public let offset: TimeInterval
+    /// 识别出的副歌 / 高潮起始位置（**播放器时间**，秒）；识别不到时为 nil。
+    public let chorusTime: TimeInterval?
     /// 每次构建一个新值，SwiftUI 的 `.task(id:)` 靠它判断「换歌了」。
     public let identity: UUID
 
@@ -319,9 +321,10 @@ public struct LyricsTimeline: Sendable {
 
     public var hasLines: Bool { rows.contains { !$0.isInterlude } }
 
-    public init(rows: [LyricRow], offset: TimeInterval) {
+    public init(rows: [LyricRow], offset: TimeInterval, chorusTime: TimeInterval? = nil) {
         self.rows = rows
         self.offset = offset
+        self.chorusTime = chorusTime
         self.identity = UUID()
     }
 
@@ -389,7 +392,82 @@ public struct LyricsTimeline: Sendable {
             }
         }
 
-        self.init(rows: rows, offset: lyrics.offset)
+        let chorus = Self.detectChorusTime(rows: rows, offset: lyrics.offset)
+        self.init(rows: rows, offset: lyrics.offset, chorusTime: chorus)
+    }
+
+    /// 从歌词重复段落里自动识别副歌起始时间（播放器时间，秒）。
+    ///
+    /// 流行歌的副歌通常是 2 句以上连续重复的段落（至少间隔 18 秒再次出现），
+    /// 且首次进入副歌落在整首歌 14% ~ 68% 的区间里；没有重复段落的歌返回 nil，不强行画假点。
+    private static func detectChorusTime(rows: [LyricRow], offset: TimeInterval) -> TimeInterval? {
+        let lines = rows.filter { !$0.isInterlude && !$0.isSecondaryVoice }
+        guard lines.count >= 6, let first = lines.first, let last = lines.last else { return nil }
+        let totalSpan = last.end - first.start
+        guard totalSpan >= 45 else { return nil }
+
+        let norms = lines.map { normalizeForChorus($0.plainText) }
+        let minStart = first.start + max(15, totalSpan * 0.14)
+        let maxStart = first.start + totalSpan * 0.68
+        let sweetStart = first.start + totalSpan * 0.22
+        let sweetEnd = first.start + totalSpan * 0.55
+
+        var bestScore = -1
+        var bestStart: TimeInterval?
+
+        for i in 0..<lines.count {
+            let start = lines[i].start
+            guard start >= minStart, start <= maxStart else { continue }
+            guard norms[i].count >= 3 else { continue }
+
+            var maxRun = 0
+            var repeatCount = 0
+            var lastRepeatTime = start
+
+            for j in (i + 1)..<lines.count {
+                guard lines[j].start - start >= 18 else { continue }
+                guard norms[j] == norms[i] else { continue }
+
+                var run = 1
+                while i + run < lines.count, j + run < lines.count,
+                      !norms[i + run].isEmpty,
+                      norms[i + run] == norms[j + run] {
+                    run += 1
+                }
+                if run > maxRun { maxRun = run }
+                if lines[j].start - lastRepeatTime >= 15 {
+                    repeatCount += 1
+                    lastRepeatTime = lines[j].start
+                }
+            }
+
+            // 至少 2 句连续重复（经典副歌块），或单句长钩子重复 3 次以上
+            guard maxRun >= 2 || (repeatCount >= 2 && norms[i].count >= 5) else { continue }
+
+            var score = maxRun * 10 + repeatCount * 4
+            if start >= sweetStart && start <= sweetEnd {
+                score += 6
+            }
+            // 同分保留更早出现的起点（即副歌第一句）
+            if score > bestScore {
+                bestScore = score
+                bestStart = start
+            }
+        }
+
+        guard let bestStart else { return nil }
+        return max(bestStart - offset, 0)
+    }
+
+    private static func normalizeForChorus(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 过滤制作信息行（如「词：xxx」「编曲：xxx」）
+        if trimmed.contains("：") || trimmed.contains(":") { return "" }
+        let filtered = trimmed.lowercased().unicodeScalars.filter { scalar in
+            !CharacterSet.whitespacesAndNewlines.contains(scalar)
+                && !CharacterSet.punctuationCharacters.contains(scalar)
+        }
+        return String(String.UnicodeScalarView(filtered))
     }
 
     // MARK: 时间换算

@@ -37,6 +37,7 @@ MANAGEMENT_COMMANDS = (
     "env",
     "caddy",
     "ddns",
+    "update-bins",
 )
 
 #: 需要参数的命令 → 用法串
@@ -49,6 +50,7 @@ _USAGE = {
     "env": "env [uisc|tuisc]        看 / 改当前环境",
     "caddy": "caddy [--download|--generate|--validate|--start|--status|--log]",
     "ddns": "ddns [set-key|check|run|install|status|remove]",
+    "update-bins": "update-bins [--check] [--force] [redis|caddy|lego ...]",
 }
 
 #: ``--help`` 用的命令清单：``(命令, 一句话说明)``。
@@ -72,6 +74,8 @@ COMMAND_HELP: tuple[tuple[str, str], ...] = (
     ("ddns [子命令]", "阿里云解析：set-key 填 AK、check 只读验证、run 立刻更新、"),
     ("", "        install 装定时任务（--only v6 只发 AAAA）、status、remove"),
     ("cert <域名或IP>", "生成**自签**证书（内网 HTTPS，浏览器会提示不受信任）"),
+    ("update-bins [选项]", "自动检查并把托管的 Redis / Caddy / lego 更新替换到最新官方版本"),
+    ("", "        （--check 只查不改，--force 强制重下；可指定组件名）"),
 )
 
 
@@ -520,6 +524,42 @@ def ddns_command(args: list[str]) -> int:
     return 2
 
 
+def update_bins_command(args: list[str]) -> int:
+    """自动获取最新版 Redis / Caddy / lego 并原地替换现有二进制。"""
+    from ..core import binaries
+
+    check_only = "--check" in args
+    force = "--force" in args
+    selected = [a.strip().lower() for a in args if not a.startswith("-")]
+    if selected:
+        invalid = [name for name in selected if name not in binaries.SUPPORTED_BINARIES]
+        if invalid:
+            print(f"未知组件：{', '.join(invalid)}（可选：{', '.join(binaries.SUPPORTED_BINARIES)}）")
+            return 2
+    targets = selected or list(binaries.SUPPORTED_BINARIES)
+
+    if check_only:
+        statuses = binaries.check_all(targets)
+        had_error = False
+        for item in statuses:
+            if item.error:
+                had_error = True
+                print(f"  {item.name:<8} 当前={item.installed or '未安装':<12} 检查失败：{item.error}")
+                continue
+            mark = "可更新" if item.needs_update else "最新"
+            print(f"  {item.name:<8} 当前={item.installed or '未安装':<12} 最新={item.latest:<12} [{mark}]")
+        return 1 if had_error else 0
+
+    results = binaries.update_all(targets, force=force)
+    failed = 0
+    for res in results:
+        tag = "已更新" if res.updated else ("失败" if "失败" in res.message else "跳过")
+        print(f"  {res.name:<8} [{tag}] {res.message}")
+        if tag == "失败":
+            failed += 1
+    return 1 if failed else 0
+
+
 def run_management_command(name: str, args: list[str]) -> int:
     """跑一条管理命令并返回退出码（自己管 Storage 与托管 Redis 的生命周期）。"""
     if name not in MANAGEMENT_COMMANDS:
@@ -540,6 +580,8 @@ def run_management_command(name: str, args: list[str]) -> int:
         return caddy_command(args)
     if name == "ddns":
         return ddns_command(args)
+    if name == "update-bins":
+        return update_bins_command(args)
 
     from ..storage import Storage, redis_runtime
 
