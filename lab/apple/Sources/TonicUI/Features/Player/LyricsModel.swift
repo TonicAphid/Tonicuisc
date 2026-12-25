@@ -48,6 +48,17 @@ final class LyricsModel {
         }
     }
 
+    /// 后台预取队列下一首歌的歌词落盘，切歌时实现 0ms 秒开。
+    func prefetch(songID: String) {
+        guard self.songID != songID else { return }
+        Task { [api, cache] in
+            if await cache.load(for: songID) != nil { return }
+            if let lyrics = try? await api.lyrics(for: songID), lyrics.ready, !lyrics.lines.isEmpty {
+                await cache.save(lyrics, for: songID)
+            }
+        }
+    }
+
     /// 换服务器时调用：旧地址上的歌词、轮询任务都作废。
     func reset() {
         task?.cancel()
@@ -94,8 +105,9 @@ final class LyricsModel {
         do {
             var lyrics = try await api.lyrics(for: songID)
             var attempts = 0
-            while !lyrics.ready && attempts < 10 {
-                try? await Task.sleep(for: .seconds(2))
+            // 服务端首次请求已做 1.5s 短等；若仍未就绪改用 0.7s 快速轮询，不再白等 2 秒
+            while !lyrics.ready && attempts < 14 {
+                try? await Task.sleep(for: .milliseconds(700))
                 guard !Task.isCancelled else { return }
                 lyrics = try await api.lyrics(for: songID)
                 attempts += 1

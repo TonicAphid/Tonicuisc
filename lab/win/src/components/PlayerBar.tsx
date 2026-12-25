@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
   ArrowRepeat1Regular,
   ArrowRepeatAllRegular,
   ArrowRightRegular,
   ArrowShuffleRegular,
+  ChevronUpRegular,
+  HeartFilled,
+  HeartRegular,
   MusicNote2Regular,
   NextRegular,
   PauseRegular,
@@ -16,8 +19,11 @@ import {
 } from '@fluentui/react-icons';
 import { formatTime } from '../lib/format';
 import type { PlaybackMode } from '../types';
+import { useLibraryStore } from '../stores/library';
 import { MAX_VOLUME, usePlayerStore } from '../stores/player';
+import { useSessionStore } from '../stores/session';
 import { toast } from '../stores/toast';
+import PlayerScrubber from './PlayerScrubber';
 
 export const MODE_META: Record<PlaybackMode, { label: string; icon: ReactNode }> = {
   sequential: { label: '顺序播放', icon: <ArrowRightRegular /> },
@@ -32,7 +38,9 @@ export default function PlayerBar() {
   const current = usePlayerStore((state) => state.current);
   const playing = usePlayerStore((state) => state.playing);
   const elapsed = usePlayerStore((state) => state.elapsed);
+  const buffered = usePlayerStore((state) => state.buffered);
   const duration = usePlayerStore((state) => state.duration);
+  const chorusTime = usePlayerStore((state) => state.chorusTime);
   const volume = usePlayerStore((state) => state.volume);
   const mode = usePlayerStore((state) => state.mode);
   const paneOpen = usePlayerStore((state) => state.paneOpen);
@@ -44,18 +52,17 @@ export default function PlayerBar() {
   const setMode = usePlayerStore((state) => state.setMode);
   const togglePane = usePlayerStore((state) => state.togglePane);
 
-  const [drag, setDrag] = useState<number | null>(null);
+  const authenticated = useSessionStore((state) => state.authenticated);
+  const openLogin = useSessionStore((state) => state.openLogin);
+  const likeIds = useLibraryStore((state) => state.likeIds);
+  const toggleLike = useLibraryStore((state) => state.toggleLike);
+
   const [volumeDrag, setVolumeDrag] = useState<number | null>(null);
 
-  useEffect(() => {
-    setDrag(null);
-  }, [current?.id]);
-
   const total = duration || current?.duration_s || 0;
-  const shown = drag ?? elapsed;
-  const progress = total > 0 ? Math.min(100, Math.max(0, (shown / total) * 100)) : 0;
   const shownVolume = volumeDrag ?? volume;
   const modeMeta = MODE_META[mode];
+  const isLiked = current ? likeIds.includes(current.id) : false;
 
   const cycleMode = () => {
     const index = MODE_ORDER.indexOf(mode);
@@ -66,21 +73,40 @@ export default function PlayerBar() {
 
   return (
     <footer className="player-bar">
-      <div
-        className="player-track"
-        style={{ cursor: current ? 'pointer' : 'default' }}
-        onClick={() => {
-          if (current && !paneOpen) togglePane();
-        }}
-        title={current ? '打开歌词与队列' : '还没有播放歌曲'}
-      >
-        <div className="player-cover">
-          {current?.cover_url ? <img src={current.cover_url} alt="" /> : <MusicNote2Regular />}
+      <div className="player-left">
+        <div
+          className="player-track"
+          style={{ cursor: current ? 'pointer' : 'default' }}
+          onClick={() => {
+            if (current && !paneOpen) togglePane();
+          }}
+          title={current ? '展开全屏歌词与播放页' : '还没有播放歌曲'}
+        >
+          <div className="player-cover">
+            {current?.cover_url ? <img src={current.cover_url} alt="" /> : <MusicNote2Regular />}
+            {current ? (
+              <span className="player-cover__hover" aria-hidden="true">
+                <ChevronUpRegular />
+              </span>
+            ) : null}
+          </div>
+          <div className="player-titles">
+            <div className="player-title">{current?.name ?? '未在播放'}</div>
+            <div className="player-artist">{current?.singers ?? '从推荐或搜索里挑一首歌'}</div>
+          </div>
         </div>
-        <div className="player-titles">
-          <div className="player-title">{current?.name ?? '未在播放'}</div>
-          <div className="player-artist">{current?.singers ?? '从推荐或搜索里挑一首歌'}</div>
-        </div>
+        {current ? (
+          <button
+            className={`control-button ${isLiked ? 'is-liked' : ''}`}
+            onClick={() => {
+              if (!authenticated) openLogin();
+              else void toggleLike(current);
+            }}
+            title={isLiked ? '取消喜欢' : '喜欢'}
+          >
+            {isLiked ? <HeartFilled /> : <HeartRegular />}
+          </button>
+        ) : null}
       </div>
 
       <div className="player-center">
@@ -101,36 +127,14 @@ export default function PlayerBar() {
           </button>
         </div>
         <div className="progress-row">
-          <span className="time">{formatTime(shown)}</span>
-          <input
-            className="range"
-            type="range"
-            min={0}
-            max={total || 0}
-            step={0.1}
-            value={Math.min(shown, total || 0)}
+          <span className="time">{formatTime(elapsed)}</span>
+          <PlayerScrubber
+            elapsed={elapsed}
+            buffered={buffered}
+            duration={total}
+            chorusTime={chorusTime}
             disabled={!current}
-            style={{ '--fill': `${progress}%` } as CSSProperties}
-            aria-label="播放进度"
-            onChange={(event) => setDrag(Number(event.target.value))}
-            onPointerUp={() => {
-              if (drag !== null) {
-                seek(drag);
-                setDrag(null);
-              }
-            }}
-            onKeyUp={() => {
-              if (drag !== null) {
-                seek(drag);
-                setDrag(null);
-              }
-            }}
-            onBlur={() => {
-              if (drag !== null) {
-                seek(drag);
-                setDrag(null);
-              }
-            }}
+            onSeek={seek}
           />
           <span className="time">{formatTime(total)}</span>
         </div>
@@ -170,8 +174,7 @@ export default function PlayerBar() {
           <button
             className={`control-button ${paneOpen ? 'active' : ''}`}
             onClick={togglePane}
-            title={paneOpen ? '收起歌词与队列' : '展开歌词与队列'}
-            style={paneOpen ? { color: 'var(--accent)' } : undefined}
+            title={paneOpen ? '收起播放页' : '展开歌词与队列'}
           >
             <TextBulletListRegular />
           </button>

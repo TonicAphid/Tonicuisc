@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,10 +15,12 @@ use tower_http::cors::CorsLayer;
 use crate::{AppState, CachedDirect};
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
-/// 服务端「有整首」的判定结果缓存：命中久一点，未命中短一点。
 const SERVER_HIT_TTL: Duration = Duration::from_secs(300);
 const SERVER_MISS_TTL: Duration = Duration::from_secs(30);
+const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_API_BODY: usize = 16 * 1024 * 1024;
+/// 本地缓存单次 Range 响应上限（4 MB）：避免 `<audio>` 发 `bytes=0-` 时一次性把整首 50MB 无损读进内存。
+const MAX_LOCAL_RANGE_CHUNK: u64 = 4 * 1024 * 1024;
 const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -64,8 +67,6 @@ async fn snapshot(state: &AppState) -> (String, String) {
     (config.base_url.clone(), config.api_key.clone())
 }
 
-/// 拼 `{base}/{kind}/{id}`。基地址以 `/` 结尾时 `push` 会多留一个空段，
-/// 所以先 `pop_if_empty`，否则上游收到的是 `/api/url//...`。
 fn endpoint(base: &str, kind: &str, id: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(&format!("{}/{kind}/", base.trim_end_matches('/'))).ok()?;
     url.path_segments_mut()
@@ -86,10 +87,6 @@ fn api_key_headers(key: &str) -> HeaderMap {
     headers
 }
 
-/// 服务端本地有没有整首（`HEAD /api/cache/{id}`，只拿状态码，不拉数据）。
-///
-/// 结果记在内存里，避免 `<audio>` 每次 Range 请求都打一次 HEAD；
-/// 命中 5 分钟、未命中 30 秒——刚 POST 补过就能很快用上。
 async fn server_cached(state: &AppState, id: &str) -> bool {
     if let Ok(cache) = state.server_cache.lock() {
         if let Some((at, hit)) = cache.get(id) {
@@ -107,7 +104,7 @@ async fn server_cached(state: &AppState, id: &str) -> bool {
     let Some(url) = endpoint(&base, "api/cache", id) else {
         return false;
     };
-    let mut builder = state.http.head(url).timeout(Duration::from_secs(8));
+    let mut builder = state.http.head(url).timeout(Duration::from_secs(6));
     if !key.is_empty() {
         builder = builder.header("X-API-Key", key);
     }
@@ -117,15 +114,14 @@ async fn server_cached(state: &AppState, id: &str) -> bool {
     );
 
     if let Ok(mut cache) = state.server_cache.lock() {
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            cache.clear();
+        }
         cache.insert(id.to_string(), (Instant::now(), hit));
     }
     hit
 }
 
-/// 让服务端也存一份（后台跑，不挡播放）。
-///
-/// 202 排队 / 200 已有 / 409 正在中转 / 404 不认识，都算正常答案，
-/// 所以只对 200 记成「已命中」，其余不写缓存表。
 fn spawn_warm_server_cache(state: &Arc<AppState>, id: &str) {
     let state = state.clone();
     let id = id.to_string();
@@ -144,6 +140,9 @@ fn spawn_warm_server_cache(state: &Arc<AppState>, id: &str) {
         if let Ok(response) = builder.send().await {
             if response.status() == StatusCode::OK {
                 if let Ok(mut cache) = state.server_cache.lock() {
+                    if cache.len() >= MAX_CACHE_ENTRIES {
+                        cache.clear();
+                    }
                     cache.insert(id, (Instant::now(), true));
                 }
             }
@@ -160,7 +159,7 @@ async fn health(State(shared): State<Shared>, Path(token): Path<String>) -> Resp
     if base.is_empty() {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "还没有配置服务器地址");
     }
-    let url = format!("{}/health", base.trim_end_matches('/'));
+    let url = format!("{}/api/health", base.trim_end_matches('/'));
     match shared
         .state
         .http
@@ -248,12 +247,11 @@ async fn forward_buffered(response: reqwest::Response) -> Response {
     (status, headers, bytes).into_response()
 }
 
-// ------------------------------------------------------------------ 音频缓存
+// ------------------------------------------------------------------ 音频缓存（零全盘读 Range）
 
 const KNOWN_EXTS: [&str; 6] = ["mp3", "m4a", "flac", "aac", "wav", "ogg"];
 const MIN_CACHE_BYTES: u64 = 64 * 1024;
 
-/// 缓存文件名带扩展名（决定 Content-Type），但查的时候不知道是哪一种，挨个试。
 fn find_cached(id: &str) -> Option<(std::path::PathBuf, String)> {
     for ext in KNOWN_EXTS {
         let path = crate::cache::path_for(id, ext);
@@ -279,7 +277,6 @@ fn header_value(text: &str) -> HeaderValue {
     HeaderValue::from_str(text).unwrap_or(HeaderValue::from_static("0"))
 }
 
-/// 只认单区间：`bytes=0-` 和 `bytes=a-b`，够 `<audio>` 拖动用了。
 fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
     let spec = value.trim().strip_prefix("bytes=")?;
     let (start, end) = spec.split_once('-')?;
@@ -288,7 +285,7 @@ fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
         return None;
     }
     let end = match end.trim() {
-        "" => total - 1,
+        "" => (start + MAX_LOCAL_RANGE_CHUNK - 1).min(total - 1),
         text => text.parse::<u64>().ok()?.min(total - 1),
     };
     if end < start {
@@ -297,36 +294,58 @@ fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+/// 按 Range 直接 `seek` 读取目标区间，不再把整首 50MB 无损文件全读进内存。
 async fn serve_cached(path: &std::path::Path, ext: &str, range: Option<&str>) -> Response {
     let owned = path.to_path_buf();
-    let data = match tokio::task::spawn_blocking(move || std::fs::read(owned)).await {
-        Ok(Ok(bytes)) => bytes,
+    let range_owned = range.map(str::to_string);
+    let read_result = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, Option<(u64, u64)>, Vec<u8>)> {
+        let mut file = std::fs::File::open(&owned)?;
+        let total = file.metadata()?.len();
+        if total == 0 {
+            return Ok((0, None, Vec::new()));
+        }
+        if let Some((start, end)) = range_owned.as_deref().and_then(|v| parse_range(v, total)) {
+            let len = (end - start + 1) as usize;
+            file.seek(SeekFrom::Start(start))?;
+            let mut buf = vec![0u8; len];
+            let mut read = 0usize;
+            while read < len {
+                let n = file.read(&mut buf[read..])?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
+            }
+            buf.truncate(read);
+            let actual_end = start + (read as u64).saturating_sub(1);
+            return Ok((total, Some((start, actual_end)), buf));
+        }
+        let mut buf = Vec::with_capacity(total as usize);
+        file.read_to_end(&mut buf)?;
+        Ok((total, None, buf))
+    })
+    .await;
+
+    let (total, span, bytes) = match read_result {
+        Ok(Ok(data)) if data.0 > 0 => data,
         _ => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取缓存失败"),
     };
-    let total = data.len() as u64;
-    if total == 0 {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "缓存文件为空");
-    }
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(ext)));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-    if let Some((start, end)) = range.and_then(|value| parse_range(value, total)) {
+    if let Some((start, end)) = span {
         headers.insert(
             header::CONTENT_RANGE,
-            header_value(&format!("bytes {}-{}/{}", start, end, total)),
+            header_value(&format!("bytes {start}-{end}/{total}")),
         );
-        headers.insert(
-            header::CONTENT_LENGTH,
-            header_value(&(end - start + 1).to_string()),
-        );
-        let body = Body::from(data[start as usize..=end as usize].to_vec());
-        return (StatusCode::PARTIAL_CONTENT, headers, body).into_response();
+        headers.insert(header::CONTENT_LENGTH, header_value(&bytes.len().to_string()));
+        return (StatusCode::PARTIAL_CONTENT, headers, Body::from(bytes)).into_response();
     }
 
     headers.insert(header::CONTENT_LENGTH, header_value(&total.to_string()));
-    (StatusCode::OK, headers, Body::from(data)).into_response()
+    (StatusCode::OK, headers, Body::from(bytes)).into_response()
 }
 
 fn spawn_prefetch(
@@ -353,7 +372,6 @@ fn spawn_prefetch(
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
         {
-            // 音源偶尔 200 返回一张错误页，别把它当音频存下来
             if mime.starts_with("text/") {
                 return;
             }
@@ -371,6 +389,7 @@ fn spawn_prefetch(
 }
 
 // ------------------------------------------------------------------ 音频代理
+/// 播放来源优先级（与 Apple 端对齐）：本机缓存 → CDN 直链 → 服务端 `/api/cache` → 服务端中转。
 async fn audio_proxy(
     State(shared): State<Shared>,
     Path((token, id)): Path<(String, String)>,
@@ -379,9 +398,7 @@ async fn audio_proxy(
     if !authorized(&shared, &token) {
         return forbid();
     }
-    // 裁掉通配捕获可能带的前导 `/`，后续拼 URL 时还要避开末尾斜杠造成的双斜杠。
     let id = id.trim_start_matches('/').to_string();
-    // `<audio>` 每次都会带 Range（首次是 bytes=0-），必须原样透传才能拖动进度。
     let range = request_headers
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
@@ -392,31 +409,14 @@ async fn audio_proxy(
         (config.cache_enabled, config.cache_limit_mb)
     };
 
-    // 命中本机缓存就直接发文件：不用解析直链，断网也能听
+    // 1) 本机磁盘缓存（秒播，离线可用，按 Range seek 读取）
     if cache_enabled {
         if let Some((path, ext)) = find_cached(&id) {
             return serve_cached(&path, &ext, range.as_deref()).await;
         }
     }
 
-    // 再看服务端：自己的服务器（上传带宽够），命中就直接发它存好的整首，
-    // 不用解析直链，也不怕 CDN 链接过期。这里不看缓存开关——读的是已有文件，不额外占带宽。
-    if server_cached(&shared.state, &id).await {
-        let (base, key) = snapshot(&shared.state).await;
-        if let Some(url) = endpoint(&base, "api/cache", &id) {
-            let headers = api_key_headers(&key);
-            if let Ok(response) =
-                send_follow(&shared.state.http, url.as_str(), &headers, range.as_deref()).await
-            {
-                if response.status().is_success() {
-                    // 服务端已经在发文件了，本机不再下一份，免得同一首歌走两遍出口
-                    return forward_audio(response);
-                }
-            }
-            // 刚好被淘汰 / 服务端暂时不可用 → 继续走直链
-        }
-    }
-
+    // 2) CDN 直链优先（起播最快、不占自家服务器出口带宽）
     if let Some(info) = direct_info(&shared.state, &id).await {
         if !info.url.is_empty() {
             let mut headers = HeaderMap::new();
@@ -445,8 +445,6 @@ async fn audio_proxy(
             };
             match send_follow(&shared.state.http, &info.url, &headers, range.as_deref()).await {
                 Ok(response) if response.status().is_success() => {
-                    // 播放照常流式转发，缓存另开一个请求悄悄存——只对直链做，
-                    // 走中转的话是服务器那 3M 出口，再下一份纯属浪费
                     if cache_enabled {
                         spawn_prefetch(
                             shared.state.http.clone(),
@@ -456,22 +454,39 @@ async fn audio_proxy(
                             id.clone(),
                             cache_limit_mb,
                         );
-                        // 顺手让服务端也存一份：换设备（手机端 / 另一台电脑）下次直接走 /api/cache
                         spawn_warm_server_cache(&shared.state, &id);
                     }
                     return forward_audio(response);
                 }
                 _ => {
-                    // 直连失败（链接过期 / 那台 CDN 不认这台机器）→ 回退服务器中转
+                    // 直链失败：清掉直链缓存并回退到服务端缓存 / 中转
+                    if let Ok(mut cache) = shared.state.direct_cache.lock() {
+                        cache.remove(&id);
+                    }
                 }
             }
         }
     }
 
+    // 3) 服务端缓存兜底（CDN 失效或被拦截时）
+    if server_cached(&shared.state, &id).await {
+        let (base, key) = snapshot(&shared.state).await;
+        if let Some(url) = endpoint(&base, "api/cache", &id) {
+            let headers = api_key_headers(&key);
+            if let Ok(response) =
+                send_follow(&shared.state.http, url.as_str(), &headers, range.as_deref()).await
+            {
+                if response.status().is_success() {
+                    return forward_audio(response);
+                }
+            }
+        }
+    }
+
+    // 4) 最终回退：服务端中转
     relay(&shared.state, &id, range.as_deref()).await
 }
 
-/// 解析并缓存 CDN 直链；解析不出来就返回 `None`，由上层回退中转。
 async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
     {
         let cache = state.direct_cache.lock().ok()?;
@@ -488,7 +503,7 @@ async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
     }
     let url = endpoint(&base, "api/url", id)?;
 
-    let mut builder = state.http.get(url).timeout(Duration::from_secs(25));
+    let mut builder = state.http.get(url).timeout(Duration::from_secs(20));
     if !key.is_empty() {
         builder = builder.header("X-API-Key", key);
     }
@@ -502,6 +517,9 @@ async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
     }
 
     if let Ok(mut cache) = state.direct_cache.lock() {
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            cache.clear();
+        }
         cache.insert(
             id.to_string(),
             CachedDirect {
@@ -513,7 +531,6 @@ async fn direct_info(state: &AppState, id: &str) -> Option<DirectInfo> {
     Some(info)
 }
 
-/// 回退：让服务端自己中转（`?relay=1` 跳过 302，避免来回跳同一个坏直链）。
 async fn relay(state: &AppState, id: &str, range: Option<&str>) -> Response {
     let (base, key) = snapshot(state).await;
     if base.is_empty() {
@@ -525,14 +542,12 @@ async fn relay(state: &AppState, id: &str, range: Option<&str>) -> Response {
     url.query_pairs_mut().append_pair("relay", "1");
 
     let headers = api_key_headers(&key);
-
     match send_follow(&state.http, url.as_str(), &headers, range).await {
         Ok(response) => forward_audio(response),
         Err(error) => json_error(StatusCode::BAD_GATEWAY, format!("音频中转失败：{error}")),
     }
 }
 
-/// 手动跟随 3xx：保留调用方给的头（Referer / Cookie / Range）。
 async fn send_follow(
     client: &reqwest::Client,
     start: &str,
@@ -561,7 +576,6 @@ async fn send_follow(
     Err("重定向次数过多".to_string())
 }
 
-/// 流式转发音频：保留 200/206、Content-Range 等，body 不落内存。
 fn forward_audio(response: reqwest::Response) -> Response {
     let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut headers = HeaderMap::new();

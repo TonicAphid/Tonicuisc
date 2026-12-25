@@ -9,6 +9,7 @@ import {
 } from '@fluentui/react-icons';
 import { invoke } from '@tauri-apps/api/core';
 import { dateTime, formatBytes } from '../lib/format';
+import { clearLyricsCache } from '../lib/lyricsCache';
 import type { PlaybackMode } from '../types';
 import { useLibraryStore } from '../stores/library';
 import { useSessionStore } from '../stores/session';
@@ -107,7 +108,8 @@ export default function SettingsPage() {
 
   const clearCache = async () => {
     await invoke('clear_audio_cache').catch(() => {});
-    toast('缓存已清空', 'success');
+    await clearLyricsCache();
+    toast('音频与歌词缓存已清空', 'success');
     await refreshCache();
   };
 

@@ -182,3 +182,29 @@ pub async fn clear_audio_cache() -> Result<(), String> {
         Err(error) => Err(error.to_string()),
     }
 }
+
+// ------------------------------------------------------------------ 歌词缓存
+
+#[tauri::command]
+pub async fn load_cached_lyric(id: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || cache::load_lyric(&id))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+pub async fn save_cached_lyric(id: String, json: String) -> Result<(), String> {
+    match tokio::task::spawn_blocking(move || cache::save_lyric(&id, &json)).await {
+        Ok(result) => result,
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn clear_lyrics_cache() -> Result<(), String> {
+    match tokio::task::spawn_blocking(cache::clear_lyrics).await {
+        Ok(result) => result,
+        Err(error) => Err(error.to_string()),
+    }
+}

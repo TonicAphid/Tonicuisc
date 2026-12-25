@@ -12,6 +12,16 @@ export class ApiError extends Error {
   }
 }
 
+/// 判断是否为主动取消的请求（切歌/切页/重搜时静默忽略，不弹报错）。
+export function isAbortError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  if (error instanceof Error && (error.name === 'AbortError' || /abort|cancel/i.test(error.message))) {
+    return true;
+  }
+  return false;
+}
+
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 

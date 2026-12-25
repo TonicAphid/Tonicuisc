@@ -1,7 +1,8 @@
 import { create } from 'zustand';
-import { api } from '../lib/api';
+import { api, isAbortError } from '../lib/api';
 import { audioUrl } from '../lib/gateway';
-import { parseEnhanced, parseLrc } from '../lib/lyrics';
+import { buildTimeline, detectChorusTime, parseEnhanced, parseLrc } from '../lib/lyrics';
+import { loadCachedLyric, saveCachedLyric } from '../lib/lyricsCache';
 import type { EnhancedLyric, LyricLine, PlaybackMode, Song } from '../types';
 import { useSessionStore } from './session';
 import { toast } from './toast';
@@ -45,6 +46,7 @@ interface PlayerState {
   current: Song | null;
   playing: boolean;
   elapsed: number;
+  buffered: number;
   duration: number;
   volume: number;
   mode: PlaybackMode;
@@ -52,8 +54,9 @@ interface PlayerState {
   lyrics: LyricLine[];
   lyricsEnhanced: boolean;
   lyricsLoading: boolean;
-  /// 服务端给的整首歌词偏移（秒），播放时间 + offset = 歌词时间。
   lyricsOffset: number;
+  /// 副歌起始时间（秒），用于在进度条上画标记点。
+  chorusTime: number | null;
 
   play: (song: Song, queue: Song[]) => void;
   playAll: (queue: Song[]) => void;
@@ -73,6 +76,7 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   current: null,
   playing: false,
   elapsed: 0,
+  buffered: 0,
   duration: 0,
   volume: savedVolume(),
   mode: savedMode(),
@@ -81,6 +85,7 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   lyricsEnhanced: false,
   lyricsLoading: false,
   lyricsOffset: 0,
+  chorusTime: null,
 
   play(song, queue) {
     const index = Math.max(queue.findIndex((item) => item.id === song.id), 0);
@@ -96,7 +101,9 @@ export const usePlayerStore = create<PlayerState>()((set, get) => ({
   toggle() {
     if (!get().current) return;
     if (audio.paused) {
-      audio.play().catch((error: Error) => toast(`播放失败：${error.message}`, 'error'));
+      audio.play().catch((error: Error) => {
+        if (!isAbortError(error)) toast(`播放失败：${error.message}`, 'error');
+      });
     } else {
       audio.pause();
     }
@@ -196,6 +203,20 @@ function reportHistory(song: Song): void {
   api.post('/api/library/history', { song_id: song.id }).catch(() => {});
 }
 
+function applyLyrics(lines: LyricLine[], enhanced: boolean, offsetSeconds: number): void {
+  const duration = usePlayerStore.getState().duration;
+  const rows = buildTimeline(lines);
+  const rawChorus = detectChorusTime(rows, duration);
+  const chorusTime = rawChorus !== null ? Math.max(rawChorus - offsetSeconds, 0) : null;
+  usePlayerStore.setState({
+    lyrics: lines,
+    lyricsEnhanced: enhanced,
+    lyricsLoading: false,
+    lyricsOffset: offsetSeconds,
+    chorusTime,
+  });
+}
+
 function loadSong(song: Song, queue: Song[], index: number, autoplay: boolean): void {
   flushListen();
   lastTime = 0;
@@ -207,11 +228,13 @@ function loadSong(song: Song, queue: Song[], index: number, autoplay: boolean): 
     index,
     current: song,
     elapsed: 0,
+    buffered: 0,
     duration: song.duration_s || 0,
     lyrics: [],
     lyricsEnhanced: false,
     lyricsLoading: true,
     lyricsOffset: 0,
+    chorusTime: null,
   });
 
   audio.src = audioUrl(song.id);
@@ -219,6 +242,7 @@ function loadSong(song: Song, queue: Song[], index: number, autoplay: boolean): 
   audio.load();
   if (autoplay) {
     audio.play().catch((error: Error) => {
+      if (isAbortError(error)) return;
       usePlayerStore.setState({ playing: false });
       toast(`播放失败：${error.message}`, 'error');
     });
@@ -227,6 +251,24 @@ function loadSong(song: Song, queue: Song[], index: number, autoplay: boolean): 
   reportHistory(song);
   updateMediaSession(song);
   void loadLyrics(song.id);
+  // 后台预取队列下一首的歌词，切歌直接 0ms 秒出
+  if (index + 1 < queue.length) {
+    void prefetchLyric(queue[index + 1].id);
+  }
+}
+
+async function prefetchLyric(songId: string): Promise<void> {
+  if (await loadCachedLyric(songId)) return;
+  try {
+    const payload = await api.get<EnhancedLyric>(`/api/lyric/${encodeURIComponent(songId)}`, {
+      query: { format: 'enhanced' },
+    });
+    if (payload.ready && (payload.lines?.length ?? 0) > 0) {
+      void saveCachedLyric(songId, payload);
+    }
+  } catch {
+    // 预取失败静默忽略
+  }
 }
 
 function updateMediaSession(song: Song): void {
@@ -242,48 +284,84 @@ function updateMediaSession(song: Song): void {
       artwork,
     });
   } catch {
-    // Media Session 在部分 WebView2 版本上不可用，忽略即可
+    // 部分 WebView2 版本不支持 MediaSession
   }
 }
 
+/// 歌词秒开策略：
+/// 1) 先查本机内存 + 磁盘缓存（0ms，离线可用）；
+/// 2) 立刻请求 `?format=enhanced`（服务端命中 Redis 约 10ms，不再白等 2 秒）；
+/// 3) 仅当服务端返回 `ready: false` 时才按 2 秒间隔轮询，期间用纯文本 LRC 垫底。
 async function loadLyrics(songId: string): Promise<void> {
   const token = lyricsToken;
 
-  try {
-    const text = await api.text(`/api/lyric/${encodeURIComponent(songId)}`);
-    if (token !== lyricsToken) return;
-    const lines = parseLrc(text);
-    if (lines.length > 0) {
-      usePlayerStore.setState({ lyrics: lines, lyricsLoading: false });
+  const cached = await loadCachedLyric(songId);
+  if (token !== lyricsToken) return;
+  if (cached) {
+    const parsed = parseEnhanced(cached);
+    if (parsed.length > 0) {
+      applyLyrics(parsed, true, (cached.offset_ms ?? 0) / 1000);
+      return;
     }
-  } catch {
-    // 没有纯文本歌词时继续等 enhanced
   }
 
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    await new Promise((resolve) => window.setTimeout(resolve, 2000));
-    if (token !== lyricsToken) return;
+  let plainLoaded = false;
+  const loadPlainFallback = async () => {
+    if (plainLoaded) return;
+    plainLoaded = true;
+    try {
+      const text = await api.text(`/api/lyric/${encodeURIComponent(songId)}`);
+      if (token !== lyricsToken) return;
+      const lines = parseLrc(text);
+      if (lines.length > 0 && !usePlayerStore.getState().lyricsEnhanced) {
+        applyLyrics(lines, false, 0);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (attempt > 0) {
+      if (attempt === 1) void loadPlainFallback();
+      await new Promise((resolve) => window.setTimeout(resolve, 800));
+      if (token !== lyricsToken) return;
+    }
     try {
       const payload = await api.get<EnhancedLyric>(`/api/lyric/${encodeURIComponent(songId)}`, {
         query: { format: 'enhanced' },
       });
       if (token !== lyricsToken) return;
       if (payload.ready && (payload.lines?.length ?? 0) > 0) {
-        usePlayerStore.setState({
-          lyrics: parseEnhanced(payload),
-          lyricsEnhanced: true,
-          lyricsLoading: false,
-          lyricsOffset: (payload.offset_ms ?? 0) / 1000,
-        });
-        return;
+        const parsed = parseEnhanced(payload);
+        if (parsed.length > 0) {
+          applyLyrics(parsed, true, (payload.offset_ms ?? 0) / 1000);
+          void saveCachedLyric(songId, payload);
+          return;
+        }
       }
     } catch {
-      // 服务端还在准备，继续轮询
+      if (attempt === 0) void loadPlainFallback();
     }
   }
 
   if (token === lyricsToken) {
     usePlayerStore.setState({ lyricsLoading: false });
+  }
+}
+
+function readBufferedEnd(): number {
+  try {
+    if (audio.buffered.length === 0) return 0;
+    const current = audio.currentTime || 0;
+    for (let i = 0; i < audio.buffered.length; i += 1) {
+      if (audio.buffered.start(i) <= current + 1 && audio.buffered.end(i) >= current) {
+        return audio.buffered.end(i);
+      }
+    }
+    return audio.buffered.end(audio.buffered.length - 1);
+  } catch {
+    return 0;
   }
 }
 
@@ -307,8 +385,13 @@ export function initPlayer(): void {
     lastTime = time;
     usePlayerStore.setState({
       elapsed: time,
+      buffered: readBufferedEnd(),
       duration: Number.isFinite(audio.duration) ? audio.duration : usePlayerStore.getState().duration,
     });
+  });
+
+  audio.addEventListener('progress', () => {
+    usePlayerStore.setState({ buffered: readBufferedEnd() });
   });
 
   audio.addEventListener('playing', () => {
@@ -331,8 +414,9 @@ export function initPlayer(): void {
   });
 
   audio.addEventListener('error', () => {
+    if (!audio.src) return;
     consecutiveErrors += 1;
-    toast('这首歌播放失败，换一首试试', 'error');
+    toast('这首歌播放失败，正在尝试下一首', 'error');
     if (consecutiveErrors < 3) {
       window.setTimeout(() => {
         if (usePlayerStore.getState().current) {
@@ -366,7 +450,7 @@ export function initPlayer(): void {
       try {
         navigator.mediaSession.setActionHandler(action, handler);
       } catch {
-        // 不支持的 action 直接跳过
+        // ignore
       }
     }
   }

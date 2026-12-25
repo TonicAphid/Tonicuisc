@@ -83,18 +83,20 @@ def test_enhanced_lyric_two_phase(app_env) -> None:
     headers = {"X-API-Key": key}
     url = "/api/lyric/KuwoMusicClient:test-1?format=enhanced"
 
+    # 短等模式：快速返回的 provider 首包直接返回 ready: True（不再让客户端白等轮询）
     first = client.get(url, headers=headers)
     assert first.status_code == 200
-    assert first.json() == {"format": "enhanced", "ready": False}
-
-    assert _wait_for(lambda: service.storage.load_lyrics("KuwoMusicClient:test-1") is not None)
-    second = client.get(url, headers=headers)
-
-    body = second.json()
+    body = first.json()
     assert body["ready"] is True
     assert body["provider"] == "fake"
     assert body["lines"][0]["text"] == "你好"
     assert body["lines"][0]["words"][0] == {"s": 0, "e": 400, "t": "你"}
+
+    # 缓存已落盘，二次请求直接命中
+    assert _wait_for(lambda: service.storage.load_lyrics("KuwoMusicClient:test-1") is not None)
+    second = client.get(url, headers=headers)
+    assert second.status_code == 200
+    assert second.json()["ready"] is True
 
 
 def test_enhanced_lyric_requires_existing_song(app_env) -> None:

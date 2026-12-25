@@ -56,14 +56,21 @@ class KugouProvider:
         if not title:
             return None
 
-        found = self._search_song(title, artists, duration)
-        if found is None:
-            return None
-        file_hash, matched_title, matched_artists, matched_duration = found
-
-        candidate = self._find_krc(file_hash, matched_title, matched_artists, matched_duration)
+        # 优先直搜 krcs.kugou.com/search（省掉一次 song_search_v2 往返，快 ~300-600ms）；
+        # 没找到高置信度候选时再回退 song_search_v2 → FileHash 精确查找。
+        matched_title, matched_artists = title, artists
+        candidate = self._find_krc_direct(title, artists, duration)
         if candidate is None:
-            return None
+            found = self._search_song(title, artists, duration)
+            if found is None:
+                return None
+            file_hash, matched_title, matched_artists, matched_duration = found
+            candidate = self._find_krc(file_hash, matched_title, matched_artists, matched_duration)
+            if candidate is None:
+                return None
+        else:
+            matched_title = clean_text(str(candidate.get("song") or title)) or title
+            matched_artists = clean_text(str(candidate.get("singer") or artists)) or artists
 
         raw = self._download(candidate["id"], candidate["accesskey"])
         if raw is None:
@@ -126,6 +133,49 @@ class KugouProvider:
             cand_duration,
         )
 
+    def _find_krc_direct(
+        self, title: str, artists: str, duration: float | None
+    ) -> dict[str, Any] | None:
+        """直接用关键词 + 时长向 krcs.kugou.com/search 找 KRC，省去 song_search_v2 一跳。"""
+        keyword = f"{artists} - {title}".strip(" -") if artists else title
+        try:
+            payload = self._get_json(
+                KRC_SEARCH_URL,
+                {
+                    "ver": 1,
+                    "man": "yes",
+                    "client": "mobi",
+                    "keyword": keyword,
+                    "duration": int((duration or 0) * 1000),
+                    "hash": "",
+                },
+            )
+        except Exception:
+            return None
+        candidates = payload.get("candidates") or []
+        best: tuple[float, dict[str, Any]] | None = None
+        for item in candidates:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("accesskey"):
+                continue
+            cand_title = clean_text(str(item.get("song") or ""))
+            cand_artists = clean_text(str(item.get("singer") or ""))
+            cand_duration = duration_seconds(item.get("duration"))
+            if duration and cand_duration and abs(duration - cand_duration) > 8:
+                continue
+            value = score(
+                title=title,
+                artists=artists,
+                duration_s=duration,
+                cand_title=cand_title,
+                cand_artists=cand_artists,
+                cand_duration_s=cand_duration,
+            )
+            if best is None or value > best[0]:
+                best = (value, item)
+        if best is None or best[0] < self.min_score:
+            return None
+        return best[1]
+
     def _find_krc(
         self, file_hash: str, title: str, artists: str, duration: float | None
     ) -> dict[str, Any] | None:
@@ -136,7 +186,7 @@ class KugouProvider:
                 "man": "yes",
                 "client": "mobi",
                 "keyword": "",
-                "duration": int(duration or 0),
+                "duration": int((duration or 0) * 1000),
                 "hash": file_hash,
             },
         )

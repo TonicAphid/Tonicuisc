@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AddRegular,
   ChevronRightRegular,
+  CloudArrowDownRegular,
   FolderRegular,
   HeartRegular,
   HistoryRegular,
@@ -15,6 +16,7 @@ import type { Playlist } from '../types';
 import { useLibraryStore } from '../stores/library';
 import { useSessionStore } from '../stores/session';
 import CreatePlaylistDialog from '../components/CreatePlaylistDialog';
+import ImportPlaylistDialog from '../components/ImportPlaylistDialog';
 import { EmptyState, ErrorState } from '../components/StateViews';
 
 export default function LibraryPage() {
@@ -28,6 +30,7 @@ export default function LibraryPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const loadPlaylists = useCallback(async () => {
     if (!useSessionStore.getState().authenticated) {
@@ -108,7 +111,10 @@ export default function LibraryPage() {
                 {playlists.length > 0 ? `${playlists.length} 个` : ''}
               </span>
               <div className="section-actions">
-                <button className="btn small" onClick={() => setCreateOpen(true)}>
+                <button className="btn small" onClick={() => setImportOpen(true)}>
+                  <CloudArrowDownRegular /> 导入 QQ 歌单
+                </button>
+                <button className="btn small primary" onClick={() => setCreateOpen(true)}>
                   <AddRegular /> 新建歌单
                 </button>
               </div>
@@ -141,7 +147,7 @@ export default function LibraryPage() {
                     onClick={() => navigate(`/playlists/${encodeURIComponent(playlist.id)}`)}
                   >
                     <span className="playlist-cover">
-                      <FolderRegular />
+                      {playlist.cover ? <img src={playlist.cover} alt="" /> : <FolderRegular />}
                     </span>
                     <span className="playlist-info">
                       <span className="playlist-name">
@@ -165,6 +171,11 @@ export default function LibraryPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         onCreated={() => void loadPlaylists()}
+      />
+      <ImportPlaylistDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={() => void loadPlaylists()}
       />
     </div>
   );

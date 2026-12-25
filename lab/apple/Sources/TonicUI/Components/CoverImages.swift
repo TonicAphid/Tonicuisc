@@ -29,6 +29,17 @@ enum CoverImages {
         return cache
     }()
 
+    private final class PaletteEntry {
+        let colors: [Color]
+        init(_ colors: [Color]) { self.colors = colors }
+    }
+
+    private static let paletteCache: NSCache<NSURL, PaletteEntry> = {
+        let cache = NSCache<NSURL, PaletteEntry>()
+        cache.countLimit = 200
+        return cache
+    }()
+
     static func cached(_ url: URL?) -> Image? {
         guard let url else { return nil }
         return cache.object(forKey: url as NSURL)?.image
@@ -52,7 +63,80 @@ enum CoverImages {
 
     /// 清空磁盘缓存（设置页「清除缓存」用得上）。
     static func clearDisk() async {
+        paletteCache.removeAllObjects()
         await Disk.shared.clear()
+    }
+
+    /// 从封面提取 3×3（9 点）流体配色，供播放页 `MeshGradient` 动态背景使用。
+    static func palette(for url: URL) async -> [Color]? {
+        if let hit = paletteCache.object(forKey: url as NSURL) {
+            return hit.colors
+        }
+        let data: Data?
+        if let cached = await Disk.shared.data(for: url) {
+            data = cached
+        } else if let (fetched, _) = try? await URLSessionProvider.shared.data(from: url) {
+            await Disk.shared.store(fetched, for: url)
+            data = fetched
+        } else {
+            data = nil
+        }
+        guard let data, let colors = extractMeshPalette(from: data), colors.count == 9 else {
+            return nil
+        }
+        paletteCache.setObject(PaletteEntry(colors), forKey: url as NSURL)
+        return colors
+    }
+
+    private static func extractMeshPalette(from data: Data) -> [Color]? {
+        #if os(macOS)
+        guard let nsImage = NSImage(data: data),
+              let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        #else
+        guard let uiImage = UIImage(data: data),
+              let cgImage = uiImage.cgImage else {
+            return nil
+        }
+        #endif
+
+        let width = 3
+        let height = 3
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var out: [Color] = []
+        out.reserveCapacity(9)
+        for i in 0..<9 {
+            let r = Double(pixels[i * 4]) / 255.0
+            let g = Double(pixels[i * 4 + 1]) / 255.0
+            let b = Double(pixels[i * 4 + 2]) / 255.0
+            // 适度提饱和、压暗上限，避免过白封面盖住白色歌词
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let luma = 0.299 * r + 0.587 * g + 0.114 * b
+            let boost = (maxC - minC) > 0.05 ? 1.28 : 1.0
+            let clampScale = luma > 0.62 ? (0.62 / luma) : 1.0
+            let sr = min(max((luma + (r - luma) * boost) * clampScale, 0.05), 0.78)
+            let sg = min(max((luma + (g - luma) * boost) * clampScale, 0.05), 0.78)
+            let sb = min(max((luma + (b - luma) * boost) * clampScale, 0.05), 0.78)
+            out.append(Color(red: sr, green: sg, blue: sb))
+        }
+        return out
     }
 
     // MARK: - 磁盘

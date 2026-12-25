@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
@@ -46,6 +47,27 @@ class LyricService:
         self._schedule(item_id, song)
         return dict(NOT_READY)
 
+    async def enhanced_async(
+        self, item_id: str, song: Any, *, wait_seconds: float = 1.5
+    ) -> dict[str, Any]:
+        """异步短等版：未命中缓存时最多等 ``wait_seconds`` 秒后台任务完成，直接首包返回。
+
+        绝大多数 KRC 在 0.3~0.9 秒内就能拉完解析好，短等一次即可彻底省掉客户端 2 秒轮询空等；
+        超时则返回 ``ready: false``，后台任务继续跑完并落 Redis。
+        """
+        cached = await asyncio.to_thread(self.storage.load_lyrics, item_id)
+        if cached is not None:
+            return dict(NOT_READY) if cached.get("empty") else cached
+        future = self._schedule(item_id, song)
+        if wait_seconds > 0:
+            try:
+                payload = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), timeout=wait_seconds)
+                if isinstance(payload, dict) and payload.get("lines"):
+                    return payload
+            except (asyncio.TimeoutError, Exception):
+                pass
+        return dict(NOT_READY)
+
     def prepare(self, item_id: str, song: Any) -> dict[str, Any]:
         """同步抓一次（测试 / 预热用），成功返回结构化结果。"""
         payload = self._fetch(item_id, song)
@@ -59,15 +81,16 @@ class LyricService:
             return sum(1 for future in self._inflight.values() if not future.done())
 
     # ------------------------------------------------------------------ 内部
-    def _schedule(self, item_id: str, song: Any) -> None:
+    def _schedule(self, item_id: str, song: Any) -> Future[Any]:
         canonical = resolve_song_id(item_id)
         with self._lock:
             running = self._inflight.get(canonical)
             if running is not None and not running.done():
-                return
+                return running
             future = self._pool.submit(self._fetch, canonical, song)
             self._inflight[canonical] = future
         future.add_done_callback(lambda _: self._forget(canonical))
+        return future
 
     def _forget(self, item_id: str) -> None:
         with self._lock:

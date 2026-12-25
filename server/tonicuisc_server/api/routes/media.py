@@ -80,7 +80,7 @@ async def lyric(item_id: str, fmt: str = Query("text", alias="format")):
             song = await asyncio.to_thread(service.get_song, item_id, refresh_url=False)
         except SongNotFound:
             raise HTTPException(status_code=404, detail="歌曲不存在或已过期，请重新搜索")
-        return await asyncio.to_thread(service.lyrics.enhanced, item_id, song)
+        return await service.lyrics.enhanced_async(item_id, song)
     try:
         text = await asyncio.to_thread(get_service().lyric, item_id)
         return PlainTextResponse(text, media_type="text/plain; charset=utf-8")

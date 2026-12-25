@@ -52,6 +52,11 @@ struct NowPlayingView: View {
         .task(id: session.player.current?.id) {
             if let id = session.player.current?.id {
                 session.lyrics.load(songID: id)
+                // 预取队列下一首的歌词，切歌直接 0ms 秒出
+                let queue = session.player.queue.items
+                if let idx = queue.firstIndex(where: { $0.id == id }), idx + 1 < queue.count {
+                    session.lyrics.prefetch(songID: queue[idx + 1].id)
+                }
             }
         }
     }

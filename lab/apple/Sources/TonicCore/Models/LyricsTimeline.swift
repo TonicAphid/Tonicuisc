@@ -265,6 +265,8 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
     public let hasWordTiming: Bool
     /// 是否为同时间戳对唱 / 和声中的副声部行（与前一行同时开唱），渲染层可做右对齐区分。
     public let isSecondaryVoice: Bool
+    /// 是否为独立的括号背景和声行（如 `(Ooh yeah)` / `（和声…）`），渲染为更精致的小号副行。
+    public let isBackgroundVocal: Bool
 
     public var isInterlude: Bool { kind == .interlude }
 
@@ -287,7 +289,8 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         translation: String,
         tokens: [LyricToken],
         hasWordTiming: Bool = true,
-        isSecondaryVoice: Bool = false
+        isSecondaryVoice: Bool = false,
+        isBackgroundVocal: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -297,6 +300,7 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         self.tokens = tokens
         self.hasWordTiming = hasWordTiming
         self.isSecondaryVoice = isSecondaryVoice
+        self.isBackgroundVocal = isBackgroundVocal
     }
 }
 
@@ -366,21 +370,26 @@ public struct LyricsTimeline: Sendable {
         var lastLineStart: TimeInterval?
 
         for (index, line) in sorted.enumerated() {
+            let credit = Self.isMetadataCreditLine(line.text)
             let isSecondary: Bool
-            if let prevStart = lastLineStart,
+            if !credit,
+               line.startTime >= 1.0,
+               let prevStart = lastLineStart,
                abs(line.startTime - prevStart) <= Self.simultaneousThreshold {
                 isSecondary = true
             } else {
                 isSecondary = false
-                lastLineStart = line.startTime
+                lastLineStart = credit ? nil : line.startTime
             }
 
+            let bgVocal = !credit && Self.isBackgroundVocalLine(line.text)
             rows.append(LyricRow(
                 id: rows.count, kind: .line,
                 start: line.startTime, end: line.effectiveEnd,
                 translation: line.translation, tokens: line.tokens(),
                 hasWordTiming: line.hasRealWordTiming,
-                isSecondaryVoice: isSecondary
+                isSecondaryVoice: isSecondary,
+                isBackgroundVocal: bgVocal
             ))
 
             if index + 1 < sorted.count {
@@ -394,6 +403,34 @@ public struct LyricsTimeline: Sendable {
 
         let chorus = Self.detectChorusTime(rows: rows, offset: lyrics.offset)
         self.init(rows: rows, offset: lyrics.offset, chorusTime: chorus)
+    }
+
+    /// 识别开头的作词/作曲/编曲/制作人等制作信息行：这些行常共用 00:00 或相近时间戳，
+    /// 不应被误判为「同时间戳对唱副声部」而右对齐。
+    private static func isMetadataCreditLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard let colonRange = trimmed.range(of: "：") ?? trimmed.range(of: ":") else {
+            return false
+        }
+        let prefix = trimmed[..<colonRange.lowerBound].lowercased()
+        let keywords = [
+            "词", "曲", "编曲", "制作", "和声", "混音", "母带", "录音", "出品", "监制", "发行",
+            "统筹", "策划", "文案", "设计", "封面", "宣传", "推广", "版权", "吉他", "贝斯", "钢琴",
+            "弦乐", "鼓", "笛", "箫", "琵琶", "古筝", "二胡", "配唱", "人声", "op", "sp",
+            "lyricist", "composer", "arranger", "producer", "mixer", "mastering", "vocal",
+            "backing", "guitar", "bass", "drum", "piano", "string", "recording", "studio",
+        ]
+        return keywords.contains { prefix.contains($0) }
+    }
+
+    /// 识别独立的括号背景和声行（如 `(Ooh yeah)` / `（和声）`）。
+    private static func isBackgroundVocalLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 else { return false }
+        let isASCIIParen = trimmed.hasPrefix("(") && trimmed.hasSuffix(")")
+        let isCJKParen = trimmed.hasPrefix("（") && trimmed.hasSuffix("）")
+        return isASCIIParen || isCJKParen
     }
 
     /// 从歌词重复段落里自动识别副歌起始时间（播放器时间，秒）。

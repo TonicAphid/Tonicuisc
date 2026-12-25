@@ -110,6 +110,9 @@ pub fn run() {
             commands::set_cache_enabled,
             commands::set_cache_limit,
             commands::clear_audio_cache,
+            commands::load_cached_lyric,
+            commands::save_cached_lyric,
+            commands::clear_lyrics_cache,
         ])
         .run(tauri::generate_context!())
         .expect("Tonicuisc 启动失败");

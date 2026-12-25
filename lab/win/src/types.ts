@@ -68,6 +68,7 @@ export interface Playlist {
   id: string;
   name: string;
   description: string;
+  cover?: string;
   owner: string;
   public: boolean;
   mine: boolean;
@@ -75,6 +76,19 @@ export interface Playlist {
   created_at?: number | null;
   updated_at?: number | null;
   items?: Song[];
+}
+
+export interface ImportJob {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | string;
+  source_name?: string;
+  playlist_id?: string | null;
+  playlist_name?: string;
+  total: number;
+  done: number;
+  matched: number;
+  missed: number;
+  error?: string | null;
 }
 
 export interface HeatmapDay {

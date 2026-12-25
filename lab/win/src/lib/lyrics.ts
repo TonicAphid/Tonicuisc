@@ -69,6 +69,7 @@ export interface LyricRow {
   end: number;
   translation: string;
   tokens: LyricToken[];
+  isBackgroundVocal?: boolean;
 }
 
 interface RawPiece {
@@ -247,6 +248,12 @@ export function buildTimeline(lines: LyricLine[]): LyricRow[] {
   const first = sorted[0];
   if (first && first.start >= 3) addInterlude(0, first.start);
 
+function isBackgroundVocalLine(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 3) return false;
+  return (trimmed.startsWith('(') && trimmed.endsWith(')')) || (trimmed.startsWith('（') && trimmed.endsWith('）'));
+}
+
   sorted.forEach((line, index) => {
     const end = effectiveEnd(line);
     rows.push({
@@ -256,6 +263,7 @@ export function buildTimeline(lines: LyricLine[]): LyricRow[] {
       end,
       translation: line.translation ?? '',
       tokens: tokenize(line),
+      isBackgroundVocal: isBackgroundVocalLine(line.text),
     });
 
     const next = sorted[index + 1];
@@ -280,4 +288,49 @@ export function rowIndexAt(rows: LyricRow[], time: number): number {
     }
   }
   return result;
+}
+
+function normalizeLyricLine(row: LyricRow): string {
+  const joined = row.tokens.map((t) => t.text).join('');
+  return joined.replace(/[\s\p{P}]+/gu, '').toLowerCase();
+}
+
+/// 识别副歌起始时间（秒）：找首次连续重复 >= 2 行、且不在前奏/尾奏的段落起点，
+/// 供进度条渲染副歌标记点（与 Apple 端 `LyricsTimeline.chorusTime` 逻辑对齐）。
+export function detectChorusTime(rows: LyricRow[], duration = 0): number | null {
+  const lines = rows
+    .filter((row) => row.kind === 'line')
+    .map((row) => ({ start: row.start, norm: normalizeLyricLine(row) }))
+    .filter((item) => item.norm.length >= 2);
+
+  if (lines.length < 6) return null;
+
+  const songEnd = duration > 0 ? duration : (rows[rows.length - 1]?.end ?? 0);
+  const minStart = Math.max(15, songEnd * 0.12);
+  const maxStart = songEnd > 0 ? songEnd * 0.78 : Number.POSITIVE_INFINITY;
+
+  // 找连续两行组成的 bigram 在整首歌里重复出现的首次位置
+  const seen = new Map<string, number[]>();
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const key = `${lines[i].norm}|${lines[i + 1].norm}`;
+    const list = seen.get(key);
+    if (list) list.push(i);
+    else seen.set(key, [i]);
+  }
+
+  let bestStart: number | null = null;
+  for (const positions of seen.values()) {
+    if (positions.length < 2) continue;
+    // 两次出现至少隔 4 行，排除同一段内相邻叠句
+    const first = positions[0];
+    const hasFarRepeat = positions.some((pos) => pos - first >= 4);
+    if (!hasFarRepeat) continue;
+    const t = lines[first].start;
+    if (t < minStart || t > maxStart) continue;
+    if (bestStart === null || t < bestStart) {
+      bestStart = t;
+    }
+  }
+
+  return bestStart;
 }

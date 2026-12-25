@@ -296,7 +296,7 @@ function LyricRowView({ row, relative, isActive, browsing, staggered, offset, on
 
   return (
     <div
-      className={`lyric-row ${isActive ? 'is-active' : ''}`}
+      className={`lyric-row ${isActive ? 'is-active' : ''} ${row.isBackgroundVocal ? 'lyric-row--bg-vocal' : ''}`}
       style={{
         transform: `scale(${scale})`,
         opacity,
@@ -368,11 +368,11 @@ function Token({ token, progress }: { token: LyricToken; progress: number }) {
   const eased = p * p * (3 - 2 * p);
   const lift = -2.5 * eased;
 
-  // 羽化边缘的从左到右揭开：两端都不会残留半透明。
-  const feather = 0.35;
-  const edge = p * (1 + feather);
-  const solid = Math.min(Math.max(edge - feather, 0), 1);
-  const clear = Math.min(Math.max(edge, 0), 1);
+  // 对称窄羽化：以真实进度 p 为中心，拉长音紧咬人声不超前。
+  const feather = 0.24;
+  const half = feather * 0.5;
+  const solid = Math.min(Math.max(p - half, 0), 1);
+  const clear = Math.min(Math.max(p + half, 0), 1);
   const mask = `linear-gradient(90deg, #000 ${solid * 100}%, transparent ${clear * 100}%)`;
 
   return (

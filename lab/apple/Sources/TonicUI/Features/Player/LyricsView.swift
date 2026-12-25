@@ -16,13 +16,13 @@ import AppKit
 /// 按下时的底色（Apple Music 的圆角高亮）也有地方画。
 /// `LyricRowView`、`LyricRowMetrics`、`LyricsScroller` 三处必须用同一组数，否则量出来的高度和画出来的对不上。
 private enum LyricsLayout {
-    static let padH: CGFloat = 12
-    /// 有译文的行保留较宽松上下内边距；纯单语行（如纯中文歌）适度留白，避免行间看着过密。
-    static let padVWithTranslation: CGFloat = 15
-    static let padVSingleLanguage: CGFloat = 11
-    /// 行与行之间额外的缝隙（内边距已经占了 2 × padV；相比旧版每行间距整体拉开 16pt）。
-    static let gapWithTranslation: CGFloat = 14
-    static let gapSingleLanguage: CGFloat = 10
+    static let padH: CGFloat = 10
+    /// 有译文的行保留较宽松上下内边距；纯单语行适度留白，避免行间看着过密。
+    static let padVWithTranslation: CGFloat = 13
+    static let padVSingleLanguage: CGFloat = 10
+    /// 行与行之间额外的缝隙。
+    static let gapWithTranslation: CGFloat = 11
+    static let gapSingleLanguage: CGFloat = 9
 
     static func padV(for row: LyricRow) -> CGFloat {
         if row.isInterlude { return 8 }
@@ -33,12 +33,23 @@ private enum LyricsLayout {
         if row.isInterlude { return 4 }
         return row.translation.isEmpty ? gapSingleLanguage : gapWithTranslation
     }
-    /// 正文字号与译文字号（LyricRowView 与 LyricRowMetrics 共享）。
-    static let fontSize: CGFloat = 32
-    static let translationFontSize: CGFloat = 19
+    /// 正文字号、字距与译文字号（LyricRowView 与 LyricRowMetrics 共享，保证测量高度完全一致）。
+    /// 27.5pt + -0.3pt 字距让常见 12~14 字中文长句在 iPhone 上尽量单行完整呈现，避免末尾落单折行。
+    static let fontSize: CGFloat = 27.5
+    static let bgVocalFontSize: CGFloat = 20
+    static let fontTracking: CGFloat = -0.3
+    static let translationFontSize: CGFloat = 17
+
+    static func fontSize(for row: LyricRow) -> CGFloat {
+        row.isBackgroundVocal ? bgVocalFontSize : fontSize
+    }
+
+    static func fontWeight(for row: LyricRow) -> Font.Weight {
+        row.isBackgroundVocal ? .semibold : .bold
+    }
     /// 逐字布局单词间距与折行行距（留出上浮空间，避免折行上下撞字）。
-    static let wordSpaceWidth: CGFloat = 8
-    static let wordLineSpacing: CGFloat = 8
+    static let wordSpaceWidth: CGFloat = 6
+    static let wordLineSpacing: CGFloat = 6
     /// 底部额外可滚留白，防止最后几行被右下角悬浮玻璃按钮遮挡。
     static let bottomScrollPadding: CGFloat = 110
 }
@@ -560,15 +571,16 @@ struct LyricsScroller: View {
             return
         }
 
-        // 只有极快说唱（两句间隔 < 0.45 秒）或跨度 > 5 行时才退化成整块平滑滚动；
+        // 快歌（两句间隔 < 0.85s）不再退化成生硬的整块平移，而是切换成更紧凑利落的 Q 弹波浪；
+        // 仅跨度 > 6 行或减弱动态效果时才走整块弹簧平滑滚动。
         let rows = timeline.rows
         let lastActive = active.max() ?? new
         let untilNextLine: TimeInterval = {
             guard rows.indices.contains(lastActive), lastActive + 1 < rows.count else { return .infinity }
             return rows[lastActive + 1].start - rows[new].start
         }()
-        let hasRoomForWave = untilNextLine >= 0.45
-        let stepped = !reduceMotion && hasRoomForWave && new != old && abs(new - old) <= 5
+        let fastTempo = untilNextLine < 0.85
+        let stepped = !reduceMotion && new != old && abs(new - old) <= 6
         staggered = stepped
         armStaggerReset()
         currentIndex = index
@@ -582,6 +594,7 @@ struct LyricsScroller: View {
             newIndex: new,
             visibleRowIDs: visible,
             stepped: stepped,
+            fast: fastTempo,
             reduceMotion: reduceMotion,
             resetBrowse: true
         )
@@ -748,10 +761,8 @@ struct LyricsScroller: View {
             ? nearestRowIndex(to: motion.scrollPosition, tops: tops)
             : (currentIndex ?? row.id)
 
-        // 离得近的跳转带「一行接一行」的波浪；跳太远（> 6 行）直接瞬移，
-        // 让几十行一起飞过屏幕反而更晕。上一段动画还在走时也整块走，保证绝不再叠。
+        // 点选任意歌词都走流畅弹簧落位（不再大跨度生硬瞬移，同时限制最大视觉飞行距离防眩晕）。
         let distance = abs(row.id - oldRef)
-        let farJump = distance > 12
         let stepped = !reduceMotion && distance <= 6 && distance > 0
         staggered = stepped
         armStaggerReset()
@@ -768,8 +779,7 @@ struct LyricsScroller: View {
         activeIndices = group
 
         let targetPos = tops[anchorID]
-        if farJump {
-            // 瞬移：顺手把浏览偏移和未走完的动画一起清掉，落点就是被点的那一行
+        if reduceMotion {
             motion.reset(to: targetPos)
         } else {
             let visible = visibleRowIDs(tops: tops, toPos: targetPos)
@@ -779,15 +789,15 @@ struct LyricsScroller: View {
                 newIndex: anchorID,
                 visibleRowIDs: visible,
                 stepped: stepped,
-                reduceMotion: reduceMotion,
-                // 点选是「直接去这一句」，浏览时留下的拖动偏移必须一起收回来，
-                // 不然动画结束后整页还偏着（看上去就是点完「往下跳」了一截）。
+                fast: distance > 3,
+                reduceMotion: false,
+                duration: distance > 6 ? 0.46 : LyricsMotionEngine.moveDuration,
+                maxLag: max(viewportHeight * 0.95, 420),
                 resetBrowse: true
             )
         }
-        // 只需要极小的 10ms 余量避免 1/600s 舍入落到上一行尾部（且已有 seekLock 兜底）；
-        // 以前多送 50ms 会让刚跳过去的第一拍字提前一点。
-        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset + 0.01, 0))
+        // 直接跳到该句精确起点（已有 seekLock 兜底，不再人为多加提前量）
+        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset, 0))
     }
 
     @ViewBuilder
@@ -807,9 +817,9 @@ struct LyricsScroller: View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.08),
-                .init(color: .black, location: 0.80),
-                .init(color: .black.opacity(0.55), location: 0.93),
+                .init(color: .black, location: 0.09),
+                .init(color: .black, location: 0.72),
+                .init(color: .black.opacity(0.45), location: 0.88),
                 .init(color: .clear, location: 1.0)
             ],
             startPoint: .top,
@@ -879,16 +889,16 @@ private final class LyricsMotionEngine {
 
     // MARK: 手感参数（只改这里）
 
-    /// 一次换行，单行弹簧从起步到落稳的时长（秒；前 0.35s 完成主体位移，尾部柔和收刹）。
-    nonisolated static let moveDuration: Double = 0.56
-    /// 领头行（刚唱完的行）先往上走之后，新当前行跟上的间隔（55ms）。
-    static let leadStep: Double = 0.055
-    /// 下面每一行依次跟上的时间差（62ms），节奏利落不拖泥带水。
-    static let waveStep: Double = 0.062
+    /// 一次换行，单行弹簧从起步到落稳的时长（秒）。
+    nonisolated static let moveDuration: Double = 0.52
+    /// 领头行先往上走之后，新当前行跟上的间隔（38ms，衔接更连贯）。
+    static let leadStep: Double = 0.038
+    /// 下面每一行依次跟上的时间差（44ms），形成流畅连贯的波浪。
+    static let waveStep: Double = 0.044
     /// 波浪最多排到第几行；再往下的行并入末档一起走。
     static let waveMaxRank: Int = 8
-    /// 每往后一行，弹簧时长略微放柔，做出 Apple Music 的手风琴层次。
-    static let waveRankDuration: Double = 0.018
+    /// 每往后一行，弹簧时长略微放柔，做出 Apple Music 的手风琴弹性层次。
+    static let waveRankDuration: Double = 0.014
 
     init() {
         now = Self.clock
@@ -943,8 +953,10 @@ private final class LyricsMotionEngine {
         newIndex: Int,
         visibleRowIDs: [Int],
         stepped: Bool,
+        fast: Bool = false,
         reduceMotion: Bool = false,
         duration: Double = LyricsMotionEngine.moveDuration,
+        maxLag: CGFloat? = nil,
         resetBrowse: Bool = false
     ) {
         now = Self.clock
@@ -953,18 +965,23 @@ private final class LyricsMotionEngine {
         next.reserveCapacity(visibleRowIDs.count)
 
         let movingForward = newIndex >= oldIndex
-        // 往前播时：刚唱完的 oldIndex 先干脆拉上去（rank 0），新当前行晚 55ms 跟上（rank 1），
-        // 下面各行每行顺延 62ms 依次上来；往回跳时反过来，下面先让位、上面依次落下来。
         let origin = max(oldIndex, 0)
+        // 快歌缩短级联间隔和弹簧时长，保留 Q 弹波浪感而不滞后
+        let delayScale = fast ? 0.55 : 1.0
+        let baseDuration = fast ? min(duration, 0.44) : duration
+
         for rowID in visibleRowIDs {
             let current = scroll(for: rowID)
-            let lag = current - target
+            var lag = current - target
+            if let cap = maxLag, abs(lag) > cap {
+                lag = lag > 0 ? cap : -cap
+            }
             let rank = movingForward ? max(rowID - origin, 0) : max(origin - rowID, 0)
             let clampedRank = min(rank, Self.waveMaxRank)
-            let delay = stepped ? Self.cascadeDelay(forRank: clampedRank) : 0
+            let delay = stepped ? Self.cascadeDelay(forRank: clampedRank) * delayScale : 0
             let rowDuration = stepped
-                ? duration + Double(clampedRank) * Self.waveRankDuration
-                : (reduceMotion ? 0.25 : duration * 0.85)
+                ? baseDuration + Double(clampedRank) * Self.waveRankDuration * delayScale
+                : (reduceMotion ? 0.24 : baseDuration)
             next[rowID] = RowLag(
                 lag: lag,
                 delay: delay,
@@ -1092,18 +1109,17 @@ private final class LyricsMotionEngine {
 
     // MARK: - 缓动（解析阻尼弹簧，干脆起步 + Apple Music 轻微弹性落位，零数值漂移）
 
-    /// 归一化欠阻尼弹簧（ζ = 0.82, ω = 9.2）：起步干脆利落不拖泥带水，
-    /// 到位时带约 1% 的柔和弹性缓冲，且由时间直接解析求值，永远不会积分漂移。
+    /// 归一化欠阻尼弹簧（ζ = 0.68, ω = 10.6）：起步干脆、到位带约 5% 的 Q 弹回弹缓冲，
+    /// 由时间直接解析求值，永远不会积分漂移，也不受系统减弱动态效果影响。
     private static func springEase(_ progress: Double) -> Double {
         let t = min(max(progress, 0), 1)
         if t <= 0 { return 0 }
         if t >= 1 { return 1 }
-        let zeta = 0.82
-        let omega = 9.2
+        let zeta = 0.68
+        let omega = 10.6
         let wd = omega * sqrt(1 - zeta * zeta)
         let decay = exp(-zeta * omega * t)
         let raw = 1 - decay * (cos(wd * t) + (zeta / sqrt(1 - zeta * zeta)) * sin(wd * t))
-        // 归一化确保 t = 1 时精确等于 1
         let endDecay = exp(-zeta * omega)
         let endRaw = 1 - endDecay * (cos(wd) + (zeta / sqrt(1 - zeta * zeta)) * sin(wd))
         return raw / endRaw
@@ -1406,11 +1422,11 @@ private struct LyricRowView: View {
                 .scaleEffect(scale, anchor: scaleAnchor)
                 .opacity(rowOpacity)
                 .blur(radius: blurRadius)
-                // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine.springEase (ζ=0.82) 同节拍的弹簧曲线
+                // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine (ζ=0.68) 同节拍的 Q 弹曲线
                 .animation(
                     reduceMotion
                         ? .easeOut(duration: 0.22)
-                        : .spring(response: 0.46, dampingFraction: 0.84).delay(cascadeDelay),
+                        : .spring(response: 0.44, dampingFraction: 0.72).delay(cascadeDelay),
                     value: relative
                 )
                 .animation(.easeOut(duration: 0.28), value: isBrowsing)
@@ -1458,16 +1474,17 @@ private struct LyricRowView: View {
                                 )
                             }
                         }
-                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                        .font(.system(size: LyricsLayout.fontSize(for: row), weight: LyricsLayout.fontWeight(for: row)))
+                        .tracking(LyricsLayout.fontTracking)
                     }
                 } else {
                     // 普通 LRC（无真实逐字时间）：直接用系统原生 Text 整行柔和点亮。
-                    // 不对 shadow radius 做逐帧弹簧动画（避免两行大字每帧重栅格化高斯阴影掉帧）。
                     Text(row.plainText)
-                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                        .font(.system(size: LyricsLayout.fontSize(for: row), weight: LyricsLayout.fontWeight(for: row)))
+                        .tracking(LyricsLayout.fontTracking)
                         .multilineTextAlignment(textAlignment)
                         .lineSpacing(LyricsLayout.wordLineSpacing)
-                        .foregroundStyle(Color.white.opacity(isCurrent ? 1.0 : 0.34))
+                        .foregroundStyle(Color.white.opacity(isCurrent ? 1.0 : 0.50))
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
@@ -1475,7 +1492,7 @@ private struct LyricRowView: View {
                     Text(row.translation)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
-                        .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.72 : 0.4))
+                        .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.78 : 0.48))
                         .animation(.easeOut(duration: 0.35), value: isCurrent)
                 }
             }
@@ -1487,29 +1504,29 @@ private struct LyricRowView: View {
     private var scale: CGFloat {
         if row.isInterlude { return isCurrent ? 1 : 0.5 }
         if isCurrent { return 1.0 }
-        if isBrowsing { return 0.96 }
-        return 0.93
+        if isBrowsing { return 0.97 }
+        return 0.95
     }
 
     private var rowOpacity: Double {
         if row.isInterlude { return isCurrent ? 1 : 0 }
         if isCurrent { return row.isSecondaryVoice ? 0.94 : 1 }
-        if isBrowsing { return 0.9 }
-        // Apple Music：已唱过的行更快淡出让位，下面待唱的行保持柔和渐隐层次
+        if isBrowsing { return 0.92 }
+        // Apple Music：避免「文字 0.32 × 整行 0.34 = 0.11」双重叠暗导致发灰看不清，
+        // 保持通透的半透明白层次。
         if relative < 0 {
-            return relative == -1 ? 0.42 : 0.20
+            return relative == -1 ? 0.48 : 0.26
         }
-        return max(0.34, 0.82 - 0.10 * Double(relative - 1))
+        return max(0.46, 0.88 - 0.08 * Double(relative - 1))
     }
 
     private var blurRadius: CGFloat {
         if row.isInterlude || isCurrent || isBrowsing || reduceMotion { return 0 }
         let dist = abs(relative)
-        // 模糊只做「远景」提示，不能压到看不清字：上限 3.2 / 2.4
         if relative < 0 {
-            return min(1.0 + 0.7 * CGFloat(dist - 1), 3.2)
+            return min(0.8 + 0.65 * CGFloat(dist - 1), 2.6)
         }
-        return min(0.6 + 0.45 * CGFloat(dist - 1), 2.4)
+        return min(0.5 + 0.45 * CGFloat(dist - 1), 2.2)
     }
 
     private var cascadeDelay: Double {
@@ -1569,10 +1586,12 @@ private struct LyricRowMetrics: View {
                                 )
                         }
                     }
-                    .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                    .font(.system(size: LyricsLayout.fontSize(for: row), weight: LyricsLayout.fontWeight(for: row)))
+                    .tracking(LyricsLayout.fontTracking)
                 } else {
                     Text(row.plainText)
-                        .font(.system(size: LyricsLayout.fontSize, weight: .bold))
+                        .font(.system(size: LyricsLayout.fontSize(for: row), weight: LyricsLayout.fontWeight(for: row)))
+                        .tracking(LyricsLayout.fontTracking)
                         .multilineTextAlignment(textAlignment)
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
@@ -1620,7 +1639,7 @@ private struct LyricWordView: View, Equatable {
 
         Text(text)
             .lineLimit(1)
-            .foregroundStyle(Color.white.opacity(0.32))
+            .foregroundStyle(Color.white.opacity(active ? 0.38 : 0.50))
             .overlay(alignment: .leading) {
                 if withFill {
                     // 保持单一稳定视图结构，绝不在扫光中途切换 if/else 导致 CALayer 销毁重建掉帧。
@@ -1639,13 +1658,14 @@ private struct LyricWordView: View, Equatable {
     }
 }
 
-/// 带羽化边缘的从左到右揭开。
+/// 带居中羽化边缘的从左到右揭开。
 ///
-/// 边缘位置 = progress * (1 + feather)：progress = 0 时羽化带还在字的左边外面，
-/// progress = 1 时已经整个移出右边，所以两端都不会残留半透明。
+/// 以前 `edge = p * (1 + 0.42)` 会让羽化前沿提前跑出 42%，拉长音唱到 70% 时整字就提前亮满，
+/// 视觉上明显「超过人声」。改为以 `p` 为中心做对称窄羽化（`feather = 0.24`），
+/// 并在两端自然收口，拉长音全程紧咬人声不超前。
 private struct SoftEdgeMask: View {
     let progress: Double
-    var feather: Double = 0.42
+    var feather: Double = 0.24
 
     var body: some View {
         let p = min(max(progress, 0), 1)
@@ -1654,9 +1674,9 @@ private struct SoftEdgeMask: View {
         } else if p >= 0.999 {
             Color.white
         } else {
-            let edge = p * (1 + feather)
-            let solid = min(max(edge - feather, 0), 1)
-            let clear = min(max(edge, 0), 1)
+            let half = feather * 0.5
+            let solid = min(max(p - half, 0), 1)
+            let clear = min(max(p + half, 0), 1)
             LinearGradient(
                 stops: [
                     .init(color: .white, location: 0),

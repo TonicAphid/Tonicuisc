@@ -1,37 +1,80 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// 音频缓存。
-///
-/// 目录固定在 **安装目录下的 `temp/audio`**：便携版解压到哪儿缓存就跟到哪儿。
-/// 装进 `Program Files` 时那里不可写，就退回系统临时目录，功能不受影响。
-pub fn root() -> PathBuf {
+const MAX_LYRICS_FILES: usize = 1000;
+
+/// 缓存根目录：优先安装目录下的 `temp/`（便携版跟着目录走），不可写时退回系统临时目录。
+fn base_dir(sub: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let target = dir.join("temp").join("audio");
+            let target = dir.join("temp").join(sub);
             if std::fs::create_dir_all(&target).is_ok() {
                 return target;
             }
         }
     }
-    let fallback = std::env::temp_dir().join("tonicuisc-audio");
+    let fallback = std::env::temp_dir().join(format!("tonicuisc-{sub}"));
     let _ = std::fs::create_dir_all(&fallback);
     fallback
 }
 
-fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
-        .collect()
+/// 音频缓存目录。
+pub fn root() -> PathBuf {
+    base_dir("audio")
+}
+
+/// 歌词磁盘缓存目录。
+pub fn lyrics_root() -> PathBuf {
+    base_dir("lyrics")
+}
+
+/// FNV-1a 64 位稳定哈希，用于非常规字符 ID 的防碰撞后缀。
+fn stable_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:x}")
+}
+
+fn safe_stem(text: &str) -> String {
+    let colon_fixed = text.replace(':', "_");
+    let mut safe: String = colon_fixed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe != colon_fixed {
+        safe.push('-');
+        safe.push_str(&stable_hash(text));
+    }
+    if safe.is_empty() || safe.starts_with('.') {
+        safe.insert(0, '_');
+    }
+    safe
 }
 
 pub fn path_for(id: &str, ext: &str) -> PathBuf {
-    let name = sanitize(id);
-    if ext.is_empty() {
+    let name = safe_stem(id);
+    let clean_ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if clean_ext.is_empty() {
         root().join(name)
     } else {
-        root().join(format!("{name}.{}", sanitize(ext)))
+        root().join(format!("{name}.{clean_ext}"))
     }
+}
+
+pub fn lyric_path_for(id: &str) -> PathBuf {
+    lyrics_root().join(format!("{}.json", safe_stem(id)))
 }
 
 /// 命中返回文件长度；半截 / 空文件（上次下载中途被杀）当作没命中并删掉。
@@ -45,9 +88,13 @@ pub fn lookup(path: &Path) -> Option<u64> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let tmp = path.with_file_name(format!(
-        "{}.part",
-        path.file_name().unwrap_or_default().to_string_lossy()
+        "{}.{}.part",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
     ));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
@@ -120,5 +167,63 @@ pub fn prune(limit_mb: u64) {
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(size);
         }
+    }
+}
+
+// ------------------------------------------------------------------ 歌词缓存
+
+pub fn load_lyric(id: &str) -> Option<String> {
+    let path = lyric_path_for(id);
+    let text = std::fs::read_to_string(&path).ok()?;
+    if text.trim().is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(text)
+}
+
+pub fn save_lyric(id: &str, json: &str) -> Result<(), String> {
+    if json.trim().is_empty() {
+        return Ok(());
+    }
+    let path = lyric_path_for(id);
+    write_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())?;
+    prune_lyrics();
+    Ok(())
+}
+
+pub fn clear_lyrics() -> Result<(), String> {
+    let dir = lyrics_root();
+    let entries = std::fs::read_dir(&dir).map_err(|error| error.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+fn prune_lyrics() {
+    let Ok(entries) = std::fs::read_dir(lyrics_root()) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), e.path()))
+        })
+        .collect();
+    if files.len() <= MAX_LYRICS_FILES {
+        return;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let drop_count = files.len() - MAX_LYRICS_FILES;
+    for (_, path) in files.into_iter().take(drop_count) {
+        let _ = std::fs::remove_file(path);
     }
 }
