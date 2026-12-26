@@ -458,13 +458,12 @@ function ActiveInterlude({ row, offset }: { row: LyricRow; offset: number }) {
         const raw = Math.min(Math.max(fraction * 3 - index, 0), 1);
         const lit = raw * raw * (3 - 2 * raw);
 
-        const phase = (now * 2 * Math.PI) / 2.2 - index * 0.65;
+        const phase = (now * 2 * Math.PI) / 2.0 - index * 0.65;
         const wave = Math.sin(phase);
-        const breathe = 1 + (0.05 + 0.1 * lit) * wave;
-        const floatY = -(0.8 + 1.4 * lit) * wave;
+        const breathe = 1 + (0.06 + 0.11 * lit) * wave;
 
         const scale = Math.max(0.01, dotEnterScale * (0.86 + 0.18 * lit) * breathe);
-        const opacity = dotEnterOpacity * (0.24 + 0.74 * lit);
+        const opacity = Math.min(Math.max(dotEnterOpacity * (0.24 + 0.72 * lit + 0.06 * wave), 0), 1);
 
         return (
           <span
@@ -472,7 +471,7 @@ function ActiveInterlude({ row, offset }: { row: LyricRow; offset: number }) {
             className="lyric-dot"
             style={{
               opacity,
-              transform: `translateY(${floatY.toFixed(2)}px) scale(${scale.toFixed(3)})`,
+              transform: `scale(${scale.toFixed(3)})`,
               boxShadow: lit > 0.05 ? `0 0 ${(7 * lit).toFixed(1)}px rgba(255, 255, 255, ${(0.45 * lit).toFixed(2)})` : 'none',
             }}
           />

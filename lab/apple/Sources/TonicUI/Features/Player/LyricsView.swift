@@ -26,30 +26,26 @@ private enum LyricsLayout {
 
     static func padV(for row: LyricRow) -> CGFloat {
         if row.isInterlude { return 8 }
-        if row.isCredit { return 6 }
         return row.translation.isEmpty ? padVSingleLanguage : padVWithTranslation
     }
 
     static func gap(after row: LyricRow) -> CGFloat {
         if row.isInterlude { return 4 }
-        if row.isCredit { return 4 }
         return row.translation.isEmpty ? gapSingleLanguage : gapWithTranslation
     }
     /// 正文字号、字距与译文字号（LyricRowView 与 LyricRowMetrics 共享，保证测量高度完全一致）。
     /// 27.5pt + -0.3pt 字距让常见 12~14 字中文长句在 iPhone 上尽量单行完整呈现，避免末尾落单折行。
     static let fontSize: CGFloat = 27.5
-    static let creditFontSize: CGFloat = 20
     static let bgVocalFontSize: CGFloat = 20
     static let fontTracking: CGFloat = -0.3
     static let translationFontSize: CGFloat = 17
 
     static func fontSize(for row: LyricRow) -> CGFloat {
-        if row.isCredit { return creditFontSize }
-        return row.isBackgroundVocal ? bgVocalFontSize : fontSize
+        row.isBackgroundVocal ? bgVocalFontSize : fontSize
     }
 
     static func fontWeight(for row: LyricRow) -> Font.Weight {
-        (row.isCredit || row.isBackgroundVocal) ? .semibold : .bold
+        row.isBackgroundVocal ? .semibold : .bold
     }
     /// 逐字布局单词间距与折行行距（留出上浮空间，避免折行上下撞字）。
     static let wordSpaceWidth: CGFloat = 6
@@ -1773,14 +1769,14 @@ private struct InterludeDots: View {
                     let raw = min(max(fraction * 3.0 - Double(index), 0), 1)
                     let lit = raw * raw * (3 - 2 * raw)
 
-                    // 持续流动相位呼吸：未点亮时也有极轻的液态起伏，点亮后更有活力
-                    let phase = time * 2.0 * .pi / 2.2 - Double(index) * 0.65
+                    // 去掉 1~2pt 的上下 offset 位移（小圆点慢速纵向移动会被像素网格吸附成一格一格的顿挫）；
+                    // 改为水平基线纹丝不动 + 纯缩放呼吸与柔和亮度波浪，配合 drawingGroup 做 Metal 亚像素抗锯齿。
+                    let phase = time * 2.0 * .pi / 2.0 - Double(index) * 0.65
                     let wave = sin(phase)
-                    let breathe = 1.0 + (0.05 + 0.10 * lit) * wave
-                    let floatY = -(0.8 + 1.4 * lit) * wave
+                    let breathe = 1.0 + (0.06 + 0.11 * lit) * wave
 
                     let dotScale = max(0.01, dotEnterScale * (0.86 + 0.18 * lit) * breathe)
-                    let dotOpacity = dotEnterOpacity * (0.24 + 0.74 * lit)
+                    let dotOpacity = min(max(dotEnterOpacity * (0.24 + 0.72 * lit + 0.06 * wave), 0), 1)
 
                     Circle()
                         .fill(Color.white)
@@ -1788,9 +1784,11 @@ private struct InterludeDots: View {
                         .frame(width: 12, height: 12)
                         .shadow(color: .white.opacity(0.45 * lit), radius: 7 * lit, x: 0, y: 0)
                         .scaleEffect(dotScale)
-                        .offset(y: floatY)
                 }
             }
+            .padding(12)
+            .drawingGroup()
+            .padding(-12)
             .scaleEffect(exit.scale, anchor: .center)
             .opacity(exit.opacity)
             .accessibilityHidden(true)
