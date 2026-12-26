@@ -296,14 +296,13 @@ struct LyricsScroller: View {
         return result
     }
 
-    /// 二分定位当前视口（含宽裕动画缓冲与所有正在波浪滚动的行）的切片，
-    /// 避免每帧全量 diff，同时杜绝跳转动画中途有行提前卸载或突然跳进画面。
+    /// 二分定位当前视口（含适量动画缓冲）的切片，避免跳行时把整首歌几十行同时挂上树导致掉帧卡顿。
     private func visibleSlice(tops: [CGFloat], height: CGFloat) -> ArraySlice<LyricRow> {
         let count = timeline.rows.count
         guard count > 0, tops.count == count else { return timeline.rows[...] }
         let anchorY = height * Self.anchorRatio
         let pos = motion.scrollPosition
-        let buffer: CGFloat = max(height * 1.2, 960)
+        let buffer: CGFloat = max(height * 0.45, 360)
         let minTop = pos - anchorY - buffer
         let maxTop = pos + height - anchorY + buffer
 
@@ -325,7 +324,8 @@ struct LyricsScroller: View {
         }
         var upper = min(count, endIdx + 1)
 
-        if let lagBounds = motion.activeLagBounds {
+        // 只在短跨度波浪动画时扩展 lag 区间；大跨度点选跳转绝不把中间几十行全部挂载进来。
+        if let lagBounds = motion.activeLagBounds, (lagBounds.max - lagBounds.min) <= 24 {
             startIdx = min(startIdx, max(0, lagBounds.min))
             upper = max(upper, min(count, lagBounds.max + 1))
         }
@@ -369,20 +369,26 @@ struct LyricsScroller: View {
         return best
     }
 
-    /// 计算一次跳转前后会出现在屏幕（含上下缓冲区）里的行 id，只给它们挂动画。
-    private func visibleRowIDs(tops: [CGFloat], toPos: CGFloat) -> [Int] {
+    /// 计算一次跳转目标附近会出现在屏幕里的行 id，只给它们挂动画。
+    /// `destinationOnly = true` 用于大跨度点选跳转，只给目标屏的行挂位移，避免拉起几十个离屏行。
+    private func visibleRowIDs(tops: [CGFloat], toPos: CGFloat, destinationOnly: Bool = false) -> [Int] {
         let anchorY = viewportHeight * Self.anchorRatio
-        let margin: CGFloat = max(viewportHeight * 1.2, 960)
+        let margin: CGFloat = max(viewportHeight * 0.45, 340)
         var ids: [Int] = []
         for row in timeline.rows {
             let rowHeight = estimatedHeight(of: row)
-            // 现在的位置（含还没走完的滞后）和跳转后的位置，任意一边在屏幕附近都算可见
-            let y1 = anchorY + tops[row.id] - motion.scroll(for: row.id)
             let y2 = anchorY + tops[row.id] - toPos
-            let vis1 = y1 + rowHeight > -margin && y1 < viewportHeight + margin
             let vis2 = y2 + rowHeight > -margin && y2 < viewportHeight + margin
-            if vis1 || vis2 {
+            if vis2 {
                 ids.append(row.id)
+                continue
+            }
+            if !destinationOnly {
+                let y1 = anchorY + tops[row.id] - motion.scroll(for: row.id)
+                let vis1 = y1 + rowHeight > -margin && y1 < viewportHeight + margin
+                if vis1 {
+                    ids.append(row.id)
+                }
             }
         }
         return ids
@@ -772,9 +778,9 @@ struct LyricsScroller: View {
         let group = simultaneousGroup(around: row.id)
         let anchorID = group.min() ?? row.id
 
-        withAnimation(.easeOut(duration: 0.25)) {
-            isBrowsing = false
-        }
+        // LyricRowView 内部已有 `.animation(..., value: isBrowsing)`，这里不再套外层 withAnimation，
+        // 避免把 ZStack 偏移与状态切换叠进隐式动画里互相打架。
+        isBrowsing = false
         currentIndex = anchorID
         activeIndices = group
 
@@ -782,7 +788,8 @@ struct LyricsScroller: View {
         if reduceMotion {
             motion.reset(to: targetPos)
         } else {
-            let visible = visibleRowIDs(tops: tops, toPos: targetPos)
+            let farJump = distance > 6
+            let visible = visibleRowIDs(tops: tops, toPos: targetPos, destinationOnly: farJump)
             motion.transition(
                 to: targetPos,
                 oldIndex: oldRef,
@@ -791,13 +798,18 @@ struct LyricsScroller: View {
                 stepped: stepped,
                 fast: distance > 3,
                 reduceMotion: false,
-                duration: distance > 6 ? 0.46 : LyricsMotionEngine.moveDuration,
-                maxLag: max(viewportHeight * 0.95, 420),
+                duration: farJump ? 0.42 : LyricsMotionEngine.moveDuration,
+                maxLag: max(viewportHeight * 0.75, 360),
                 resetBrowse: true
             )
         }
-        // 直接跳到该句精确起点（已有 seekLock 兜底，不再人为多加提前量）
-        player.seek(to: max(timeline.playbackTime(forLyricTime: row.start) - userOffset, 0))
+        // 把 AVPlayer.seek 推迟到下一轮 RunLoop，让滚动动画第一帧先丝滑提交到 CoreAnimation，
+        // 避免精确 seek 同步抢占 CoreMedia 锁和触发二次 SwiftUI 重绘导致点按瞬间卡顿。
+        let seekTo = max(timeline.playbackTime(forLyricTime: row.start) - userOffset, 0)
+        Task { @MainActor in
+            await Task.yield()
+            player.seek(to: seekTo)
+        }
     }
 
     @ViewBuilder
@@ -1624,18 +1636,21 @@ private struct LyricWordView: View, Equatable {
 
     var body: some View {
         let p = min(max(progress, 0), 1)
-        let eased = p * p * (3 - 2 * p)
-        // 长音权重（0...1）：超过 0.45 秒的拖腔字会获得更明显的微放大与柔光绽放
+        // 长音权重（0...1）：超过 0.45 秒的拖腔字用平滑的亮度柔光（256 级 alpha，无像素网格阶梯感）表达余韵
         let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
         let singingPulse = sin(p * .pi)
-        // 仅在「正在扫过当前字」期间点亮柔光；已唱完的字立刻归零，绝不在两行长句里累积 20+ 个残留阴影层。
+        // 仅在「正在扫过当前字」期间点亮柔光；已唱完的字立刻归零，绝不在两行长句里累积残留阴影层。
         let glowOpacity = (active && withFill && !reduceMotion && p > 0.001 && p < 0.999)
-            ? (0.16 + 0.24 * sustain) * singingPulse
+            ? (0.18 + 0.28 * sustain) * singingPulse
             : 0
-        let glowRadius: CGFloat = glowOpacity > 0.02 ? 7 : 0
-        // 上浮控制在 3.6pt 以内，与 wordLineSpacing=8 留足安全间距，折行绝不撞字
-        let liftY: CGFloat = (active && !reduceMotion) ? -CGFloat(2.0 + 1.6 * sustain) * eased : 0
-        let wordScale: CGFloat = (active && !reduceMotion) ? (1 + CGFloat(0.012 + 0.033 * sustain) * singingPulse) : 1
+        let glowRadius: CGFloat = glowOpacity > 0.02 ? 8 : 0
+
+        // 几何上浮只在前 0.38 秒内流畅完成，绝不把 2pt 位移摊到 2~3 秒长音上导致「每秒跳 1 个像素」的顿挫感；
+        // 所有字上浮终点统一为 -2.0pt，长音期间靠扫光与柔光平滑过渡，基线纹丝不动、零锯齿抖动。
+        let liftSpan = min(max(duration, 0.12), 0.38)
+        let liftP = duration > 0.001 ? min(max((p * duration) / liftSpan, 0), 1) : (p >= 0.5 ? 1 : 0)
+        let liftEased = liftP * liftP * (3 - 2 * liftP)
+        let liftY: CGFloat = (active && !reduceMotion) ? -2.0 * CGFloat(liftEased) : 0
 
         Text(text)
             .lineLimit(1)
@@ -1652,7 +1667,6 @@ private struct LyricWordView: View, Equatable {
                         .animation(.easeInOut(duration: 0.32), value: active)
                 }
             }
-            .scaleEffect(wordScale, anchor: .bottom)
             .offset(y: liftY)
             .animation(.easeInOut(duration: 0.32), value: active)
     }
