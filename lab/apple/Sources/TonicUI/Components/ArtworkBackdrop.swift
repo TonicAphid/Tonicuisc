@@ -91,7 +91,7 @@ struct ArtworkBackdrop: View {
             loadedURL = nil
             return
         }
-        async let imgTask: Image? = CoverImages.cached(url) ?? CoverImages.image(for: url)
+        async let imgTask: Image? = CoverImages.image(for: url)
         async let palTask: [Color]? = CoverImages.palette(for: url)
         let (loadedImg, loadedPal) = await (imgTask, palTask)
         guard !Task.isCancelled else { return }
