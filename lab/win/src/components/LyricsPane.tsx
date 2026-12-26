@@ -393,7 +393,15 @@ function Token({ token, progress }: { token: LyricToken; progress: number }) {
   );
 }
 
-// MARK: - 间奏三点
+// MARK: - 间奏三点（与 Apple 端对齐：错峰轻弹进场 + 液态相位呼吸 + 临唱蓄力收束）
+
+function backOut(t: number): number {
+  const p = Math.min(Math.max(t, 0), 1);
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  const inv = p - 1;
+  return 1 + c3 * inv * inv * inv + c1 * inv * inv;
+}
 
 function ActiveInterlude({ row, offset }: { row: LyricRow; offset: number }) {
   const playing = usePlayerStore((state) => state.playing);
@@ -413,19 +421,62 @@ function ActiveInterlude({ row, offset }: { row: LyricRow; offset: number }) {
 
   const now = playing ? time : elapsed + offset;
   const total = Math.max(row.end - row.start, 0.1);
-  const fraction = Math.min(Math.max((now - row.start) / total, 0), 1);
-  const remaining = row.end - now;
-  const exit = remaining < 0.6 ? Math.max(remaining / 0.6, 0) : 1;
-  const breathe = 1 + 0.09 * Math.sin((now * 2 * Math.PI) / 2.4);
+  const elapsedInRow = Math.max(now - row.start, 0);
+  const fraction = Math.min(Math.max(elapsedInRow / total, 0), 1);
+  const remaining = Math.max(row.end - now, 0);
+
+  const exitWindow = Math.min(0.65, total * 0.45);
+  const anticSpan = exitWindow * 0.38;
+  const shrinkSpan = Math.max(exitWindow - anticSpan, 0.05);
+
+  let exitScale = 1;
+  let exitOpacity = 1;
+  if (remaining < shrinkSpan) {
+    const u = Math.min(Math.max(remaining / shrinkSpan, 0), 1);
+    const smooth = u * u * (3 - 2 * u);
+    exitScale = 0.32 + 0.82 * smooth;
+    exitOpacity = smooth;
+  } else if (remaining < exitWindow) {
+    const u = Math.min(Math.max((exitWindow - remaining) / Math.max(anticSpan, 0.05), 0), 1);
+    exitScale = 1 + 0.14 * Math.sin(u * Math.PI * 0.5);
+  }
 
   return (
     <div
       className="lyric-interlude"
-      style={{ transform: `scale(${breathe * (0.4 + 0.6 * exit)})`, opacity: exit }}
+      style={{
+        transform: `scale(${exitScale})`,
+        transformOrigin: 'center center',
+        opacity: exitOpacity,
+      }}
     >
       {[0, 1, 2].map((index) => {
-        const lit = Math.min(Math.max(fraction * 3 - index, 0), 1);
-        return <span key={index} className="lyric-dot" style={{ opacity: 0.3 + 0.7 * lit }} />;
+        const dotEnterT = Math.min(Math.max((elapsedInRow - index * 0.08) / 0.36, 0), 1);
+        const dotEnterScale = backOut(dotEnterT);
+        const dotEnterOpacity = Math.min(Math.max(dotEnterT * 1.4, 0), 1);
+
+        const raw = Math.min(Math.max(fraction * 3 - index, 0), 1);
+        const lit = raw * raw * (3 - 2 * raw);
+
+        const phase = (now * 2 * Math.PI) / 2.2 - index * 0.65;
+        const wave = Math.sin(phase);
+        const breathe = 1 + (0.05 + 0.1 * lit) * wave;
+        const floatY = -(0.8 + 1.4 * lit) * wave;
+
+        const scale = Math.max(0.01, dotEnterScale * (0.86 + 0.18 * lit) * breathe);
+        const opacity = dotEnterOpacity * (0.24 + 0.74 * lit);
+
+        return (
+          <span
+            key={index}
+            className="lyric-dot"
+            style={{
+              opacity,
+              transform: `translateY(${floatY.toFixed(2)}px) scale(${scale.toFixed(3)})`,
+              boxShadow: lit > 0.05 ? `0 0 ${(7 * lit).toFixed(1)}px rgba(255, 255, 255, ${(0.45 * lit).toFixed(2)})` : 'none',
+            }}
+          />
+        );
       })}
     </div>
   );

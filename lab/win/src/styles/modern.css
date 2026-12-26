@@ -646,12 +646,17 @@
   color: rgba(255, 255, 255, 0.84);
 }
 
+.now-view .lyric-interlude {
+  gap: 11px;
+  padding: 6px 0;
+}
+
 .now-view .lyric-dot {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.4);
+  will-change: transform, opacity;
 }
 
 .now-view .lyrics-empty {

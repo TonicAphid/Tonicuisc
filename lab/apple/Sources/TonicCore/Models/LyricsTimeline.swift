@@ -267,6 +267,8 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
     public let isSecondaryVoice: Bool
     /// 是否为独立的括号背景和声行（如 `(Ooh yeah)` / `（和声…）`），渲染为更精致的小号副行。
     public let isBackgroundVocal: Bool
+    /// 是否为开头连续的制作名单 / 简介信息行（保留全部文字，渲染层用紧凑排版与平滑滚动，避免快切抽搐）。
+    public let isCredit: Bool
 
     public var isInterlude: Bool { kind == .interlude }
 
@@ -290,7 +292,8 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         tokens: [LyricToken],
         hasWordTiming: Bool = true,
         isSecondaryVoice: Bool = false,
-        isBackgroundVocal: Bool = false
+        isBackgroundVocal: Bool = false,
+        isCredit: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -301,6 +304,7 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         self.hasWordTiming = hasWordTiming
         self.isSecondaryVoice = isSecondaryVoice
         self.isBackgroundVocal = isBackgroundVocal
+        self.isCredit = isCredit
     }
 }
 
@@ -367,10 +371,21 @@ public struct LyricsTimeline: Sendable {
             addInterlude(from: 0, to: first.startTime)
         }
 
+        // 先按结构识别开头连续的制作名单块（如《天地龙鳞》开头 60+ 行），一个字都不删，
+        // 只打上 `isCredit` 标记，渲染层用轻量紧凑排版 + 无回弹顺滑滚动，避免快切时动画堆叠错乱。
+        var creditPrefixCount = 0
+        for line in sorted.prefix(150) {
+            if Self.looksLikeCreditLine(line) {
+                creditPrefixCount += 1
+            } else {
+                break
+            }
+        }
+
         var lastLineStart: TimeInterval?
 
         for (index, line) in sorted.enumerated() {
-            let credit = Self.isMetadataCreditLine(line.text)
+            let credit = index < creditPrefixCount || Self.isMetadataCreditLine(line.text)
             let isSecondary: Bool
             if !credit,
                line.startTime >= 1.0,
@@ -387,9 +402,11 @@ public struct LyricsTimeline: Sendable {
                 id: rows.count, kind: .line,
                 start: line.startTime, end: line.effectiveEnd,
                 translation: line.translation, tokens: line.tokens(),
-                hasWordTiming: line.hasRealWordTiming,
+                // 开头制作名单只做轻量整行高亮，不建几十个 27ms 占位字视图
+                hasWordTiming: credit ? false : line.hasRealWordTiming,
                 isSecondaryVoice: isSecondary,
-                isBackgroundVocal: bgVocal
+                isBackgroundVocal: bgVocal,
+                isCredit: credit
             ))
 
             if index + 1 < sorted.count {
@@ -403,6 +420,38 @@ public struct LyricsTimeline: Sendable {
 
         let chorus = Self.detectChorusTime(rows: rows, offset: lyrics.offset)
         self.init(rows: rows, offset: lyrics.offset, chorusTime: chorus)
+    }
+
+    /// 结构化判断单行是否像开头制作名单（与服务端 `clean.py` 一致，不依赖穷举词表）。
+    private static func looksLikeCreditLine(_ line: LyricLine) -> Bool {
+        let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if isMetadataCreditLine(trimmed) { return true }
+        // 「标签：内容」且标签 <= 16 字、不含句子标点
+        if let colon = trimmed.range(of: "：") ?? trimmed.range(of: ":") {
+            let prefix = trimmed[..<colon.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasSentencePunct = prefix.contains { "。，！？；…,.!?".contains($0) }
+            if !prefix.isEmpty && prefix.count <= 16 && !hasSentencePunct {
+                return true
+            }
+        }
+        // 「张三/李四/王五」名单行或「xxx团队」小标题
+        if trimmed.contains("/") || trimmed.contains("、") {
+            let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "、" })
+            if parts.count >= 2 && parts.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).count <= 16 }) {
+                return true
+            }
+        }
+        let sectionSuffixes = ["团队", "名单", "阵容", "人员", "鸣谢", "致谢", "工作组", "筹备组"]
+        if trimmed.count <= 18 && sectionSuffixes.contains(where: { trimmed.hasSuffix($0) }) {
+            return true
+        }
+        // KRC 占位时间：整行 <= 1.5s 且平均每字 <= 60ms
+        let span = line.effectiveEnd - line.startTime
+        if trimmed.count >= 2 && span > 0 && span <= 1.5 && (span / Double(trimmed.count)) <= 0.06 {
+            return true
+        }
+        return false
     }
 
     /// 识别开头的作词/作曲/编曲/制作人等制作信息行：这些行常共用 00:00 或相近时间戳，

@@ -26,26 +26,30 @@ private enum LyricsLayout {
 
     static func padV(for row: LyricRow) -> CGFloat {
         if row.isInterlude { return 8 }
+        if row.isCredit { return 6 }
         return row.translation.isEmpty ? padVSingleLanguage : padVWithTranslation
     }
 
     static func gap(after row: LyricRow) -> CGFloat {
         if row.isInterlude { return 4 }
+        if row.isCredit { return 4 }
         return row.translation.isEmpty ? gapSingleLanguage : gapWithTranslation
     }
     /// 正文字号、字距与译文字号（LyricRowView 与 LyricRowMetrics 共享，保证测量高度完全一致）。
     /// 27.5pt + -0.3pt 字距让常见 12~14 字中文长句在 iPhone 上尽量单行完整呈现，避免末尾落单折行。
     static let fontSize: CGFloat = 27.5
+    static let creditFontSize: CGFloat = 20
     static let bgVocalFontSize: CGFloat = 20
     static let fontTracking: CGFloat = -0.3
     static let translationFontSize: CGFloat = 17
 
     static func fontSize(for row: LyricRow) -> CGFloat {
-        row.isBackgroundVocal ? bgVocalFontSize : fontSize
+        if row.isCredit { return creditFontSize }
+        return row.isBackgroundVocal ? bgVocalFontSize : fontSize
     }
 
     static func fontWeight(for row: LyricRow) -> Font.Weight {
-        row.isBackgroundVocal ? .semibold : .bold
+        (row.isCredit || row.isBackgroundVocal) ? .semibold : .bold
     }
     /// 逐字布局单词间距与折行行距（留出上浮空间，避免折行上下撞字）。
     static let wordSpaceWidth: CGFloat = 6
@@ -577,16 +581,18 @@ struct LyricsScroller: View {
             return
         }
 
-        // 快歌（两句间隔 < 0.85s）不再退化成生硬的整块平移，而是切换成更紧凑利落的 Q 弹波浪；
-        // 仅跨度 > 6 行或减弱动态效果时才走整块弹簧平滑滚动。
+        // 开头制作名单快滚或极快连句（< 0.45s）走无回弹顺滑整块滑行，绝不叠波浪导致抽搐/倒弹；
+        // 普通快歌（0.45s ~ 0.85s）走紧凑 Q 弹波浪，常规正文走完整 Apple Music 弹簧波浪。
         let rows = timeline.rows
         let lastActive = active.max() ?? new
         let untilNextLine: TimeInterval = {
             guard rows.indices.contains(lastActive), lastActive + 1 < rows.count else { return .infinity }
             return rows[lastActive + 1].start - rows[new].start
         }()
-        let fastTempo = untilNextLine < 0.85
-        let stepped = !reduceMotion && new != old && abs(new - old) <= 6
+        let isCreditBurst = rows.indices.contains(new) && rows[new].isCredit
+        let isUltraRapid = isCreditBurst || untilNextLine < 0.45
+        let fastTempo = !isUltraRapid && untilNextLine < 0.85
+        let stepped = !reduceMotion && !isUltraRapid && new != old && abs(new - old) <= 6
         staggered = stepped
         armStaggerReset()
         currentIndex = index
@@ -594,6 +600,7 @@ struct LyricsScroller: View {
 
         let targetPos = tops[new]
         let visible = visibleRowIDs(tops: tops, toPos: targetPos)
+        let burstDuration = isUltraRapid ? min(max(untilNextLine * 0.85, 0.16), 0.28) : LyricsMotionEngine.moveDuration
         motion.transition(
             to: targetPos,
             oldIndex: old,
@@ -601,7 +608,8 @@ struct LyricsScroller: View {
             visibleRowIDs: visible,
             stepped: stepped,
             fast: fastTempo,
-            reduceMotion: reduceMotion,
+            reduceMotion: reduceMotion || isUltraRapid,
+            duration: burstDuration,
             resetBrowse: true
         )
     }
@@ -1707,12 +1715,23 @@ private struct SoftEdgeMask: View {
 
 // MARK: - 间奏
 
-/// 间奏 / 前奏：三个点随时间依次点亮，轻微呼吸，快结束时缩小消失。
+/// 间奏 / 前奏三点（Apple Music 质感）：
+/// 1. 进场：三颗点带 80ms 错峰轻弹出现，不生硬；
+/// 2. 过程：按时间依次从雾白点亮到纯白（直观感知还剩多久开口），叠加柔和的相位波浪呼吸；
+/// 3. 临唱收束：下一句开始前 0.65s 先轻微蓄力膨胀提示「准备开唱」，最后 0.4s 柔和缩隐让位。
 private struct InterludeDots: View {
     let row: LyricRow
     let isCurrent: Bool
     let player: AudioPlayer
     let offset: TimeInterval
+
+    private static func backOut(_ t: Double) -> Double {
+        let p = min(max(t, 0), 1)
+        let c1 = 1.70158
+        let c3 = c1 + 1
+        let inv = p - 1
+        return 1 + c3 * inv * inv * inv + c1 * inv * inv
+    }
 
     var body: some View {
         let _ = isCurrent ? player.elapsed : 0
@@ -1720,44 +1739,66 @@ private struct InterludeDots: View {
         TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
             let time = player.playbackTime() + offset
             let total = max(row.end - row.start, 0.1)
-            let fraction = min(max((time - row.start) / total, 0), 1)
-            let remaining = row.end - time
+            let elapsedInRow = max(time - row.start, 0)
+            let fraction = min(max(elapsedInRow / total, 0), 1)
+            let remaining = max(row.end - time, 0)
 
-            // 进场：刚进入间奏时从小点弹出来（缓出），而不是和上一句同时突然出现
-            let enterT = min(max((time - row.start) / 0.45, 0), 1)
-            let enter = 1 - pow(1 - enterT, 3)
-            // 退场：最后 0.6 秒整体缩小淡出，给下一句让位。
-            // 间奏很短时，进退场各占一半，免得互相打架
-            let exitSpan = min(0.6, total / 2)
-            let exitT = min(max(remaining / exitSpan, 0), 1)
-            let exit = exitT * exitT * (3 - 2 * exitT)
-            let envelope = min(enter, exit)
+            // 临唱前 0.65s 蓄力轻膨 → 最后 0.40s 柔和收束淡出
+            let exitWindow = min(0.65, total * 0.45)
+            let anticSpan = exitWindow * 0.38
+            let shrinkSpan = max(exitWindow - anticSpan, 0.05)
 
-            HStack(spacing: 9) {
+            let exitScale: Double
+            let exitOpacity: Double
+            if remaining < shrinkSpan {
+                let u = min(max(remaining / shrinkSpan, 0), 1)
+                let smooth = u * u * (3 - 2 * u)
+                exitScale = 0.32 + 0.82 * smooth
+                exitOpacity = smooth
+            } else if remaining < exitWindow {
+                let u = min(max((exitWindow - remaining) / max(anticSpan, 0.05), 0), 1)
+                let swell = sin(u * .pi * 0.5)
+                exitScale = 1.0 + 0.14 * swell
+                exitOpacity = 1.0
+            } else {
+                exitScale = 1.0
+                exitOpacity = 1.0
+            }
+
+            HStack(spacing: 11) {
                 ForEach(0..<3, id: \.self) { index in
-                    // 三个点依次被点亮：每个点内部用 smoothstep，亮起过程是连续的，
-                    // 而不是线性地「咔」一下
-                    let raw = min(max(fraction * 3 - Double(index), 0), 1)
+                    // 错峰弹性进场（每颗点晚 80ms）
+                    let dotEnterT = min(max((elapsedInRow - Double(index) * 0.08) / 0.36, 0), 1)
+                    let dotEnterScale = Self.backOut(dotEnterT)
+                    let dotEnterOpacity = min(max(dotEnterT * 1.4, 0), 1)
+
+                    // 顺序进度点亮（smoothstep）
+                    let raw = min(max(fraction * 3.0 - Double(index), 0), 1)
                     let lit = raw * raw * (3 - 2 * raw)
-                    // 呼吸带相位差，三个点像波一样依次起伏（而不是整体一起胀缩）；
-                    // 还没点亮的点几乎不动，亮起之后才开始呼吸
-                    let phase = time * 2 * .pi / 2.4 - Double(index) * 0.7
-                    let breathe = 1 + 0.12 * lit * sin(phase)
+
+                    // 持续流动相位呼吸：未点亮时也有极轻的液态起伏，点亮后更有活力
+                    let phase = time * 2.0 * .pi / 2.2 - Double(index) * 0.65
+                    let wave = sin(phase)
+                    let breathe = 1.0 + (0.05 + 0.10 * lit) * wave
+                    let floatY = -(0.8 + 1.4 * lit) * wave
+
+                    let dotScale = max(0.01, dotEnterScale * (0.86 + 0.18 * lit) * breathe)
+                    let dotOpacity = dotEnterOpacity * (0.24 + 0.74 * lit)
+
                     Circle()
                         .fill(Color.white)
-                        .opacity(0.28 + 0.72 * lit)
-                        .frame(width: 11, height: 11)
-                        .shadow(color: .white.opacity(0.42 * lit), radius: 6 * lit, x: 0, y: 0)
-                        // 亮起时略微变大、轻浮，和呼吸叠加
-                        .scaleEffect((0.88 + 0.14 * lit) * breathe)
-                        .offset(y: -1.5 * lit * sin(phase))
+                        .opacity(dotOpacity)
+                        .frame(width: 12, height: 12)
+                        .shadow(color: .white.opacity(0.45 * lit), radius: 7 * lit, x: 0, y: 0)
+                        .scaleEffect(dotScale)
+                        .offset(y: floatY)
                 }
             }
-            .scaleEffect(0.4 + 0.6 * envelope, anchor: .leading)
-            .opacity(envelope)
+            .scaleEffect(exitScale, anchor: .center)
+            .opacity(exitOpacity)
             .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
     }
 }
 
