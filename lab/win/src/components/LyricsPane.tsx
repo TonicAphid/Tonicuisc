@@ -472,7 +472,7 @@ function ActiveInterlude({ row, offset }: { row: LyricRow; offset: number }) {
             style={{
               opacity,
               transform: `scale(${scale.toFixed(3)})`,
-              boxShadow: lit > 0.05 ? `0 0 ${(7 * lit).toFixed(1)}px rgba(255, 255, 255, ${(0.45 * lit).toFixed(2)})` : 'none',
+              boxShadow: lit > 0.05 ? `0 0 ${(3 * lit).toFixed(1)}px rgba(255, 255, 255, ${(0.18 * lit).toFixed(2)})` : 'none',
             }}
           />
         );

@@ -1782,13 +1782,10 @@ private struct InterludeDots: View {
                         .fill(Color.white)
                         .opacity(dotOpacity)
                         .frame(width: 12, height: 12)
-                        .shadow(color: .white.opacity(0.45 * lit), radius: 7 * lit, x: 0, y: 0)
+                        .shadow(color: .white.opacity(0.18 * lit), radius: 3 * lit, x: 0, y: 0)
                         .scaleEffect(dotScale)
                 }
             }
-            .padding(12)
-            .drawingGroup()
-            .padding(-12)
             .scaleEffect(exit.scale, anchor: .center)
             .opacity(exit.opacity)
             .accessibilityHidden(true)
