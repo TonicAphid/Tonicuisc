@@ -1733,6 +1733,24 @@ private struct InterludeDots: View {
         return 1 + c3 * inv * inv * inv + c1 * inv * inv
     }
 
+    /// 临唱前 0.65s 蓄力轻膨 → 最后 0.40s 柔和收束淡出（抽成纯函数避免 @ViewBuilder 误判 if/else）。
+    private static func exitEnvelope(remaining: TimeInterval, total: TimeInterval) -> (scale: Double, opacity: Double) {
+        let exitWindow = min(0.65, total * 0.45)
+        let anticSpan = exitWindow * 0.38
+        let shrinkSpan = max(exitWindow - anticSpan, 0.05)
+
+        if remaining < shrinkSpan {
+            let u = min(max(remaining / shrinkSpan, 0), 1)
+            let smooth = u * u * (3 - 2 * u)
+            return (0.32 + 0.82 * smooth, smooth)
+        } else if remaining < exitWindow {
+            let u = min(max((exitWindow - remaining) / max(anticSpan, 0.05), 0), 1)
+            let swell = sin(u * .pi * 0.5)
+            return (1.0 + 0.14 * swell, 1.0)
+        }
+        return (1.0, 1.0)
+    }
+
     var body: some View {
         let _ = isCurrent ? player.elapsed : 0
 
@@ -1742,28 +1760,7 @@ private struct InterludeDots: View {
             let elapsedInRow = max(time - row.start, 0)
             let fraction = min(max(elapsedInRow / total, 0), 1)
             let remaining = max(row.end - time, 0)
-
-            // 临唱前 0.65s 蓄力轻膨 → 最后 0.40s 柔和收束淡出
-            let exitWindow = min(0.65, total * 0.45)
-            let anticSpan = exitWindow * 0.38
-            let shrinkSpan = max(exitWindow - anticSpan, 0.05)
-
-            let exitScale: Double
-            let exitOpacity: Double
-            if remaining < shrinkSpan {
-                let u = min(max(remaining / shrinkSpan, 0), 1)
-                let smooth = u * u * (3 - 2 * u)
-                exitScale = 0.32 + 0.82 * smooth
-                exitOpacity = smooth
-            } else if remaining < exitWindow {
-                let u = min(max((exitWindow - remaining) / max(anticSpan, 0.05), 0), 1)
-                let swell = sin(u * .pi * 0.5)
-                exitScale = 1.0 + 0.14 * swell
-                exitOpacity = 1.0
-            } else {
-                exitScale = 1.0
-                exitOpacity = 1.0
-            }
+            let exit = Self.exitEnvelope(remaining: remaining, total: total)
 
             HStack(spacing: 11) {
                 ForEach(0..<3, id: \.self) { index in
@@ -1794,8 +1791,8 @@ private struct InterludeDots: View {
                         .offset(y: floatY)
                 }
             }
-            .scaleEffect(exitScale, anchor: .center)
-            .opacity(exitOpacity)
+            .scaleEffect(exit.scale, anchor: .center)
+            .opacity(exit.opacity)
             .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
