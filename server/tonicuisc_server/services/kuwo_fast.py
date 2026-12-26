@@ -29,7 +29,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from ..core.constants import USER_AGENT
-from ..core.mime import is_playable_ext
+from ..core.mime import is_playable_ext, is_valid_audio_header
 
 _KUWO_SEARCH_URL = "http://www.kuwo.cn/search/searchMusicBykeyWord"
 _KUWO_MOBI_URL = "http://mobi.kuwo.cn/mobi.s"
@@ -48,6 +48,98 @@ _SESSION = requests.Session()
 _ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
 _SESSION.mount("http://", _ADAPTER)
 _SESSION.mount("https://", _ADAPTER)
+
+_QQ_FALLBACK_LOCK = None
+_QQ_FALLBACK_CLIENT = None
+
+
+def _get_qq_fallback_client(work_dir: Any = None) -> Any | None:
+    """懒加载轻量 QQMusicClient（每次只搜 2 首，仅作酷我失效/加密/登录过期时的最后兜底）。"""
+    global _QQ_FALLBACK_CLIENT, _QQ_FALLBACK_LOCK
+    import threading
+
+    if _QQ_FALLBACK_LOCK is None:
+        _QQ_FALLBACK_LOCK = threading.Lock()
+    with _QQ_FALLBACK_LOCK:
+        if _QQ_FALLBACK_CLIENT is not None:
+            return _QQ_FALLBACK_CLIENT
+        try:
+            from musicdl.modules.sources import QQMusicClient
+
+            kwargs: dict[str, Any] = {
+                "search_size_per_source": 2,
+                "search_size_per_page": 2,
+                "disable_print": True,
+            }
+            if work_dir is not None:
+                kwargs["work_dir"] = str(work_dir)
+            _QQ_FALLBACK_CLIENT = QQMusicClient(**kwargs)
+            return _QQ_FALLBACK_CLIENT
+        except Exception:
+            return None
+
+
+def fallback_qq_audio(song: Any, *, work_dir: Any = None, progress: Any = None) -> Any | None:
+    """最后兜底：只向 QQ 音乐搜 2 首找可播直链，保留原歌曲 source/identifier（不改变哈希 ID）并写入数据库。"""
+    title = _clean_field(getattr(song, "song_name", "") or "")
+    singers = _clean_field(getattr(song, "singers", "") or "")
+    keyword = f"{title} {singers}".strip()
+    if not keyword:
+        return None
+    client = _get_qq_fallback_client(work_dir=work_dir)
+    if client is None:
+        return None
+    duration_s = int(getattr(song, "duration_s", 0) or 0)
+    try:
+        assert _QQ_FALLBACK_LOCK is not None
+        with _QQ_FALLBACK_LOCK:
+            candidates = client.search(
+                keyword=keyword,
+                num_threadings=2,
+                main_process_context=progress,
+            ) or []
+    except Exception:
+        return None
+
+    for cand in candidates[:2]:
+        url = getattr(cand, "download_url", None)
+        ext = str(getattr(cand, "ext", "") or "").lstrip(".").lower()
+        if not isinstance(url, str) or not url.startswith("http"):
+            continue
+        ext = _ext_from_url(url, fallback=ext or "mp3")
+        if not is_playable_ext(ext):
+            continue
+        hdrs = {str(k): str(v) for k, v in dict(getattr(cand, "default_download_headers", None) or {}).items()}
+        cookies = dict(getattr(cand, "default_download_cookies", None) or {})
+        probe_hdrs = dict(hdrs)
+        if cookies:
+            probe_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        ok, _ = _probe_audio_url(url, probe_hdrs, duration_s=duration_s, timeout=4.0)
+        if not ok:
+            continue
+        # 保留原歌的 source 与 identifier，保证 Redis / 歌单 / 收藏里的 t<20hex> 歌曲 ID 永不变动
+        fields = {
+            "source": str(getattr(song, "source", "") or "KuwoMusicClient"),
+            "root_source": "QQMusicClient",
+            "identifier": str(getattr(song, "identifier", "") or ""),
+            "song_name": title or str(getattr(cand, "song_name", "") or ""),
+            "singers": singers or str(getattr(cand, "singers", "") or ""),
+            "album": str(getattr(song, "album", "") or getattr(cand, "album", "") or ""),
+            "ext": ext,
+            "duration_s": duration_s or int(getattr(cand, "duration_s", 0) or 0),
+            "duration": str(getattr(song, "duration", "") or getattr(cand, "duration", "") or ""),
+            "file_size": str(getattr(cand, "file_size", "") or getattr(song, "file_size", "") or ""),
+            "file_size_bytes": int(getattr(cand, "file_size_bytes", 0) or 0),
+            "cover_url": str(getattr(song, "cover_url", "") or getattr(cand, "cover_url", "") or ""),
+            "lyric": getattr(song, "lyric", None) or getattr(cand, "lyric", None),
+            "download_url": url,
+            "download_url_status": {"ok": True, "ext": ext, "download_url": url},
+            "default_download_headers": hdrs,
+            "default_download_cookies": cookies,
+            "raw_data": dict(getattr(song, "raw_data", None) or {}),
+        }
+        return _make_song_info(fields)
+    return None
 
 
 def _format_hms(seconds: int) -> str:
@@ -181,11 +273,67 @@ def fast_search_kuwo(keyword: str, count: int = 30, *, timeout: float = 8.0) -> 
     return songs
 
 
+def _is_suspiciously_short(total_bytes: int | None, duration_s: int) -> bool:
+    """拦截酷我/第三方接口返回的「登录状态已过期 / VIP 提示音」（约 6 秒、仅几十~两百 KB）。"""
+    if not total_bytes or total_bytes <= 0 or duration_s < 45:
+        return False
+    # 正常 128kbps 音频每秒约 16KB；低于 300KB 或低于每秒 4KB 的一定是短语音提示/错误页
+    min_expected = max(300_000, min(duration_s * 4_000, 600_000))
+    return total_bytes < min_expected
+
+
+def _probe_audio_url(
+    url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    duration_s: int = 0,
+    timeout: float = 4.0,
+) -> tuple[bool, int | None]:
+    """用 ``Range: bytes=0-63`` 一次同时校验：
+
+    1. 文件头魔数是否为标准未加密音频（拦截酷我加密 `.flac`/`.kwm`、HTML/JSON 错误页）；
+    2. 总字节数是否异常偏短（拦截 6 秒「登录状态已过期」等语音提示）。
+    """
+    req_headers = dict(headers or _KUWO_MOBI_HEADERS)
+    req_headers["Range"] = "bytes=0-63"
+    try:
+        resp = _SESSION.get(url, headers=req_headers, timeout=timeout, stream=True)
+        try:
+            if resp.status_code not in (200, 206):
+                return False, None
+            total_bytes: int | None = None
+            if resp.status_code == 206:
+                cr = resp.headers.get("Content-Range") or ""
+                if "/" in cr:
+                    total = cr.rsplit("/", 1)[-1].strip()
+                    if total.isdigit():
+                        total_bytes = int(total)
+            else:
+                cl = (resp.headers.get("Content-Length") or "").strip()
+                if cl.isdigit():
+                    total_bytes = int(cl)
+            head = b""
+            for chunk in resp.iter_content(chunk_size=64):
+                head += chunk
+                if len(head) >= 64:
+                    break
+            if head and not is_valid_audio_header(head[:64]):
+                return False, total_bytes
+            if _is_suspiciously_short(total_bytes, duration_s):
+                return False, total_bytes
+            return True, total_bytes
+        finally:
+            resp.close()
+    except Exception:
+        return True, None
+
+
 def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 6.0) -> Any | None:
     """按 ``song.identifier`` 直接解析单首酷我直链（不重搜、不拉歌词、不抢搜索锁）。"""
     song_id = str(getattr(song, "identifier", "") or "").removeprefix("MUSIC_").strip()
     if not song_id:
         return None
+    duration_s = int(getattr(song, "duration_s", 0) or 0)
     try:
         from musicdl.modules.sources.kuwo import KuwoMusicClient, KuwoMusicClientUtils
     except Exception:
@@ -212,6 +360,12 @@ def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 
             url = match.group(0)
             ext = _ext_from_url(url, fallback=str(fmt).lstrip("0123456789k") or "mp3")
             if not is_playable_ext(ext):
+                continue
+            ok, _total_bytes = _probe_audio_url(
+                url, _KUWO_MOBI_HEADERS, duration_s=duration_s, timeout=min(timeout, 4.0)
+            )
+            if not ok:
+                # 加密音频（如酷我加密 flac）或 6 秒「登录状态已过期」提示音，跳过换下一个音质/第三方兜底
                 continue
         except Exception:
             continue
@@ -240,21 +394,29 @@ def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 
         }
         return _make_song_info(fields)
 
-    # 官方接口没拿到（VIP / 特殊曲目）：退回 source_client 的解析（含第三方兜底）
-    if source_client is not None and hasattr(source_client, "_parsewithofficialapiv1"):
+    # 官方接口没拿到（VIP / 特殊曲目）：先试 musicdl 官方解析，再走第三方兜底（_parsewiththirdpartapis）
+    if source_client is not None:
         search_row = dict((getattr(song, "raw_data", None) or {}).get("search") or {})
         search_row.setdefault("MUSICRID", f"MUSIC_{song_id}")
         search_row.setdefault("SONGNAME", str(getattr(song, "song_name", "") or ""))
         search_row.setdefault("ARTIST", str(getattr(song, "singers", "") or ""))
         search_row.setdefault("ALBUM", str(getattr(song, "album", "") or ""))
         search_row.setdefault("DURATION", str(getattr(song, "duration_s", 0) or 0))
-        try:
-            resolved = source_client._parsewithofficialapiv1(search_result=search_row)
-            url = getattr(resolved, "download_url", None)
-            if isinstance(url, str) and url.startswith("http") and is_playable_ext(getattr(resolved, "ext", None)):
-                return resolved
-        except Exception:
-            pass
+        for method_name in ("_parsewithofficialapiv1", "_parsewiththirdpartapis"):
+            parser = getattr(source_client, method_name, None)
+            if not callable(parser):
+                continue
+            try:
+                resolved = parser(search_result=search_row)
+                url = getattr(resolved, "download_url", None)
+                if isinstance(url, str) and url.startswith("http") and is_playable_ext(getattr(resolved, "ext", None)):
+                    hdrs = dict(getattr(resolved, "default_download_headers", None) or {})
+                    ok, _size = _probe_audio_url(url, hdrs, duration_s=duration_s, timeout=4.0)
+                    if not ok:
+                        continue
+                    return resolved
+            except Exception:
+                continue
     return None
 
 

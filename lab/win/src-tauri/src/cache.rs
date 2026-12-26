@@ -77,10 +77,48 @@ pub fn lyric_path_for(id: &str) -> PathBuf {
     lyrics_root().join(format!("{}.json", safe_stem(id)))
 }
 
-/// 命中返回文件长度；半截 / 空文件（上次下载中途被杀）当作没命中并删掉。
+/// 校验文件前 64 字节是否为标准未加密音频头（拦截加密格式或错误页污染本机缓存）。
+pub fn is_valid_audio_header(head: &[u8]) -> bool {
+    if head.len() < 4 {
+        return false;
+    }
+    let check = |b: &[u8]| -> bool {
+        if b.len() < 4 {
+            return false;
+        }
+        if b.starts_with(b"fLaC") || b.starts_with(b"ID3") || b.starts_with(b"OggS") {
+            return true;
+        }
+        if b[0] == 0xFF && (b[1] & 0xE0) == 0xE0 {
+            return true;
+        }
+        if b.len() >= 8 && &b[4..8] == b"ftyp" {
+            return true;
+        }
+        if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WAVE" {
+            return true;
+        }
+        false
+    };
+    if check(head) {
+        return true;
+    }
+    let trimmed = head.iter().position(|&x| x != 0).map(|i| &head[i..]).unwrap_or(&[]);
+    check(trimmed)
+}
+
+/// 命中返回文件长度；半截 / 空文件 / 非法音频头当作没命中并自动删除。
 pub fn lookup(path: &Path) -> Option<u64> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() < 64 * 1024 {
+        let _ = std::fs::remove_file(path);
+        return None;
+    }
+    let mut head = [0u8; 64];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .unwrap_or(0);
+    if !is_valid_audio_header(&head[..n]) {
         let _ = std::fs::remove_file(path);
         return None;
     }

@@ -32,7 +32,7 @@ from ..core.song_ids import resolve_song_id
 from ..core.text import clean  # noqa: F401
 from ..lyrics import LyricService
 from .song_item import song_to_item  # noqa: F401
-from .kuwo_fast import resolve_kuwo_song
+from .kuwo_fast import fallback_qq_audio, resolve_kuwo_song
 from .searching import SearchMixin
 from .sources import SourceMixin
 from ..storage import Storage, url_ttl_seconds
@@ -248,17 +248,31 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         if not keyword:
             return song
         try:
-            # 只重搜这首歌所在的音源，别把其他音源也打一遍
-            results = self._search_selected(keyword, {source})
+            # 只重搜这首歌所在的音源；allow_fast=False 防止再掉回无直链的极速搜索死循环
+            results = self._search_selected(keyword, {source}, allow_fast=False)
         except Exception:
             return song
         for candidate in results.get(getattr(song, "source", None), []) or []:
             if str(getattr(candidate, "identifier", "")) == str(getattr(song, "identifier", "")):
+                cand_url = getattr(candidate, "download_url", None)
+                if isinstance(cand_url, str) and cand_url.startswith("http") and self.url_alive(candidate, cand_url) is None:
+                    try:
+                        self._remember(candidate)  # 入库失败不能把「已经拿到新直链」这件事也搞砸
+                    except Exception:
+                        pass
+                    return candidate
+
+        # 最保守兜底：原音源（如酷我）加密或提示登录过期拿不到可播直链时，
+        # 只向 QQ 音乐搜 2 首找可播直链，保留原 ID 并存回 Redis 数据库。
+        if source != "QQMusicClient":
+            qq_resolved = fallback_qq_audio(song, work_dir=self.work_dir, progress=self._quiet_progress())
+            if qq_resolved is not None:
+                timing_log(f"原音源不可用，已通过 QQ 音乐兜底补齐直链并入库: {keyword}")
                 try:
-                    self._remember(candidate)  # 入库失败不能把「已经拿到新直链」这件事也搞砸
+                    self._remember(qq_resolved)
                 except Exception:
                     pass
-                return candidate
+                return qq_resolved
         return song
 
     # ------------------------------------------------------------------ 直链

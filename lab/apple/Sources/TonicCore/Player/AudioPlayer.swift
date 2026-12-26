@@ -396,9 +396,10 @@ public final class AudioPlayer {
         loadTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
 
-            // ① 本机：存过就直接放文件，弱网 / 断网都不怕
+            // ① 本机：存过就直接放文件，弱网 / 断网都不怕（顺带剔除 6 秒短提示音坏缓存）
             if minimum.rawValue <= SourceKind.local.rawValue,
-               let cache = self.cache, let local = await cache.file(for: song.id, ext: song.ext) {
+               let cache = self.cache,
+               let local = await cache.file(for: song.id, ext: song.ext, expectedDuration: song.durationSeconds) {
                 guard !Task.isCancelled else { return }
                 self.load(local, headers: [:], kind: .local)
                 return

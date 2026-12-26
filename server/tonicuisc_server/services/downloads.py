@@ -28,7 +28,7 @@ from ..core.config import SETTINGS
 from ..core.constants import AUDIO_SUFFIXES, SEARCH_RESIDUE_MAX_AGE, USER_AGENT
 from ..core.errors import DownloadFailed, SongNotFound
 from ..core.logging import download_log, timing_log
-from ..core.mime import is_playable_ext, is_valid_audio_bytes, is_valid_audio_file
+from ..core.mime import is_playable_ext, is_valid_audio_bytes, is_valid_audio_file, is_valid_audio_header
 from ..core.song_ids import legacy_parts, public_song_id, resolve_song_id
 from ..core.text import clean
 from ..core.locks import bounded_lock
@@ -609,15 +609,44 @@ class DownloadMixin:
         「一点声音都没有」——播放器的错误事件在部分后端上会被吞掉（见
         `player_controller.dart` 的看门狗注释），所以必须在服务端先验一次。
 
-        只取 1 个字节（``Range: bytes=0-1``），拿到响应头就断开，代价很小。
+        只取前 64 字节（``Range: bytes=0-63``）：顺带校验音频头魔数与总长度，
+        拦截已失效/加密的酷我 ``.flac`` 或 6 秒「登录状态已过期」语音提示，迫使上层自动刷新换源。
         """
         if not isinstance(url, str) or not url.startswith("http"):
             return "没有可用直链"
         try:
-            response = self._open_url(song, url, timeout=timeout, extra_headers={"Range": "bytes=0-1"})
+            response = self._open_url(song, url, timeout=timeout, extra_headers={"Range": "bytes=0-63"})
         except Exception as exc:
             return str(exc) or exc.__class__.__name__
         try:
+            status = int(getattr(response, "status_code", 200) or 200)
+            headers = getattr(response, "headers", None) or {}
+            total_bytes: int | None = None
+            if status == 206:
+                cr = str(headers.get("Content-Range") or "")
+                if "/" in cr:
+                    tail = cr.rsplit("/", 1)[-1].strip()
+                    if tail.isdigit():
+                        total_bytes = int(tail)
+            else:
+                cl = str(headers.get("Content-Length") or "").strip()
+                if cl.isdigit():
+                    total_bytes = int(cl)
+            duration_s = int(getattr(song, "duration_s", 0) or 0)
+            if total_bytes and duration_s >= 45:
+                min_expected = max(300_000, min(duration_s * 4_000, 600_000))
+                if total_bytes < min_expected:
+                    return f"音频体积异常偏小（{total_bytes} 字节），疑似短提示音"
+            iter_fn = getattr(response, "iter_content", None)
+            if callable(iter_fn):
+                head = b""
+                for chunk in iter_fn(chunk_size=64):
+                    if isinstance(chunk, (bytes, bytearray)):
+                        head += bytes(chunk)
+                    if len(head) >= 64:
+                        break
+                if len(head) >= 4 and not is_valid_audio_header(head[:64]):
+                    return "音频文件头异常（疑似加密格式或错误页）"
             return None
         finally:
             response.close()
@@ -685,6 +714,27 @@ class DownloadMixin:
                 lrc = old_lrc
         if lrc.exists():
             return lrc.read_text(encoding="utf-8", errors="ignore")
+        # 若 Redis 已有缓存的增强歌词（KRC），直接折算成标准 LRC（~1ms），不必再花 3 秒去拉 newlyric.kuwo.cn
+        cached_enhanced = self.storage.load_lyrics(item_id)
+        if isinstance(cached_enhanced, dict) and cached_enhanced.get("lines"):
+            lrc_lines: list[str] = []
+            for entry in cached_enhanced["lines"]:
+                if not isinstance(entry, dict):
+                    continue
+                line_text = str(entry.get("text") or "").strip()
+                if not line_text:
+                    continue
+                start_ms = max(int(entry.get("start") or 0), 0)
+                minutes, rem_ms = divmod(start_ms, 60_000)
+                seconds, cs = divmod(rem_ms, 1000)
+                lrc_lines.append(f"[{minutes:02d}:{seconds:02d}.{cs // 10:02d}]{line_text}")
+            if lrc_lines:
+                rendered = "\n".join(lrc_lines)
+                try:
+                    song.lyric = rendered
+                except Exception:
+                    pass
+                return rendered
         # 酷我极速搜索阶段不预拉 LRC；客户端明确请求纯文本歌词时再按需拉一次并缓存到内存
         if getattr(song, "source", None) == "KuwoMusicClient" and getattr(song, "identifier", None):
             fetched = fetch_kuwo_lyric(str(song.identifier))

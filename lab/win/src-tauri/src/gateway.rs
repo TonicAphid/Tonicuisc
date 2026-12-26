@@ -379,7 +379,9 @@ fn spawn_prefetch(
         let Ok(bytes) = response.bytes().await else {
             return;
         };
-        if (bytes.len() as u64) < MIN_CACHE_BYTES {
+        if (bytes.len() as u64) < MIN_CACHE_BYTES
+            || !crate::cache::is_valid_audio_header(&bytes[..bytes.len().min(64)])
+        {
             return;
         }
         if crate::cache::write_atomic(&path, &bytes).is_ok() {

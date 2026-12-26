@@ -52,25 +52,27 @@ public actor AudioCache {
     public static let knownExtensions = ["mp3", "m4a", "flac", "aac", "wav", "ogg"]
 
     /// 命中就返回本地文件。顺手刷一下 mtime，淘汰时按最久没用过的先删。
-    public func file(for songID: String, ext: String) -> URL? {
+    /// 若传了歌曲时长（>= 45s），还会自动剔除 < 300KB 的异常短文件（如酷我 6 秒「登录状态已过期」提示音）。
+    public func file(for songID: String, ext: String, expectedDuration: Int = 0) -> URL? {
         var candidates: [String] = ext.isEmpty ? [] : [ext]
         candidates.append(contentsOf: Self.knownExtensions)
         candidates.append("")  // 没有扩展名的旧文件
 
         for candidate in candidates {
-            if let url = validFile(songID: songID, ext: candidate) {
+            if let url = validFile(songID: songID, ext: candidate, expectedDuration: expectedDuration) {
                 return url
             }
         }
         return nil
     }
 
-    /// 单个候选：够大才算命中，空文件 / 半截文件顺手删掉（不然会「命中」却放不出声）。
-    private func validFile(songID: String, ext: String) -> URL? {
+    /// 单个候选：够大才算命中，空文件 / 半截文件 / 6 秒短提示音顺手删掉（不然会「命中」却放不出正歌）。
+    private func validFile(songID: String, ext: String, expectedDuration: Int = 0) -> URL? {
         let url = fileURL(songID: songID, ext: ext)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size > 64 * 1024 else {
+        let minBytes = expectedDuration >= 45 ? max(300 * 1024, min(expectedDuration * 4000, 600 * 1024)) : 64 * 1024
+        guard size >= minBytes else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

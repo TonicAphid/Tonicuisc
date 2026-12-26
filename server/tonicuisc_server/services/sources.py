@@ -302,6 +302,7 @@ class SourceMixin:
         need: int | None = None,
         *,
         background: bool = False,
+        allow_fast: bool = True,
     ) -> dict[str, list[Any]]:
         """只请求被选中的音源。
 
@@ -332,7 +333,7 @@ class SourceMixin:
             source_client = clients[name]
             # 真实 KuwoMusicClient 走无锁极速搜索：1 个 HTTP 请求拿整页（不预解析直链和歌词），
             # 失败或返回空时自动回退到 musicdl 原生 search()。单测里的 _SourceStub 不走这里。
-            if name == "KuwoMusicClient" and type(source_client).__name__ == "KuwoMusicClient":
+            if allow_fast and name == "KuwoMusicClient" and type(source_client).__name__ == "KuwoMusicClient":
                 started = time.perf_counter()
                 try:
                     # 一次至少多拿一页（30 条），翻到第 2 页直接命中缓存不用再联网

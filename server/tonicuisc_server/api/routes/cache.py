@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -121,6 +122,24 @@ async def cache_fill(item_id: str) -> Response:
     return JSONResponse({"status": status}, status_code=202)
 
 
+def _is_local_client(request: Request) -> bool:
+    """本机 / 局域网直连不限速，仅对外网客户端应用 4 MB/s 带宽保护。"""
+    raw = ""
+    if SETTINGS.trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for") or ""
+        if forwarded:
+            raw = forwarded.split(",")[0].strip()
+    if not raw and request.client:
+        raw = request.client.host or ""
+    if not raw:
+        return False
+    try:
+        addr = ipaddress.ip_address(raw)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
 @router.api_route("/api/cache/{item_id:path}", methods=["GET", "HEAD"])
 async def cache_audio(item_id: str, request: Request) -> Response:
     """把缓存里的整首发出去（支持 Range / 206）。
@@ -149,7 +168,7 @@ async def cache_audio(item_id: str, request: Request) -> Response:
             headers={"X-Tonicuisc-Cached": "0"},
         )
     path, _size = info
-    rate_bytes = max(SETTINGS.cache_rate_limit_mb, 0.0) * 1024 * 1024
+    rate_bytes = 0.0 if _is_local_client(request) else max(SETTINGS.cache_rate_limit_mb, 0.0) * 1024 * 1024
     return throttled_file_response(
         path,
         request,
