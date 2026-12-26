@@ -92,6 +92,9 @@ public final class AudioPlayer {
     @ObservationIgnored private var streamLoader: StreamingCacheLoader?
     /// 当前 item 是不是走的 `streamLoader`——失败时要先退回普通播放，再按来源逐级回退。
     @ObservationIgnored private var usedStreamLoader = false
+    /// 下一首预取的直链缓存（5 分钟有效）：切歌时省掉一次 /api/url 往返，弱网切歌快很多。
+    @ObservationIgnored private var prefetchedSource: (songID: String, source: PlaybackSource, at: Date)?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private let networkCondition = NetworkCondition()
     /// 蜂窝 / 个人热点 / 低数据模式下要不要也缓存。默认不缓存：
     /// 缓存要把整首拉下来，而用户在流量网络下可能只听十几秒就切走。
@@ -404,16 +407,23 @@ public final class AudioPlayer {
 
             let key = self.api.apiKey ?? ""
 
-            // ② 直链：CDN 直连，带宽高、起播最快
+            // ② 直链：CDN 直连，带宽高、起播最快（优先复用切歌前预取好的直链，省掉一次往返）
             var source: PlaybackSource?
             if minimum.rawValue <= SourceKind.direct.rawValue {
-                do {
-                    source = try await self.api.playbackSource(for: song.id)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    // 直链拿不到（音源过期 / CDN 403）就退回服务端缓存 / 中转
-                    Log.player.info("直链不可用，继续回退：\(error.localizedDescription, privacy: .public)")
+                if let cached = self.prefetchedSource,
+                   cached.songID == song.id,
+                   Date().timeIntervalSince(cached.at) < 240 {
+                    source = cached.source
+                    self.prefetchedSource = nil
+                } else {
+                    do {
+                        source = try await self.api.playbackSource(for: song.id)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        // 直链拿不到（音源过期 / CDN 403）就退回服务端缓存 / 中转
+                        Log.player.info("直链不可用，继续回退：\(error.localizedDescription, privacy: .public)")
+                    }
                 }
             }
 
@@ -519,11 +529,11 @@ public final class AudioPlayer {
         // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
         // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
         //
-        // `PreferPreciseDurationAndTiming`：音源大多是 VBR MP3 / FLAC，关掉它后
-        // AVPlayer 会按平均码率估算字节偏移来 seek，导致落点音频和 `currentTime()`
-        // 报出来的时间永久错位（典型表现：点歌词跳转后，歌词一直比音乐快或慢半拍到一两秒）。
-        // 现在播放已经改回 CDN 直链优先（不再先走慢速服务端缓存），必须保持开启以保证跳转精准。
-        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        // `PreferPreciseDurationAndTiming`：
+        // - 本地文件：开着（扫盘 <5ms），保证 VBR MP3 / FLAC 跳转完全精准；
+        // - 远程弱网流：必须关闭！开着时 AVFoundation 会在开播前通过网络全量扫描 MP3 帧，
+        //   弱网下会把首播拖慢 5~15 秒。精准跳转已由 `player.seek(toleranceBefore:.zero)` 兜底。
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: url.isFileURL]
 
         streamLoader?.invalidate()
         streamLoader = nil
@@ -560,8 +570,8 @@ public final class AudioPlayer {
         sourceKind = kind
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
-            // 后台播放保留 20 秒前向缓冲余量，抗锁屏网络抖动与限速
-            item.preferredForwardBufferDuration = 20
+            // 弱网起播只要求 6 秒前向缓冲（比 20 秒起播快 3 倍），网速好时 AVPlayer 与 pump 仍会自动继续缓冲整首
+            item.preferredForwardBufferDuration = 6
         }
         observeEnd(of: item)
         observeStall(of: item)
@@ -583,7 +593,33 @@ public final class AudioPlayer {
         updateNowPlaying()
         reportHistory()
         endBackgroundTransition()
+        prefetchNextDirectSource()
         Log.player.info("开始播放 \(self.queue.current?.name ?? "", privacy: .public)")
+    }
+
+    /// 预热队列下一首的直链地址（不拉音频字节，只省掉切歌时的 `/api/url` 往返）。
+    private func prefetchNextDirectSource() {
+        prefetchTask?.cancel()
+        let nextPos = queue.position + 1
+        guard nextPos >= 0, nextPos < queue.order.count else { return }
+        let songIndex = queue.order[nextPos]
+        guard queue.songs.indices.contains(songIndex) else { return }
+        let nextSong = queue.songs[songIndex]
+        if let cached = prefetchedSource, cached.songID == nextSong.id, Date().timeIntervalSince(cached.at) < 180 {
+            return
+        }
+        let api = self.api
+        let cache = self.cache
+        prefetchTask = Task { [weak self] in
+            // 稍微延后 1.5 秒，绝不抢当前歌的首播带宽
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            if let cache, await cache.file(for: nextSong.id, ext: nextSong.ext) != nil {
+                return
+            }
+            guard let source = try? await api.playbackSource(for: nextSong.id), !Task.isCancelled else { return }
+            self?.prefetchedSource = (nextSong.id, source, Date())
+        }
     }
 
     private func observeStall(of item: AVPlayerItem) {

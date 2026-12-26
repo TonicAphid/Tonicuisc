@@ -141,6 +141,7 @@ def create_app() -> FastAPI:
     # 注册顺序决定嵌套顺序：后注册的在外层。
     # WebSessionMiddleware 必须在 AuthGuardMiddleware 外层——它要把 Cookie 换成 X-API-Key，闸门才认；
     # AccessLogMiddleware 在最外层，连 401 也记一行；三者均为纯 ASGI 中间件，零 BaseHTTPMiddleware 额外拷贝。
+    app.add_middleware(mw.JsonGZipMiddleware)
     app.add_middleware(mw.AuthGuardMiddleware)
     app.add_middleware(mw.WebSessionMiddleware)
     app.add_middleware(mw.AccessLogMiddleware)

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import queue
 import threading
 import time
@@ -181,3 +182,97 @@ class AccessLogMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             log()
+
+
+class JsonGZipMiddleware:
+    """仅对 JSON / 文本响应启用 GZip 压缩（绝不碰音频流与下载），弱网下省 80%~90% 流量。"""
+
+    _SKIP_PREFIXES = ("/api/stream", "/api/cache", "/api/download")
+
+    def __init__(self, app: Any, minimum_size: int = 1024, compresslevel: int = 5) -> None:
+        self.app = app
+        self.minimum_size = minimum_size
+        self.compresslevel = compresslevel
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "")
+        if any(path.startswith(prefix) for prefix in self._SKIP_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        accept = (_get_header(scope, b"accept-encoding") or "").lower()
+        if "gzip" not in accept:
+            await self.app(scope, receive, send)
+            return
+
+        start_message: dict[str, Any] | None = None
+        should_compress = False
+        chunks: list[bytes] = []
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            nonlocal start_message, should_compress
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                status = int(message.get("status", 200))
+                headers = list(message.get("headers") or ())
+                content_type = ""
+                has_encoding = False
+                for key, value in headers:
+                    lk = key.lower()
+                    if lk == b"content-type":
+                        content_type = value.decode("latin-1", "ignore").lower()
+                    elif lk == b"content-encoding":
+                        has_encoding = True
+                compressible = (
+                    status == 200
+                    and not has_encoding
+                    and (
+                        content_type.startswith("application/json")
+                        or content_type.startswith("text/")
+                        or content_type.startswith("application/javascript")
+                    )
+                )
+                if compressible:
+                    should_compress = True
+                    start_message = message
+                    return
+                await send(message)
+                return
+
+            if msg_type == "http.response.body" and should_compress:
+                body = message.get("body") or b""
+                if body:
+                    chunks.append(body)
+                if message.get("more_body", False):
+                    return
+
+                raw = b"".join(chunks)
+                chunks.clear()
+                assert start_message is not None
+                headers = list(start_message.get("headers") or ())
+                if len(raw) >= self.minimum_size:
+                    compressed = gzip.compress(raw, compresslevel=self.compresslevel)
+                    filtered = [
+                        (k, v)
+                        for k, v in headers
+                        if k.lower() not in (b"content-length", b"content-encoding")
+                    ]
+                    filtered.append((b"content-encoding", b"gzip"))
+                    filtered.append((b"content-length", str(len(compressed)).encode("ascii")))
+                    if not any(k.lower() == b"vary" for k, _ in filtered):
+                        filtered.append((b"vary", b"Accept-Encoding"))
+                    await send({**start_message, "headers": filtered})
+                    await send({"type": "http.response.body", "body": compressed, "more_body": False})
+                else:
+                    await send(start_message)
+                    await send({"type": "http.response.body", "body": raw, "more_body": False})
+                should_compress = False
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)

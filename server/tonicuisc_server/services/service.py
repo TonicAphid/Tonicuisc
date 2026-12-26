@@ -311,16 +311,30 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         }
 
     def _usable_url(self, song: Any, *, check: bool = True) -> tuple[str | None, str | None]:
-        """返回 (直链, 不可用原因)。不可用时原因不为 None。"""
+        """返回 (直链, 不可用原因)。不可用时原因不为 None。
+
+        对同一条直链的「存活探测」做 10 分钟进程内记忆，避免每次切歌都阻塞探一遍 CDN（弱网下动辄多等 1~6 秒）。
+        """
         url = getattr(song, "download_url", None)
         if not isinstance(url, str) or not url.startswith("http"):
             return None, "该歌曲没有可直接播放的链接"
         if not check:
             return url, None
+        alive_cache: dict[str, float] = getattr(self, "_url_alive_cache", None)
+        if alive_cache is None:
+            alive_cache = {}
+            self._url_alive_cache = alive_cache
+        now = time.monotonic()
+        if alive_cache.get(url, 0.0) > now:
+            return url, None
         problem = self.url_alive(song, url)
         if problem is not None:
+            alive_cache.pop(url, None)
             timing_log(
                 f"直链失效，准备重搜: {clean(getattr(song, 'song_name', '') or '')}（{problem[:120]}）"
             )
             return url, problem
+        if len(alive_cache) > 512:
+            alive_cache.clear()
+        alive_cache[url] = now + 600.0
         return url, None

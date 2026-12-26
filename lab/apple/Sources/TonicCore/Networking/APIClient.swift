@@ -18,6 +18,13 @@ public enum URLSessionProvider {
         // 搜索要走多个音源并行请求，服务端自己就会花十几秒，客户端得给足时间。
         configuration.timeoutIntervalForResource = 120
         configuration.waitsForConnectivity = true
+        configuration.allowsExpensiveNetworkAccess = true
+        configuration.allowsConstrainedNetworkAccess = true
+        configuration.httpMaximumConnectionsPerHost = 6
+        #if os(iOS)
+        // Wi-Fi 与蜂窝 IPv6 切换时平滑交接，避免弱网切换瞬间请求全部挂死
+        configuration.multipathServiceType = .handover
+        #endif
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
         return URLSession(configuration: configuration)
@@ -93,6 +100,9 @@ public struct APIClient: Sendable {
         guard let url = try? makeURL(path: path, query: []) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
+        if url.scheme?.lowercased() == "https" {
+            request.assumesHTTP3Capable = true
+        }
         request.setValue(AppInfo.userAgent, forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
@@ -114,8 +124,13 @@ public struct APIClient: Sendable {
     // MARK: - 内部实现
 
     private func send(_ method: HTTPMethod, path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
-        var request = URLRequest(url: try makeURL(path: path, query: query))
+        let url = try makeURL(path: path, query: query)
+        var request = URLRequest(url: url)
         request.httpMethod = method.rawValue
+        // 直接尝试 HTTP/3 (QUIC) 建连：在 IPv6 弱网下省去一次 HTTP/2 Alt-Svc 往返，首包延迟大幅下降
+        if url.scheme?.lowercased() == "https" {
+            request.assumesHTTP3Capable = true
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(AppInfo.userAgent, forHTTPHeaderField: "User-Agent")
         if let apiKey, !apiKey.isEmpty {

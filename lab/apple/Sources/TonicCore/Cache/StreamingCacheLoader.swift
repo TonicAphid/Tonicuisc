@@ -59,7 +59,8 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     /// 后台切歌/锁屏时连接容易被系统或 CDN 中断：记录续传起点与重试次数，支持 Range 自动续传。
     private var pumpResumeOffset: Int64 = 0
     private var pumpRetries = 0
-    private static let maxPumpRetries = 3
+    private static let maxPumpRetries = 5
+    private static let retryDelays: [TimeInterval] = [0.5, 1.2, 2.5, 4.0, 6.0]
 
     // MARK: AVPlayer 的请求
 
@@ -78,9 +79,9 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
     private var rangeTasks: [Int: Pending] = [:]
     private var invalidated = false
 
-    /// 请求的起点比已下载的位置远出这么多，就单独开 Range 连接，而不是干等 pump。
-    private static let nearWindow: Int64 = 2 * 1024 * 1024
-    private static let chunkSize: Int64 = 256 * 1024
+    /// 请求的起点比已下载的位置远出这么多，就单独开 Range 连接，而不是干等 pump（弱网 512KB 更灵敏）。
+    private static let nearWindow: Int64 = 512 * 1024
+    private static let chunkSize: Int64 = 128 * 1024
 
     init(originalURL: URL, headers: [String: String], songID: String, ext: String, cache: AudioCache) {
         self.originalURL = originalURL
@@ -95,11 +96,14 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         operations.underlyingQueue = queue
 
         let configuration = URLSessionConfiguration.default
-        // 声明为音视频流服务：防止 App 进后台后被 iOS 网络调度器大幅限速或挂起
+        // 声明为音视频流服务：防止 App 进后台后被 iOS 网络调度器大幅限速或挂起；
+        // 弱网 / 低数据模式下同样允许播放音频流，不静默卡死。
         configuration.networkServiceType = .avStreaming
         configuration.waitsForConnectivity = true
+        configuration.allowsExpensiveNetworkAccess = true
+        configuration.allowsConstrainedNetworkAccess = true
         configuration.httpMaximumConnectionsPerHost = 4
-        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30 * 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpAdditionalHeaders = ["User-Agent": AppInfo.userAgent]
@@ -160,6 +164,9 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
 
     private func makeRequest() -> URLRequest {
         var request = URLRequest(url: originalURL)
+        if originalURL.scheme?.lowercased() == "https" {
+            request.assumesHTTP3Capable = true
+        }
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -176,7 +183,7 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
         task.resume()
     }
 
-    /// 后台下载连接意外断开时，若服务器支持 Range，则从已下载字节处无感续传，避免卡死或丢弃缓存。
+    /// 弱网/后台下载连接意外断开时，若服务器支持 Range，按退避间隔无感续传，避免瞬时断网瞬间烧光重试次数。
     private func tryResumePump() -> Bool {
         guard !invalidated,
               supportsRange,
@@ -187,14 +194,19 @@ final class StreamingCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSe
               pumpRetries < Self.maxPumpRetries else {
             return false
         }
+        let attemptIndex = pumpRetries
         pumpRetries += 1
-        pumpResumeOffset = downloaded
-        var request = makeRequest()
-        request.setValue("bytes=\(downloaded)-", forHTTPHeaderField: "Range")
-        let task = session.dataTask(with: request)
-        task.priority = URLSessionTask.highPriority
-        pump = task
-        task.resume()
+        let delay = attemptIndex < Self.retryDelays.count ? Self.retryDelays[attemptIndex] : 4.0
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.invalidated, !self.pumpFinished, self.writer != nil else { return }
+            self.pumpResumeOffset = self.downloaded
+            var request = self.makeRequest()
+            request.setValue("bytes=\(self.downloaded)-", forHTTPHeaderField: "Range")
+            let task = self.session.dataTask(with: request)
+            task.priority = URLSessionTask.highPriority
+            self.pump = task
+            task.resume()
+        }
         return true
     }
 

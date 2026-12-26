@@ -25,6 +25,11 @@
 {
 	storage file_system {STORAGE}
 
+	# 显式启用 HTTP/3 (QUIC)：IPv6 移动弱网下 1-RTT/0-RTT 建连、抗丢包与切换网络不掉线
+	servers {
+		protocols h1 h2 h3
+	}
+
 	log {
 		format filter {
 			wrap console
@@ -72,6 +77,12 @@
 	reverse_proxy {WEB_UPSTREAM} {
 		# 音频流可能比较大，别让反代提前断开
 		flush_interval -1
+		# 与本机 Python 保持长连接池，减少每次请求的本地建连开销
+		transport http {
+			versions 1.1
+			keepalive 90s
+			keepalive_idle_conns 64
+		}
 	}
 
 	# Caddy 默认监听所有网卡（含 IPv6），双栈入口天然支持，不需要显式 bind。
