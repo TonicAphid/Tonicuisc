@@ -262,8 +262,9 @@ def _pick_redis_asset(release: dict[str, Any]) -> tuple[str, str, str]:
         url = str(chosen.get("browser_download_url") or "")
         return ver, url, _resolve_checksum_from_release(release, chosen)
 
-    # Linux：使用官方源码发布包
-    url = f"https://download.redis.io/releases/redis-{ver}.tar.gz"
+    # Linux：优先走 GitHub tag 源码包（可自动走 v4.gh-proxy.org 等加速镜像），download.redis.io 仅作最后兜底
+    git_tag = tag or ver
+    url = f"https://github.com/redis/redis/archive/refs/tags/{git_tag}.tar.gz"
     return ver, url, ""
 
 
@@ -326,6 +327,10 @@ def _safe_tar_extract(tar: tarfile.TarFile, dest: Path) -> None:
 def _download_verified(url: str, dest: Path, expected_sha256: str, *, label: str) -> bool:
     """按镜像优先顺序下载；若提供了 SHA-256 则强制校验，校验失败自动换下一个源。"""
     candidates = download_candidates(url) if "github.com" in url else [url]
+    if "github.com/redis/redis/archive/refs/tags/" in url:
+        ver = _version_string(url.rsplit("/", 1)[-1].removesuffix(".tar.gz"))
+        if ver:
+            candidates.append(f"https://download.redis.io/releases/redis-{ver}.tar.gz")
     errors: list[str] = []
     for index, candidate in enumerate(candidates, start=1):
         host = candidate.split("/")[2] if "//" in candidate else candidate

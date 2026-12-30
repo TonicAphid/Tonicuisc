@@ -221,53 +221,59 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
         """直链缺失或失效后刷新单首直链。失败返回原对象。
 
         酷我优先按 ``identifier`` 直接解析这一首（~0.2s，不重搜整页、不抢搜索锁）；
-        其它音源或单曲直解失败时，再回退到关键词重搜。
+        酷我单曲直解失败后直接走 QQ 音乐 2 条兜底，**不再**整页重搜 30 首酷我（否则会白耗 60-90 秒）；
+        其它音源才回退到关键词重搜。
         """
         source = str(getattr(song, "source", "") or "")
+        t0 = time.monotonic()
+        kuwo_attempted = False
         if source == "KuwoMusicClient" and getattr(song, "identifier", None):
+            kuwo_attempted = True
             try:
-                clients = getattr(self.client, "music_clients", None)
+                # 直接走 mobi.kuwo.cn 按音质直解 + 魔数/时长校验，不跑 musicdl 慢速第三方串行探测
+                resolved = resolve_kuwo_song(song, source_client=None, timeout=3.0)
             except Exception:
-                clients = None
-            source_client = clients.get(source) if isinstance(clients, dict) else None
-            if type(source_client).__name__ == "KuwoMusicClient":
+                resolved = None
+            if resolved is not None:
                 try:
-                    resolved = resolve_kuwo_song(song, source_client=source_client)
+                    self._remember(resolved)
                 except Exception:
-                    resolved = None
-                if resolved is not None:
-                    try:
-                        self._remember(resolved)
-                    except Exception:
-                        pass
-                    return resolved
+                    pass
+                return resolved
 
         keyword = " ".join(
             part for part in (str(getattr(song, "song_name", "") or ""), str(getattr(song, "singers", "") or "")) if part
         ).strip()
         if not keyword:
             return song
-        try:
-            # 只重搜这首歌所在的音源；allow_fast=False 防止再掉回无直链的极速搜索死循环
-            results = self._search_selected(keyword, {source}, allow_fast=False)
-        except Exception:
-            return song
-        for candidate in results.get(getattr(song, "source", None), []) or []:
-            if str(getattr(candidate, "identifier", "")) == str(getattr(song, "identifier", "")):
-                cand_url = getattr(candidate, "download_url", None)
-                if isinstance(cand_url, str) and cand_url.startswith("http") and self.url_alive(candidate, cand_url) is None:
-                    try:
-                        self._remember(candidate)  # 入库失败不能把「已经拿到新直链」这件事也搞砸
-                    except Exception:
-                        pass
-                    return candidate
+
+        if not kuwo_attempted:
+            try:
+                # 仅非酷我音源才关键词重搜原音源；allow_fast=False 防止掉回无直链极速搜索死循环
+                results = self._search_selected(keyword, {source}, allow_fast=False)
+            except Exception:
+                results = {}
+            for candidate in results.get(getattr(song, "source", None), []) or []:
+                if str(getattr(candidate, "identifier", "")) == str(getattr(song, "identifier", "")):
+                    cand_url = getattr(candidate, "download_url", None)
+                    if isinstance(cand_url, str) and cand_url.startswith("http") and self.url_alive(candidate, cand_url) is None:
+                        try:
+                            self._remember(candidate)  # 入库失败不能把「已经拿到新直链」这件事也搞砸
+                        except Exception:
+                            pass
+                        return candidate
 
         # 最保守兜底：原音源（如酷我）加密或提示登录过期拿不到可播直链时，
         # 只向 QQ 音乐搜 2 首找可播直链，保留原 ID 并存回 Redis 数据库。
         if source != "QQMusicClient":
+            t_qq = time.monotonic()
             qq_resolved = fallback_qq_audio(song, work_dir=self.work_dir, progress=self._quiet_progress())
             if qq_resolved is not None:
-                timing_log(f"原音源不可用，已通过 QQ 音乐兜底补齐直链并入库: {keyword}")
+                now = time.monotonic()
+                timing_log(
+                    f"原音源不可用，已通过 QQ 音乐兜底补齐直链并入库: {keyword} "
+                    f"(原源 {t_qq - t0:.2f}s → QQ兜底 {now - t_qq:.2f}s)"
+                )
                 try:
                     self._remember(qq_resolved)
                 except Exception:

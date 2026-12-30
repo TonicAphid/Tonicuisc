@@ -25,6 +25,8 @@ final class LyricsModel {
 
     var api: TonicAPI
     private let cache: LyricsCache
+    /// 歌词加载就绪回调（供会话层立刻刷新锁屏 / 控制中心当前句，后台切歌也能秒出词）。
+    var onReady: (@MainActor () -> Void)?
 
     private var task: Task<Void, Never>?
     /// 上一次是「请求失败」（网络 / 服务端错误），而不是「确实没有歌词」。
@@ -75,7 +77,9 @@ final class LyricsModel {
     /// token 之间的空格按 `spaceAfter` 补，和歌词页渲染保持一致
     /// （英文逐词歌词不补空格会粘成一串）。
     func currentLine(at time: TimeInterval) -> String? {
-        guard let index = timeline.index(at: time), timeline.rows.indices.contains(index) else {
+        guard state == .ready,
+              let index = timeline.index(at: time),
+              timeline.rows.indices.contains(index) else {
             return nil
         }
         let row = timeline.rows[index]
@@ -98,6 +102,7 @@ final class LyricsModel {
             if built.hasLines {
                 timeline = built
                 state = .ready
+                onReady?()
                 return
             }
         }
@@ -118,6 +123,7 @@ final class LyricsModel {
             timeline = built
             if built.hasLines {
                 state = .ready
+                onReady?()
                 await cache.save(lyrics, for: songID)
             } else {
                 // 等满 20 秒服务端还是没抓完（`ready == false`）≠ 确实没有歌词：

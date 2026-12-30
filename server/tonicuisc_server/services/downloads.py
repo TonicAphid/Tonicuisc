@@ -614,6 +614,10 @@ class DownloadMixin:
         """
         if not isinstance(url, str) or not url.startswith("http"):
             return "没有可用直链"
+        from .kuwo_fast import _is_spatial_or_dolby_url
+
+        if _is_spatial_or_dolby_url(url):
+            return "杜比全景声/空间音效版本，自动切换为标准立体声"
         try:
             response = self._open_url(song, url, timeout=timeout, extra_headers={"Range": "bytes=0-63"})
         except Exception as exc:

@@ -30,10 +30,10 @@ META_TIMEOUT = 20.0
 #: 下载缓冲块
 DOWNLOAD_CHUNK = 256 * 1024
 
-#: GitHub 加速镜像（前缀式：把原始 URL 整个接在后面）
+#: GitHub 加速镜像（前缀式：把原始 URL 整个接在后面；优先 v4.gh-proxy.org）
 DEFAULT_GH_PROXIES = (
-    "https://gh-proxy.com/",
     "https://v4.gh-proxy.org/",
+    "https://gh-proxy.com/",
     "https://ghfast.top/",
     "https://ghproxy.net/",
 )

@@ -114,6 +114,8 @@ public final class AudioPlayer {
     @ObservationIgnored private var seekTarget: TimeInterval?
     /// 兜底期限：seek 迟迟没有回音时，过了这个时间就不再压着读数。
     @ObservationIgnored private var seekDeadline: TimeInterval = 0
+    /// 音频会话是否已激活：避免每次暂停/恢复都同步调用 AVAudioSession IPC 卡住主线程。
+    @ObservationIgnored private var audioSessionActive = false
 
     /// 判定「seek 已经落地」的容差（秒）。比一帧长、比一拍的时值短。
     private static let seekSettleTolerance: TimeInterval = 0.35
@@ -816,6 +818,11 @@ public final class AudioPlayer {
         }
     }
 
+    /// 主动把最新元数据与当前歌词同步到锁屏 / 控制中心（歌词异步加载就绪时由会话层调用）。
+    public func refreshNowPlaying() {
+        updateNowPlaying()
+    }
+
     private func updateNowPlaying() {
         let song = queue.current
         let lyric = currentLyric()
@@ -856,6 +863,7 @@ public final class AudioPlayer {
 
         switch type {
         case .began:
+            audioSessionActive = false
             wasPlayingBeforeInterruption = isPlaying
             if isPlaying {
                 pause()
@@ -876,11 +884,13 @@ public final class AudioPlayer {
 
     private func activateAudioSession() {
         #if os(iOS)
+        guard !audioSessionActive else { return }
         let session = AVAudioSession.sharedInstance()
         do {
             // .playback：静音键拨下也出声，并且允许后台播放（Info.plist 的 UIBackgroundModes）。
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
+            audioSessionActive = true
         } catch {
             Log.player.error("音频会话激活失败：\(error.localizedDescription, privacy: .public)")
         }

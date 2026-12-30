@@ -235,10 +235,13 @@ public struct AppShell: View {
     }
 
     private var legacyTabLayout: some View {
-        TabView(selection: tabSelectionBinding) {
+        @Bindable var search = session.search
+        // iOS 18–25 派别：与 Apple Music iOS 18 一致的四标签底栏，
+        // 搜索页使用原生 `.searchable` 导航抽屉搜索栏，任意页面一键直达。
+        return TabView(selection: tabSelectionBinding) {
             Tab(value: AppSection.discover) {
                 NavigationStack(path: $discoverPath) {
-                    DiscoverView(showsSearchToolbar: true)
+                    DiscoverView(showsSearchToolbar: false)
                 }
             } label: {
                 Label(AppSection.discover.title, systemImage: AppSection.discover.symbol)
@@ -261,6 +264,20 @@ public struct AppShell: View {
                 }
             } label: {
                 Label(AppSection.profile.title, systemImage: AppSection.profile.symbol)
+            }
+
+            Tab(value: AppSection.search) {
+                NavigationStack(path: $searchPath) {
+                    SearchView(useNativeSearchBar: true)
+                }
+                .searchable(
+                    text: $search.query,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "搜索歌曲、歌手、专辑"
+                )
+                .onSubmit(of: .search) { session.runSearch() }
+            } label: {
+                Label(AppSection.search.title, systemImage: AppSection.search.symbol)
             }
         }
         .tint(TonicColor.accent)

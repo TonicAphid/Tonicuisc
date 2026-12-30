@@ -65,6 +65,11 @@ public final class AppSession {
         self.player.cache = self.cache
         self.player.cacheWritesEnabled = preferences.audioCacheEnabled
 
+        // 歌词异步加载就绪后立刻推一次给锁屏 / 控制中心（后台切歌或未打开播放页也能及时出词）
+        self.lyrics.onReady = { [weak self] in
+            self?.player.refreshNowPlaying()
+        }
+
         // 控制中心 / CarPlay 的第二行显示当前这句歌词
         // 返回类型写死成 String?：闭包是可选类型，不标的话编译器会把 `return nil`
         // 当成「返回 String」直接报错。
@@ -75,16 +80,35 @@ public final class AppSession {
         }
 
         self.player.onCurrentSongChanged = { [weak self] song in
-            guard let self, let song else { return }
+            guard let self else { return }
+            guard let song else {
+                self.lyrics.reset()
+                return
+            }
             if self.preferences.lastPlayedSong != song {
                 self.preferences.lastPlayedSong = song
                 PreferencesStorage.save(self.preferences)
             }
+            // 切歌即自动加载当前歌词并预取下一首，不依赖用户是否打开全屏播放页；
+            // App 在后台自动连播或从控制中心 / 耳机切歌时，锁屏歌词同样实时更新。
+            self.lyrics.load(songID: song.id)
+            self.prefetchNextTrackLyrics()
         }
 
         if let lastSong = preferences.lastPlayedSong {
             self.player.restoreLastSong(lastSong)
+            self.lyrics.load(songID: lastSong.id)
         }
+    }
+
+    /// 按当前播放顺序（兼容随机播放）预取队列下一首歌的歌词落盘。
+    private func prefetchNextTrackLyrics() {
+        let queue = player.queue
+        let nextPos = queue.position + 1
+        guard nextPos >= 0, nextPos < queue.order.count else { return }
+        let songIndex = queue.order[nextPos]
+        guard queue.songs.indices.contains(songIndex) else { return }
+        lyrics.prefetch(songID: queue.songs[songIndex].id)
     }
 
     // MARK: - 生命周期

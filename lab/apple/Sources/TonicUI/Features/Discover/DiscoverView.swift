@@ -234,17 +234,14 @@ struct DiscoverView: View {
                                             RoundedRectangle(cornerRadius: 146 * 0.18, style: .continuous)
                                                 .strokeBorder(
                                                     LinearGradient(
-                                                        colors: [Color.white.opacity(0.16), Color.white.opacity(0.03), Color.white.opacity(0.20)],
+                                                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.03), Color.white.opacity(0.16)],
                                                         startPoint: .top,
                                                         endPoint: .bottom
                                                     ),
-                                                    lineWidth: 0.7
+                                                    lineWidth: 0.6
                                                 )
                                         }
-                                        .background {
-                                            ArtworkAmbientGlow(url: song.coverURL, blurRadius: 20, opacity: 0.46, yOffset: 10)
-                                                .padding(.horizontal, 10)
-                                        }
+                                        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 4)
 
                                     TonicPlayPauseGlyph(isPlaying: isCurrent && session.player.isPlaying, size: 11, weight: .bold)
                                         .foregroundStyle(.white)

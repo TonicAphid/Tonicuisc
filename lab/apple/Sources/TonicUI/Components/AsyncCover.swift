@@ -34,8 +34,10 @@ struct AsyncCover: View {
 
     @ViewBuilder
     private var content: some View {
-        // 带上 loadedURL 判断：列表复用 cell 时不会先闪一下上一首歌的封面
-        if let image, loadedURL == url {
+        // 优先同步直读内存缓存：列表快速滚动复用 cell 时 0 帧闪烁，不再先闪灰色占位音符
+        if let hit = CoverImages.cached(url) {
+            hit.resizable().scaledToFill()
+        } else if let image, loadedURL == url {
             image.resizable().scaledToFill()
         } else {
             placeholder

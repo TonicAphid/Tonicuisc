@@ -1,4 +1,5 @@
 import CryptoKit
+import ImageIO
 import SwiftUI
 import TonicCore
 
@@ -40,6 +41,9 @@ enum CoverImages {
         return cache
     }()
 
+    /// 同 URL 并发去重：AsyncCover / ArtworkAmbientGlow / ArtworkBackdrop 同时请求同一张封面只下一次、解一次。
+    private static var inFlight: [URL: Task<Image?, Never>] = [:]
+
     static func cached(_ url: URL?) -> Image? {
         guard let url else { return nil }
         return cache.object(forKey: url as NSURL)?.image
@@ -47,18 +51,29 @@ enum CoverImages {
 
     static func image(for url: URL) async -> Image? {
         if let hit = cached(url) { return hit }
-
-        // 磁盘命中就不用联网了
-        if let data = await Disk.shared.data(for: url), let image = decode(data) {
-            cache.setObject(Entry(image), forKey: url as NSURL)
-            return image
+        if let existing = inFlight[url] {
+            return await existing.value
         }
 
-        guard let (data, _) = try? await URLSessionProvider.shared.data(from: url) else { return nil }
-        guard let image = decode(data) else { return nil }
-        cache.setObject(Entry(image), forKey: url as NSURL)
-        await Disk.shared.store(data, for: url)
-        return image
+        let task = Task<Image?, Never> {
+            // 磁盘命中就不用联网了；解码放到后台线程避免主线程掉帧
+            if let data = await Disk.shared.data(for: url) {
+                if let decoded = await decodeOffMain(data) {
+                    return decoded
+                }
+            }
+            guard let (data, _) = try? await URLSessionProvider.shared.data(from: url) else { return nil }
+            guard let decoded = await decodeOffMain(data) else { return nil }
+            await Disk.shared.store(data, for: url)
+            return decoded
+        }
+        inFlight[url] = task
+        let result = await task.value
+        inFlight[url] = nil
+        if let result {
+            cache.setObject(Entry(result), forKey: url as NSURL)
+        }
+        return result
     }
 
     /// 清空磁盘缓存（设置页「清除缓存」用得上）。
@@ -81,14 +96,18 @@ enum CoverImages {
         } else {
             data = nil
         }
-        guard let data, let colors = extractMeshPalette(from: data), colors.count == 9 else {
+        guard let data else { return nil }
+        let colors = await Task.detached(priority: .userInitiated) {
+            Self.extractMeshPalette(from: data)
+        }.value
+        guard let colors, colors.count == 9 else {
             return nil
         }
         paletteCache.setObject(PaletteEntry(colors), forKey: url as NSURL)
         return colors
     }
 
-    private static func extractMeshPalette(from data: Data) -> [Color]? {
+    private nonisolated static func extractMeshPalette(from data: Data) -> [Color]? {
         #if os(macOS)
         guard let nsImage = NSImage(data: data),
               let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -207,13 +226,20 @@ enum CoverImages {
         }
     }
 
-    private static func decode(_ data: Data) -> Image? {
-        #if os(macOS)
-        guard let decoded = NSImage(data: data) else { return nil }
-        return Image(nsImage: decoded)
-        #else
-        guard let decoded = UIImage(data: data) else { return nil }
-        return Image(uiImage: decoded)
-        #endif
+    private static func decodeOffMain(_ data: Data) async -> Image? {
+        let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+            Self.decodeCGImage(data)
+        }.value
+        guard let cgImage else { return nil }
+        return Image(decorative: cgImage, scale: 1.0)
+    }
+
+    private nonisolated static func decodeCGImage(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
     }
 }

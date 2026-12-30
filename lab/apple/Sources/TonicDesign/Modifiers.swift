@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// 材质派别：
 /// - `liquidGlass`：iOS 26+ / macOS 26+ 派别，完全使用系统原生液态玻璃（`.glassEffect` + `GlassEffectContainer`）。
@@ -152,9 +155,9 @@ public struct TonicGlass<S: InsettableShape>: ViewModifier {
 }
 
 /// 亚克力派别（iOS 26 以下 / macOS 26 以下专用）：
-/// 1. `.thinMaterial` 饱满半透明磨砂，比 `ultraThinMaterial` 更有亚克力板材厚度，在纯黑底上文字清晰不发脏；
-/// 2. 竖向内透光度层，模拟亚克力内部受光散射；
-/// 3. 上亮下反光的切边细描边 + 柔和悬浮投影。
+/// 1. `.ultraThinMaterial` 搭配深色透底，在纯黑 OLED 与彩色封面背景上都保持通透不发灰；
+/// 2. 极轻顶部微光 + 0.5pt 发丝级高光描边，避免过亮塑料白边；
+/// 3. 克制的悬浮投影，在 List / 卡片内部也不会出现阴影裁切方框。
 public struct TonicAcrylic<S: InsettableShape>: ViewModifier {
     let shape: S
 
@@ -166,14 +169,16 @@ public struct TonicAcrylic<S: InsettableShape>: ViewModifier {
         content
             .background {
                 ZStack {
-                    shape.fill(.thinMaterial)
+                    shape.fill(.ultraThinMaterial)
+
+                    shape.fill(Color(white: 0.10).opacity(0.32))
 
                     shape.fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.11),
-                                Color.white.opacity(0.03),
-                                Color.black.opacity(0.08)
+                                Color.white.opacity(0.07),
+                                Color.clear,
+                                Color.black.opacity(0.06)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -184,17 +189,17 @@ public struct TonicAcrylic<S: InsettableShape>: ViewModifier {
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.32),
-                                Color.white.opacity(0.08),
-                                Color.white.opacity(0.18)
+                                Color.white.opacity(0.18),
+                                Color.white.opacity(0.05),
+                                Color.white.opacity(0.10)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 0.75
+                        lineWidth: 0.5
                     )
                 }
-                .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
+                .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
             }
     }
 }
@@ -246,11 +251,11 @@ public struct TonicAcrylicButtonStyle: ButtonStyle {
         }
     }
 
-    private var verticalPadding: CGFloat {
+    private var minHeight: CGFloat {
         switch controlSize {
-        case .mini, .small: return 6
-        case .large, .extraLarge: return 12
-        default: return 10
+        case .mini, .small: return 30
+        case .large, .extraLarge: return 48
+        default: return 40
         }
     }
 
@@ -259,58 +264,44 @@ public struct TonicAcrylicButtonStyle: ButtonStyle {
             .font(controlSize == .small ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
+            .frame(minHeight: minHeight)
             .background {
                 if prominent {
-                    ZStack {
-                        Capsule().fill(
+                    Capsule()
+                        .fill(
                             LinearGradient(
-                                colors: [TonicColor.accent, TonicColor.accent.opacity(0.84)],
+                                colors: [TonicColor.accent, TonicColor.accent.opacity(0.90)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
-                        Capsule().fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.24), Color.clear],
-                                startPoint: .top,
-                                endPoint: .center
+                        .overlay {
+                            Capsule().strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.5
                             )
-                        )
-                    }
-                    .overlay {
-                        Capsule().strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.38), Color.white.opacity(0.10)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.75
-                        )
-                    }
-                    .shadow(color: TonicColor.accent.opacity(0.30), radius: 12, y: 5)
+                        }
+                        .shadow(color: TonicColor.accent.opacity(0.24), radius: 10, y: 4)
                 } else {
                     ZStack {
-                        Capsule().fill(.thinMaterial)
-                        Capsule().fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.11), Color.white.opacity(0.03), Color.black.opacity(0.08)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(Color.white.opacity(0.08))
                     }
                     .overlay {
                         Capsule().strokeBorder(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.30), Color.white.opacity(0.08), Color.white.opacity(0.18)],
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.06)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.75
+                            lineWidth: 0.5
                         )
                     }
-                    .shadow(color: Color.black.opacity(0.24), radius: 12, y: 5)
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
                 }
             }
             .contentShape(Capsule())
@@ -338,7 +329,7 @@ public struct TonicPressableButtonStyle: ButtonStyle {
             configuration.label
                 .glassEffect(configuration.isPressed ? .clear.interactive() : .identity, in: Circle())
                 .scaleEffect(configuration.isPressed ? pressedScale : 1)
-                .animation(.spring(response: 0.14, dampingFraction: 0.86), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
         } else {
             acrylicBody(configuration: configuration)
         }
@@ -358,11 +349,22 @@ public struct TonicPressableButtonStyle: ButtonStyle {
             }
             .scaleEffect(configuration.isPressed ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.80 : 1)
-            .animation(.spring(response: 0.14, dampingFraction: 0.86), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
 
-/// 播放 / 暂停动态图标：使用系统原生 SF Symbol 替换过渡 + 弹性动画，切换流畅不生硬。
+/// 轻量触觉反馈（仅 iOS 生效，macOS 空操作）。
+@MainActor
+public enum TonicHaptics {
+    public static func tap() {
+        #if os(iOS)
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        #endif
+    }
+}
+
+/// 播放 / 暂停动态图标：高响应速率 SF Symbol 替换过渡，避免默认慢速替换显得拖泥带水。
 public struct TonicPlayPauseGlyph: View {
     public let isPlaying: Bool
     public let size: CGFloat
@@ -377,7 +379,7 @@ public struct TonicPlayPauseGlyph: View {
     public var body: some View {
         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: size, weight: weight))
-            .contentTransition(.symbolEffect(.replace))
-            .animation(.spring(response: 0.16, dampingFraction: 0.86), value: isPlaying)
+            .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
+            .animation(.snappy(duration: 0.14), value: isPlaying)
     }
 }

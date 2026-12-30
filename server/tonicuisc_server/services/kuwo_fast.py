@@ -52,6 +52,88 @@ _SESSION.mount("https://", _ADAPTER)
 _QQ_FALLBACK_LOCK = None
 _QQ_FALLBACK_CLIENT = None
 
+# QQ 音乐空间音频 / 杜比全景声 / 臻品母带文件名前缀（听感带明显空间/db音效且体积巨大，兜底时一律避开）
+_SPATIAL_URL_PREFIXES = ("ai00", "aim0", "q000", "q001", "q0m0", "q0m1", "d00a", "d001", "d002")
+
+
+def _is_spatial_or_dolby_url(url: str) -> bool:
+    """判断直链是否为 QQ 杜比全景声 / 臻品全景声 / 臻品母带等带音效版本。"""
+    filename = urlsplit(url).path.rsplit("/", 1)[-1].lower()
+    if any(filename.startswith(prefix) for prefix in _SPATIAL_URL_PREFIXES):
+        return True
+    return "atmos" in filename or "dolby" in filename
+
+
+def _install_stereo_only_qq_parser(client: Any) -> None:
+    """让 QQ 兜底客户端只拉标准立体声（SQ 无损 / HQ 320k），避开杜比全景声与臻品音效，同时省去额外歌词请求。"""
+
+    def _stereo_vkeys(search_result: dict, request_overrides: dict | None = None):
+        from musicdl.modules.utils import SongInfo, SongInfoUtils, legalizestring, resp2json, safeextractfromdict
+
+        song_id = search_result.get("mid") or search_result.get("songmid")
+        if not song_id:
+            return SongInfo(source=client.source)
+        headers = {"user-agent": USER_AGENT}
+        # 10=SQ无损FLAC, 8=HQ 320k, 9=HQ增强, 4=标准音质；避开 12(杜比)/13(臻品全景声)/14(臻品母带)
+        for music_quality in (10, 8, 9, 4):
+            try:
+                resp = _SESSION.get(
+                    f"https://api.vkeys.cn/music/tencent/song/link?mid={song_id}&quality={music_quality}",
+                    headers=headers,
+                    timeout=5.0,
+                )
+                resp.raise_for_status()
+                download_result = resp2json(resp=resp)
+                download_url = safeextractfromdict(download_result, ["data", "url"], None)
+                if not isinstance(download_url, str) or not download_url.startswith("http"):
+                    continue
+                if _is_spatial_or_dolby_url(download_url):
+                    continue
+                ext = _ext_from_url(download_url, fallback="flac" if music_quality == 10 else "mp3")
+                if not is_playable_ext(ext):
+                    continue
+                duration_s = int(float(search_result.get("interval", 0) or 0))
+                ok, total_bytes = _probe_audio_url(download_url, headers, duration_s=duration_s, timeout=2.5)
+                if not ok:
+                    continue
+                singers = legalizestring(
+                    ", ".join(
+                        s.get("name")
+                        for s in (search_result.get("singer", []) or [])
+                        if isinstance(s, dict) and s.get("name")
+                    )
+                )
+                album_mid = (
+                    safeextractfromdict(search_result, ["album", "mid"], "") or search_result.get("albummid") or ""
+                )
+                return SongInfo(
+                    raw_data={"search": search_result, "download": download_result, "lyric": {}},
+                    source=client.source,
+                    song_name=legalizestring(search_result.get("title") or search_result.get("songname")),
+                    singers=singers,
+                    album=legalizestring(
+                        safeextractfromdict(search_result, ["album", "title"], None) or search_result.get("albumname")
+                    ),
+                    ext=ext,
+                    file_size_bytes=int(total_bytes or 0),
+                    file_size="",
+                    identifier=str(song_id),
+                    duration_s=duration_s,
+                    duration=SongInfoUtils.seconds2hms(duration_s),
+                    lyric=None,
+                    cover_url=f"https://y.gtimg.cn/music/photo_new/T002R800x800M000{album_mid}.jpg"
+                    if album_mid
+                    else "",
+                    download_url=download_url,
+                    download_url_status={"ok": True, "ext": ext, "download_url": download_url},
+                    default_download_headers=headers,
+                )
+            except Exception:
+                continue
+        return SongInfo(source=client.source)
+
+    client._parsewithvkeysapi = _stereo_vkeys
+
 
 def _get_qq_fallback_client(work_dir: Any = None) -> Any | None:
     """懒加载轻量 QQMusicClient（每次只搜 2 首，仅作酷我失效/加密/登录过期时的最后兜底）。"""
@@ -69,11 +151,14 @@ def _get_qq_fallback_client(work_dir: Any = None) -> Any | None:
             kwargs: dict[str, Any] = {
                 "search_size_per_source": 2,
                 "search_size_per_page": 2,
+                "strict_limit_search_size_per_page": True,
                 "disable_print": True,
             }
             if work_dir is not None:
                 kwargs["work_dir"] = str(work_dir)
-            _QQ_FALLBACK_CLIENT = QQMusicClient(**kwargs)
+            client = QQMusicClient(**kwargs)
+            _install_stereo_only_qq_parser(client)
+            _QQ_FALLBACK_CLIENT = client
             return _QQ_FALLBACK_CLIENT
         except Exception:
             return None
@@ -106,6 +191,8 @@ def fallback_qq_audio(song: Any, *, work_dir: Any = None, progress: Any = None) 
         ext = str(getattr(cand, "ext", "") or "").lstrip(".").lower()
         if not isinstance(url, str) or not url.startswith("http"):
             continue
+        if _is_spatial_or_dolby_url(url):
+            continue
         ext = _ext_from_url(url, fallback=ext or "mp3")
         if not is_playable_ext(ext):
             continue
@@ -114,7 +201,7 @@ def fallback_qq_audio(song: Any, *, work_dir: Any = None, progress: Any = None) 
         probe_hdrs = dict(hdrs)
         if cookies:
             probe_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
-        ok, _ = _probe_audio_url(url, probe_hdrs, duration_s=duration_s, timeout=4.0)
+        ok, _ = _probe_audio_url(url, probe_hdrs, duration_s=duration_s, timeout=2.5)
         if not ok:
             continue
         # 保留原歌的 source 与 identifier，保证 Redis / 歌单 / 收藏里的 t<20hex> 歌曲 ID 永不变动
@@ -328,7 +415,7 @@ def _probe_audio_url(
         return True, None
 
 
-def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 6.0) -> Any | None:
+def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 3.0) -> Any | None:
     """按 ``song.identifier`` 直接解析单首酷我直链（不重搜、不拉歌词、不抢搜索锁）。"""
     song_id = str(getattr(song, "identifier", "") or "").removeprefix("MUSIC_").strip()
     if not song_id:
@@ -362,7 +449,7 @@ def resolve_kuwo_song(song: Any, source_client: Any = None, *, timeout: float = 
             if not is_playable_ext(ext):
                 continue
             ok, _total_bytes = _probe_audio_url(
-                url, _KUWO_MOBI_HEADERS, duration_s=duration_s, timeout=min(timeout, 4.0)
+                url, _KUWO_MOBI_HEADERS, duration_s=duration_s, timeout=min(timeout, 2.5)
             )
             if not ok:
                 # 加密音频（如酷我加密 flac）或 6 秒「登录状态已过期」提示音，跳过换下一个音质/第三方兜底

@@ -50,17 +50,10 @@ struct NowPlayingView: View {
             QueueSheet()
         }
         .task(id: session.player.current?.id) {
+            // AppSession.onCurrentSongChanged 已全局自动加载歌词与预取下一首；
+            // 这里保留一次轻量调用作为打开播放页时的失败兜底重试。
             if let id = session.player.current?.id {
                 session.lyrics.load(songID: id)
-                // 按当前播放顺序（兼容随机播放）预取下一首的歌词，切歌直接 0ms 秒出
-                let queue = session.player.queue
-                let nextPos = queue.position + 1
-                if nextPos >= 0, nextPos < queue.order.count {
-                    let songIndex = queue.order[nextPos]
-                    if queue.songs.indices.contains(songIndex) {
-                        session.lyrics.prefetch(songID: queue.songs[songIndex].id)
-                    }
-                }
             }
         }
     }
@@ -135,16 +128,34 @@ struct NowPlayingView: View {
 
             Spacer(minLength: 24)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(song.name)
-                    .font(.system(size: 22, weight: .bold))
-                    .lineLimit(2)
-                Text(song.artistLine)
-                    .font(.system(size: 19))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(song.name)
+                        .font(.system(size: 22, weight: .bold))
+                        .lineLimit(2)
+                    Text(song.artistLine)
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                let liked = session.library.isLiked(song)
+                Button {
+                    TonicHaptics.tap()
+                    Task { await session.library.toggle(.like, song: song) }
+                } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(liked ? TonicColor.like : .white.opacity(0.75))
+                        .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
+                        .symbolEffect(.bounce, options: .speed(3.0), value: liked)
+                        .frame(width: 42, height: 42)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.80, highlightCircle: true))
+                .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 18)
 
@@ -157,7 +168,7 @@ struct NowPlayingView: View {
         .padding(.horizontal, 30)
     }
 
-    /// 底部这行是控制页原来空着的地方：左边切播放模式，右边打开播放列表。
+    /// 底部三键：左切播放模式、中一键翻去歌词页、右打开播放列表。
     private var bottomActions: some View {
         VStack(spacing: 0) {
             Rectangle()
@@ -167,11 +178,12 @@ struct NowPlayingView: View {
 
             HStack(spacing: 4) {
                 Button {
+                    TonicHaptics.tap()
                     session.cyclePlaybackMode()
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: session.player.mode.symbol)
-                            .contentTransition(.symbolEffect(.replace))
+                            .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
                         Text(session.player.mode.title)
                     }
                     .font(.system(size: 13, weight: .medium))
@@ -182,9 +194,25 @@ struct NowPlayingView: View {
                 }
                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
                 .accessibilityHint("点按切换播放模式")
-                .animation(.spring(response: 0.28, dampingFraction: 0.78), value: session.player.mode)
+                .animation(.snappy(duration: 0.2), value: session.player.mode)
 
                 Button {
+                    TonicHaptics.tap()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        page = .lyrics
+                    }
+                } label: {
+                    Label("歌词", systemImage: "quote.bubble")
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+                .accessibilityHint("切换到动态歌词页")
+
+                Button {
+                    TonicHaptics.tap()
                     showQueue = true
                 } label: {
                     Label("播放列表", systemImage: "list.bullet")
@@ -210,17 +238,19 @@ struct NowPlayingView: View {
     private var transport: some View {
         HStack(spacing: 54) {
             Button {
+                TonicHaptics.tap()
                 previousTapCount += 1
                 session.player.previous()
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 29))
-                    .symbolEffect(.bounce, options: .speed(2.0), value: previousTapCount)
+                    .symbolEffect(.bounce, options: .speed(3.2), value: previousTapCount)
                     .frame(width: 56, height: 56)
                     .contentShape(Circle())
             }
 
             Button {
+                TonicHaptics.tap()
                 session.player.togglePlayPause()
             } label: {
                 Group {
@@ -236,12 +266,13 @@ struct NowPlayingView: View {
             }
 
             Button {
+                TonicHaptics.tap()
                 nextTapCount += 1
                 session.player.next()
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 29))
-                    .symbolEffect(.bounce, options: .speed(2.0), value: nextTapCount)
+                    .symbolEffect(.bounce, options: .speed(3.2), value: nextTapCount)
                     .frame(width: 56, height: 56)
                     .contentShape(Circle())
             }

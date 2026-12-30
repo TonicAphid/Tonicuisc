@@ -1643,11 +1643,12 @@ private struct LyricWordView: View, Equatable {
         // 长音权重（0...1）：超过 0.45 秒的拖腔字用平滑的亮度柔光（256 级 alpha，无像素网格阶梯感）表达余韵
         let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
         let singingPulse = sin(p * .pi)
-        // 仅在「正在扫过当前字」期间点亮柔光；已唱完的字立刻归零，绝不在两行长句里累积残留阴影层。
+        // 仅在「正在扫过当前字」期间点亮柔光；半径在整行激活期间保持恒定，
+        // 避免字中段 glowRadius 在 0↔8 间突变触发离屏阴影缓冲重建卡顿。
         let glowOpacity = (active && withFill && !reduceMotion && p > 0.001 && p < 0.999)
             ? (0.18 + 0.28 * sustain) * singingPulse
             : 0
-        let glowRadius: CGFloat = glowOpacity > 0.02 ? 8 : 0
+        let glowRadius: CGFloat = (active && withFill && !reduceMotion) ? 7 : 0
 
         // 几何上浮只在前 0.38 秒内流畅完成，绝不把 2pt 位移摊到 2~3 秒长音上导致「每秒跳 1 个像素」的顿挫感；
         // 所有字上浮终点统一为 -2.0pt，长音期间靠扫光与柔光平滑过渡，基线纹丝不动、零锯齿抖动。
@@ -1686,26 +1687,25 @@ private struct SoftEdgeMask: View {
     var feather: Double = 0.24
 
     var body: some View {
+        // 始终保持单一 LinearGradient 视图类型：绝不在 0 / 0...1 / 1 之间切换 Color 与 LinearGradient，
+        // 彻底消除每个字起唱与唱完瞬间销毁重建 CALayer 遮罩带来的微掉帧。
         let p = min(max(progress, 0), 1)
-        if p <= 0.001 {
-            Color.clear
-        } else if p >= 0.999 {
-            Color.white
-        } else {
-            let half = feather * 0.5
-            let solid = min(max(p - half, 0), 1)
-            let clear = min(max(p + half, 0), 1)
-            LinearGradient(
-                stops: [
-                    .init(color: .white, location: 0),
-                    .init(color: .white, location: solid),
-                    .init(color: .clear, location: clear),
-                    .init(color: .clear, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-        }
+        let half = feather * 0.5
+        let solid: Double = p <= 0.001 ? 0 : (p >= 0.999 ? 1 : min(max(p - half, 0), 1))
+        let clear: Double = p <= 0.001 ? 0 : (p >= 0.999 ? 1 : min(max(p + half, 0), 1))
+        let leadingColor: Color = p <= 0.001 ? .clear : .white
+        let trailingColor: Color = p >= 0.999 ? .white : .clear
+
+        LinearGradient(
+            stops: [
+                .init(color: leadingColor, location: 0),
+                .init(color: leadingColor, location: solid),
+                .init(color: trailingColor, location: clear),
+                .init(color: trailingColor, location: 1)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
     }
 }
 

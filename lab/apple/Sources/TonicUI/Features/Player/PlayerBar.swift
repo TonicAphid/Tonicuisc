@@ -13,28 +13,33 @@ struct PlayerBar: View {
     var body: some View {
         if let song = session.player.current {
             HStack(spacing: 12) {
-                AsyncCover(url: song.coverURL, size: TonicMetrics.miniCoverSize)
-                    .clipShape(Circle())
+                HStack(spacing: 12) {
+                    AsyncCover(url: song.coverURL, size: TonicMetrics.miniCoverSize)
+                        .clipShape(Circle())
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.name)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                    Text(song.singers)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.name)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                        Text(song.singers)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 10)
                 }
-
-                Spacer(minLength: 10)
+                .contentShape(Rectangle())
+                .onTapGesture { openNowPlaying?() }
 
                 Button {
+                    TonicHaptics.tap()
                     previousTapCount += 1
                     session.player.previous()
                 } label: {
                     Image(systemName: "backward.fill")
                         .font(.system(size: 14))
-                        .symbolEffect(.bounce, options: .speed(2.0), value: previousTapCount)
+                        .symbolEffect(.bounce, options: .speed(3.2), value: previousTapCount)
                         .frame(width: 30, height: 30)
                         .contentShape(Circle())
                 }
@@ -42,6 +47,7 @@ struct PlayerBar: View {
                 .help("上一首")
 
                 Button {
+                    TonicHaptics.tap()
                     session.player.togglePlayPause()
                 } label: {
                     Group {
@@ -59,12 +65,13 @@ struct PlayerBar: View {
                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84))
 
                 Button {
+                    TonicHaptics.tap()
                     nextTapCount += 1
                     session.player.next()
                 } label: {
                     Image(systemName: "forward.fill")
                         .font(.system(size: 14))
-                        .symbolEffect(.bounce, options: .speed(2.0), value: nextTapCount)
+                        .symbolEffect(.bounce, options: .speed(3.2), value: nextTapCount)
                         .frame(width: 30, height: 30)
                         .contentShape(Circle())
                 }
@@ -85,7 +92,6 @@ struct PlayerBar: View {
             .frame(maxWidth: 680)
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
-            .onTapGesture { openNowPlaying?() }
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

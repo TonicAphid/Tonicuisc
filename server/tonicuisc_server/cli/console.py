@@ -155,16 +155,20 @@ class PromptingStdout:
 #: 命令表：全名 -> (简写集合, 参数, 一句话说明)。简写随便挑好敲的，h / q 最要紧。
 COMMANDS: dict[str, tuple[tuple[str, ...], str, str]] = {
     "help": (("h", "?"), "", "这张表"),
-    "list": (("l", "ls"), "", "看设备和账户"),
+    "list": (("l", "ls", "devices"), "", "看设备和账户"),
     "revoke": (("r", "rv"), "<设备ID>", "吊销设备（ID 太长可以只输前几位，唯一就行）"),
-    "password": (("p", "pw"), "<用户名>", "重置密码（不用旧密码，交互输两次新的）"),
-    "code": (("c", "rc"), "<用户名>", "生成恢复码（旧的作废，明文只显示一次）"),
+    "password": (("p", "pw", "set-password"), "<用户名>", "重置密码（不用旧密码，交互输两次新的）"),
+    "code": (("c", "rc", "recovery-code"), "<用户名>", "生成恢复码（旧的作废，明文只显示一次）"),
     "cleanup": (("x", "clean"), "", "清理无主 / 已吊销的设备记录"),
     "redis": (("rd",), "", "看 Redis 状态"),
-    "clear": (("cc",), "", "清掉搜索结果缓存"),
-    "migrate": (("mg",), "", "迁移存量老格式歌曲 ID 与缓存文件"),
-    "env": ((), "", "看当前环境（改 .env 后 restart 生效）"),
-    "acme": ((), "", "看证书状态（签发：acme --issue）"),
+    "clear": (("cc", "clear-cache"), "", "清掉搜索结果缓存"),
+    "migrate": (("mg", "migrate-ids"), "", "迁移存量老格式歌曲 ID 与缓存文件"),
+    "env": ((), "[uisc|tuisc]", "看 / 改当前环境（改完后输入 restart 生效）"),
+    "caddy": ((), "[选项]", "Caddy 管理（--status/--download/--generate/--validate/--start/--log）"),
+    "acme": ((), "[选项]", "Let's Encrypt 证书（默认 --status；可传 --issue/--force/--staging）"),
+    "ddns": ((), "[子命令]", "阿里云解析（set-key/check/run/install/status/remove）"),
+    "cert": ((), "<域名或IP>", "生成自签证书（内网 HTTPS 用）"),
+    "update-bins": (("ub", "update"), "[选项]", "更新 Redis/Caddy/lego（--check/--force [组件名]）"),
     "log": ((), "on|off", "开 / 关请求日志（关掉控制台更清净）"),
     "restart": (("rs", "rt"), "", "重启服务（重新读代码 / .env，像重开一样）"),
     "stop": (("q", "quit", "s"), "", "停止服务"),
@@ -244,10 +248,22 @@ def console_command(line: str, server, store) -> bool:
     elif name == "migrate":
         commands.migrate_ids_command(store)
     elif name == "env":
-        # 只读：切环境要写 .env 且重启才生效，在服务跑着的时候切很容易把人搞糊涂
-        commands.env_command([])
+        commands.env_command(args)
+        if args:
+            print("提示：环境配置已更新，输入 restart 重启服务后生效")
+    elif name == "caddy":
+        commands.caddy_command(args)
     elif name == "acme":
-        commands.acme_command(["--status"])
+        commands.acme_command(args or ["--status"])
+    elif name == "ddns":
+        commands.ddns_command(args)
+    elif name == "cert":
+        if not args:
+            print("用法: cert <域名或IP>")
+        else:
+            commands.cert_command(args[0])
+    elif name == "update-bins":
+        commands.update_bins_command(args)
     elif name == "log":
         set_access_log(args)
     elif name == "restart":
