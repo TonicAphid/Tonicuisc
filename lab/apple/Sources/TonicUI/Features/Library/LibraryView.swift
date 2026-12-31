@@ -31,11 +31,8 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
-    private enum ExtraRoute: Hashable {
-        case cached
-    }
-
     @State private var cachedSongCount = 0
+    @State private var showCachedSongs = false
 
     init(
         onRequestLogin: @escaping () -> Void = {},
@@ -88,11 +85,8 @@ struct LibraryView: View {
                 Task { await loadPlaylists() }
             }
         }
-        .navigationDestination(for: ExtraRoute.self) { route in
-            switch route {
-            case .cached:
-                CachedSongsView()
-            }
+        .navigationDestination(isPresented: $showCachedSongs) {
+            CachedSongsView()
         }
         .task {
             await refresh()
@@ -160,7 +154,9 @@ struct LibraryView: View {
     }
 
     private var offlineCacheCard: some View {
-        NavigationLink(value: ExtraRoute.cached) {
+        Button {
+            showCachedSongs = true
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 18, weight: .semibold))
@@ -190,8 +186,9 @@ struct LibraryView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(TonicColor.separator.opacity(0.5), lineWidth: 0.5)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.98))
         .frame(maxWidth: 600, alignment: .leading)
     }
 

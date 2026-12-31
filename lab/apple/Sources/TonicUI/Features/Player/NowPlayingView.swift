@@ -15,7 +15,7 @@ struct NowPlayingView: View {
     @State private var isScrubbing = false
     /// 手指正在竖向拖动歌词。配合歌词页原生 pan 手势，同时锁住横向翻页，防止斜滑时外层晃动。
     @State private var isLyricsDragging = false
-    /// 上一首 / 下一首点击计数，用于触发 SF Symbol 弹性跳动动画。
+    /// 上一首 / 下一首点击计数，用于驱动方向轻推回弹动画。
     @State private var previousTapCount = 0
     @State private var nextTapCount = 0
 
@@ -307,18 +307,18 @@ struct NowPlayingView: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 54) {
+        HStack(spacing: 48) {
             Button {
                 TonicHaptics.tap()
                 previousTapCount += 1
                 session.player.previous()
             } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 29))
-                    .symbolEffect(.bounce, options: .speed(3.2), value: previousTapCount)
-                    .frame(width: 56, height: 56)
+                TonicSkipGlyph(direction: .backward, size: 30, weight: .regular, trigger: previousTapCount)
+                    .foregroundStyle(.white)
+                    .frame(width: 60, height: 60)
                     .contentShape(Circle())
             }
+            .accessibilityLabel("上一首")
 
             Button {
                 TonicHaptics.tap()
@@ -327,28 +327,31 @@ struct NowPlayingView: View {
                 Group {
                     if session.player.isPreparing {
                         ProgressView()
+                            .tint(.white)
                             .controlSize(.regular)
                     } else {
-                        TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 40)
+                        TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 42, weight: .regular)
                     }
                 }
-                .frame(width: 64, height: 64)
+                .foregroundStyle(.white)
+                .frame(width: 68, height: 68)
                 .contentShape(Circle())
             }
+            .accessibilityLabel(session.player.isPlaying ? "暂停" : "播放")
 
             Button {
                 TonicHaptics.tap()
                 nextTapCount += 1
                 session.player.next()
             } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 29))
-                    .symbolEffect(.bounce, options: .speed(3.2), value: nextTapCount)
-                    .frame(width: 56, height: 56)
+                TonicSkipGlyph(direction: .forward, size: 30, weight: .regular, trigger: nextTapCount)
+                    .foregroundStyle(.white)
+                    .frame(width: 60, height: 60)
                     .contentShape(Circle())
             }
+            .accessibilityLabel("下一首")
         }
-        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
+        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
         .padding(.vertical, 8)
     }
 }
@@ -405,7 +408,9 @@ private struct LyricsPane: View {
                             if !showOffsetControl && session.lyrics.timeline.hasTranslation {
                                 Button {
                                     TonicHaptics.tap()
-                                    showTranslation.toggle()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                        showTranslation.toggle()
+                                    }
                                 } label: {
                                     LyricBadgeGlyph(character: "译", active: showTranslation)
                                         .frame(width: 44, height: 44)
@@ -420,7 +425,9 @@ private struct LyricsPane: View {
                             if !showOffsetControl && session.lyrics.timeline.hasRoman {
                                 Button {
                                     TonicHaptics.tap()
-                                    showRoman.toggle()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                        showRoman.toggle()
+                                    }
                                 } label: {
                                     LyricBadgeGlyph(character: "拼", active: showRoman)
                                         .frame(width: 44, height: 44)

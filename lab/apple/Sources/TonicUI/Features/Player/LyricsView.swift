@@ -220,12 +220,10 @@ struct LyricsScroller: View {
                 rebuildTops()
             }
             .onChange(of: showTranslation) {
-                heights = [:]
-                rebuildTops()
+                reanchorForSubtitleToggle()
             }
             .onChange(of: showRoman) {
-                heights = [:]
-                rebuildTops()
+                reanchorForSubtitleToggle()
             }
             .onChange(of: userOffset) { _, newValue in
                 syncedUserOffset = newValue
@@ -284,9 +282,38 @@ struct LyricsScroller: View {
     // MARK: - 摆位置
 
     private func estimatedHeight(of row: LyricRow) -> CGFloat {
-        // 量过的是含内边距的真实高度；没量过的估计值也要带上内边距，量完前后不至于差一截
-        let fallbackBody: CGFloat = row.isInterlude ? 44 : (row.translation.isEmpty ? 42 : 76)
-        return heights[row.id] ?? (fallbackBody + LyricsLayout.padV(for: row) * 2)
+        // 量过的是含内边距的真实高度；没量过的估计值严格随译文/拼音开关变化，切换前后零落差
+        if let measured = heights[row.id] { return measured }
+        if row.isInterlude { return 44 + LyricsLayout.padV(for: row) * 2 }
+        var fallbackBody: CGFloat = 42
+        if showRoman && !row.roman.isEmpty { fallbackBody += 24 }
+        if showTranslation && !row.translation.isEmpty { fallbackBody += 30 }
+        return fallbackBody + LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman) * 2
+    }
+
+    /// 切换译文 / 拼音时立刻按当前锚点行重算坐标原点并平滑收拢，
+    /// 保证当前唱到的那一句稳稳钉在原位不往上窜，也不必等下一句才校准。
+    private func reanchorForSubtitleToggle() {
+        let oldTops = currentTops()
+        let anchorID: Int = isBrowsing
+            ? nearestRowIndex(to: motion.scrollPosition, tops: oldTops)
+            : (currentIndex ?? 0)
+        let oldAnchorY = oldTops.indices.contains(anchorID) ? oldTops[anchorID] : motion.targetScroll
+
+        heights = [:]
+        let newTops = rowTops()
+        cachedTops = newTops
+        guard newTops.indices.contains(anchorID) else { return }
+        let newAnchorY = newTops[anchorID]
+
+        if isBrowsing {
+            motion.shiftCoordinateOrigin(by: newAnchorY - oldAnchorY)
+        } else {
+            // 先把坐标系原点对齐到新锚点，再用 0.34s 平滑弹簧让上下行顺滑收拢/展开，当前行纹丝不动
+            motion.shiftCoordinateOrigin(by: newAnchorY - oldAnchorY)
+            let visible = visibleRowIDs(tops: newTops, toPos: newAnchorY)
+            motion.springScroll(to: newAnchorY, visibleRowIDs: visible, duration: 0.34)
+        }
     }
 
     /// 每一行顶部在「内容坐标」里的 y（优先读缓存）。
@@ -1529,6 +1556,7 @@ private struct LyricRowView: View {
                         .font(.system(size: 14.5, weight: .medium))
                         .multilineTextAlignment(textAlignment)
                         .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.72 : 0.42))
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: scaleAnchor)))
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
@@ -1537,9 +1565,12 @@ private struct LyricRowView: View {
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
                         .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.78 : 0.48))
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: scaleAnchor)))
                         .animation(.easeOut(duration: 0.35), value: isCurrent)
                 }
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showTranslation)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showRoman)
         }
     }
 

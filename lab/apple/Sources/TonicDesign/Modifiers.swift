@@ -325,11 +325,11 @@ public struct TonicPressableButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         #if compiler(>=6.2)
         if highlightCircle, #available(iOS 26.0, macOS 26.0, *) {
-            // iOS 26+ / macOS 26+：静默时完全通透无底圈，按下瞬间浮现原生透明液态玻璃透镜，贴近 Apple Music 质感
+            // iOS 26+ / macOS 26+：静默时完全通透无底圈，按下瞬间浮现原生透明液态玻璃透镜 + 控制中心同款 Q 弹欠阻尼回弹
             configuration.label
                 .glassEffect(configuration.isPressed ? .clear.interactive() : .identity, in: Circle())
                 .scaleEffect(configuration.isPressed ? pressedScale : 1)
-                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .animation(.spring(response: 0.26, dampingFraction: 0.54), value: configuration.isPressed)
         } else {
             acrylicBody(configuration: configuration)
         }
@@ -343,13 +343,13 @@ public struct TonicPressableButtonStyle: ButtonStyle {
             .background {
                 if highlightCircle {
                     Circle()
-                        .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0))
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.16 : 0))
                         .scaleEffect(configuration.isPressed ? 1.0 : 0.72)
                 }
             }
             .scaleEffect(configuration.isPressed ? pressedScale : 1)
-            .opacity(configuration.isPressed ? 0.80 : 1)
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .animation(.spring(response: 0.26, dampingFraction: 0.54), value: configuration.isPressed)
     }
 }
 
@@ -364,13 +364,14 @@ public enum TonicHaptics {
     }
 }
 
-/// 播放 / 暂停动态图标：高响应速率 SF Symbol 替换过渡，避免默认慢速替换显得拖泥带水。
+/// 播放 / 暂停动态图标：使用 iOS 18+ 系统控制中心同款 `.replace.magic` 矢量变形过渡 + Q 弹弹簧，
+/// 三角与双竖条之间丝滑形变，不再硬切或生硬缩放。
 public struct TonicPlayPauseGlyph: View {
     public let isPlaying: Bool
     public let size: CGFloat
     public let weight: Font.Weight
 
-    public init(isPlaying: Bool, size: CGFloat = 40, weight: Font.Weight = .regular) {
+    public init(isPlaying: Bool, size: CGFloat = 42, weight: Font.Weight = .regular) {
         self.isPlaying = isPlaying
         self.size = size
         self.weight = weight
@@ -379,7 +380,53 @@ public struct TonicPlayPauseGlyph: View {
     public var body: some View {
         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: size, weight: weight))
-            .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
-            .animation(.snappy(duration: 0.14), value: isPlaying)
+            .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
+            .animation(.spring(response: 0.30, dampingFraction: 0.62), value: isPlaying)
+    }
+}
+
+/// 上一首 / 下一首控制中心同款「方向轻推 + Q 弹回弹」图标：
+/// 点按时沿切歌方向轻柔前推并弹性归位，不再粗暴整体放大。
+public struct TonicSkipGlyph: View {
+    public enum Direction: Sendable {
+        case backward
+        case forward
+    }
+
+    public let direction: Direction
+    public let size: CGFloat
+    public let weight: Font.Weight
+    public let trigger: Int
+
+    @State private var nudgeX: CGFloat = 0
+
+    public init(
+        direction: Direction,
+        size: CGFloat,
+        weight: Font.Weight = .regular,
+        trigger: Int
+    ) {
+        self.direction = direction
+        self.size = size
+        self.weight = weight
+        self.trigger = trigger
+    }
+
+    public var body: some View {
+        Image(systemName: direction == .forward ? "forward.fill" : "backward.fill")
+            .font(.system(size: size, weight: weight))
+            .offset(x: nudgeX)
+            .onChange(of: trigger) { _, _ in
+                let kick: CGFloat = direction == .forward ? 4.5 : -4.5
+                withAnimation(.spring(response: 0.14, dampingFraction: 0.72)) {
+                    nudgeX = kick
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(90))
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.48)) {
+                        nudgeX = 0
+                    }
+                }
+            }
     }
 }

@@ -27,6 +27,8 @@ final class AudioSpectrumMeter: @unchecked Sendable {
     private var lp1: Float = 0
     private var lp2: Float = 0
     private var lp3: Float = 0
+    /// 自动增益跟踪器（dB）：慢速追踪当前段落响度峰值，轻声前奏自动抬敏、副歌高潮自动抬顶不顶满。
+    private var agcCeilingDB: Float = -14
     private var smooth0: Float = 0
     private var smooth1: Float = 0
     private var smooth2: Float = 0
@@ -123,6 +125,7 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         meter.lp1 = 0
         meter.lp2 = 0
         meter.lp3 = 0
+        meter.agcCeilingDB = -14
         meter.smooth0 = 0
         meter.smooth1 = 0
         meter.smooth2 = 0
@@ -134,6 +137,7 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         meter.lp1 = 0
         meter.lp2 = 0
         meter.lp3 = 0
+        meter.agcCeilingDB = -14
         meter.smooth0 = 0
         meter.smooth1 = 0
         meter.smooth2 = 0
@@ -223,12 +227,30 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         lp3 = y3
 
         let invN = 1.0 / Float(count)
-        // 针对现代流行音乐高响度母带（-12 ~ -6 LUFS）收紧有效动态窗口并做 1.85 次方幂律映射：
-        // 普通主歌保持在 25%~55% 区间呼吸，只有真正鼓点/重拍/高音才冲向 85%~100%，彻底告别「有声就顶满」。
-        let raw0 = Self.normalizeDB(sqrtf(sum0 * invN), floorDB: -30, ceilDB: -3)
-        let raw1 = Self.normalizeDB(sqrtf(sum1 * invN), floorDB: -32, ceilDB: -4)
-        let raw2 = Self.normalizeDB(sqrtf(sum2 * invN), floorDB: -34, ceilDB: -6)
-        let raw3 = Self.normalizeDB(sqrtf(sum3 * invN), floorDB: -42, ceilDB: -10)
+        let db0 = 20.0 * log10f(max(sqrtf(sum0 * invN), 1e-6))
+        let db1 = 20.0 * log10f(max(sqrtf(sum1 * invN), 1e-6))
+        let db2 = 20.0 * log10f(max(sqrtf(sum2 * invN), 1e-6))
+        // 高频天然能量偏低，补偿 +7dB 让四根柱子视觉平衡
+        let db3 = 20.0 * log10f(max(sqrtf(sum3 * invN), 1e-6)) + 7.0
+
+        let framePeakDB = max(max(db0, db1), max(db2, db3))
+        // 自动增益（AGC）：
+        // - 真静音（< -58dB）不拉高底噪，让音柱自然落成点；
+        // - 轻声段落（如 -40dB 钢琴/轻唱）慢速下调天花板，保证仍有细腻波动；
+        // - 副歌强拍（如 -6dB）快速上调天花板，避免顶满撞墙。
+        if framePeakDB > -58.0 {
+            let targetCeil = min(max(framePeakDB + 1.5, -42.0), -3.0)
+            let agcRate: Float = targetCeil > agcCeilingDB ? 0.16 : 0.018
+            agcCeilingDB += (targetCeil - agcCeilingDB) * agcRate
+        }
+
+        // 相对当前段落天花板保留 22dB 活态窗口，叠加 1.35 轻幂律增强拍点层次
+        let ceilDB = agcCeilingDB
+        let floorDB = ceilDB - 22.0
+        let raw0 = Self.mapRelative(db0, floorDB: floorDB, ceilDB: ceilDB)
+        let raw1 = Self.mapRelative(db1, floorDB: floorDB - 1.0, ceilDB: ceilDB - 0.5)
+        let raw2 = Self.mapRelative(db2, floorDB: floorDB - 1.5, ceilDB: ceilDB - 1.0)
+        let raw3 = Self.mapRelative(db3, floorDB: floorDB - 2.0, ceilDB: ceilDB - 1.5)
 
         smooth0 = Self.envelope(current: smooth0, target: raw0)
         smooth1 = Self.envelope(current: smooth1, target: raw1)
@@ -249,15 +271,15 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         }
     }
 
-    private static func normalizeDB(_ rms: Float, floorDB: Float, ceilDB: Float) -> Float {
-        let db = 20.0 * log10f(max(rms, 1e-6))
-        let linear = min(max((db - floorDB) / max(ceilDB - floorDB, 1.0), 0), 1)
-        return powf(linear, 1.85)
+    private static func mapRelative(_ db: Float, floorDB: Float, ceilDB: Float) -> Float {
+        guard db > -58.0 else { return 0 }
+        let linear = min(max((db - floorDB) / max(ceilDB - floorDB, 6.0), 0), 1)
+        return powf(linear, 1.35)
     }
 
     private static func envelope(current: Float, target: Float) -> Float {
-        // 鼓点快起，节拍间隙明显回落，律动感更清晰
-        let coeff: Float = target > current ? 0.58 : 0.30
+        // 顺滑跟拍：快起不突兀、回落丝滑不抽搐
+        let coeff: Float = target > current ? 0.42 : 0.24
         return current + (target - current) * coeff
     }
 }

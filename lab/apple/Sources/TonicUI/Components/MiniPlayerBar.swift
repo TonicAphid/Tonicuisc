@@ -106,7 +106,8 @@ struct TabMiniPlayerAccessory: View {
 }
 #endif
 
-/// 迷你播放器内部行布局：展开态与折叠 `.inline` 态均保留封面 + 歌名 + 上一首 / 播放暂停 / 下一首。
+/// 迷你播放器内部行布局：保留封面 + 歌名 + 上一首 / 播放暂停 / 下一首完整三键，
+/// 统一使用控制中心同款 Q 弹形变与方向轻推手感。
 private struct MiniPlayerRowContent: View {
     @Environment(AppSession.self) private var session
     let song: Song
@@ -135,7 +136,7 @@ private struct MiniPlayerRowContent: View {
                         .lineLimit(1)
                     if !compact {
                         Text(song.singers)
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -152,15 +153,18 @@ private struct MiniPlayerRowContent: View {
                         previousTapCount += 1
                         session.player.previous()
                     } label: {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.primary.opacity(0.80))
-                            .symbolEffect(.bounce, options: .speed(3.2), value: previousTapCount)
-                            .frame(width: compact ? 28 : 34, height: 34)
-                            .contentShape(Circle())
+                        TonicSkipGlyph(
+                            direction: .backward,
+                            size: compact ? 13 : 15,
+                            weight: .regular,
+                            trigger: previousTapCount
+                        )
+                        .foregroundStyle(.primary)
+                        .frame(width: compact ? 28 : 34, height: 34)
+                        .contentShape(Circle())
                     }
-                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
+                    .accessibilityLabel("上一首")
                     .help("上一首")
 
                     Button {
@@ -174,31 +178,34 @@ private struct MiniPlayerRowContent: View {
                                 TonicPlayPauseGlyph(
                                     isPlaying: session.player.isPlaying,
                                     size: compact ? 16 : 19,
-                                    weight: .semibold
+                                    weight: .regular
                                 )
                             }
                         }
-                        .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.primary)
                         .frame(width: compact ? 30 : 36, height: 36)
                         .contentShape(Circle())
                     }
-                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
+                    .accessibilityLabel(session.player.isPlaying ? "暂停" : "播放")
 
                     Button {
                         TonicHaptics.tap()
                         nextTapCount += 1
                         session.player.next()
                     } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: compact ? 13 : 15, weight: .semibold))
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.primary.opacity(0.80))
-                            .symbolEffect(.bounce, options: .speed(3.2), value: nextTapCount)
-                            .frame(width: compact ? 28 : 34, height: 34)
-                            .contentShape(Circle())
+                        TonicSkipGlyph(
+                            direction: .forward,
+                            size: compact ? 13 : 15,
+                            weight: .regular,
+                            trigger: nextTapCount
+                        )
+                        .foregroundStyle(.primary)
+                        .frame(width: compact ? 28 : 34, height: 34)
+                        .contentShape(Circle())
                     }
-                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
+                    .accessibilityLabel("下一首")
                     .help("下一首")
                 }
             }
