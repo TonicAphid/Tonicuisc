@@ -115,4 +115,16 @@ struct PlaybackQueueTests {
         let next = queue.advance()
         #expect(next?.id == "kuwo:extra")
     }
+
+    @Test("随机模式追加歌曲不改变当前播放曲目")
+    func shuffleAppendPreservesCurrentSong() {
+        for trial in 0..<20 {
+            var queue = PlaybackQueue(songs: makeSongs(5), mode: .shuffle)
+            _ = queue.advance()
+            _ = queue.advance()
+            let before = queue.current
+            queue.append(Song(id: "kuwo:extra-\(trial)", name: "加一首"))
+            #expect(queue.current == before)
+        }
+    }
 }

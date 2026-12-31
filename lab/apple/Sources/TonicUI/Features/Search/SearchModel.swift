@@ -31,6 +31,7 @@ public final class SearchModel {
     /// 搜索返回后在后台补 QQ 封面：搜出来先给音源图，服务端查完再原地换掉。
     private var coverTask: Task<Void, Never>?
     private var offset = 0
+    private var submittedKeyword = ""
     private let pageSize = 30
 
     public init(api: TonicAPI) {
@@ -48,6 +49,7 @@ public final class SearchModel {
 
         task?.cancel()
         coverTask?.cancel()
+        submittedKeyword = keyword
         results = []
         offset = 0
         total = 0
@@ -63,7 +65,7 @@ public final class SearchModel {
 
     public func loadMore() {
         guard hasMore, !isLoadingMore, phase == .loaded else { return }
-        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = submittedKeyword
         guard !keyword.isEmpty else { return }
 
         isLoadingMore = true
@@ -84,6 +86,7 @@ public final class SearchModel {
         hasMore = false
         isLoadingMore = false
         offset = 0
+        submittedKeyword = ""
     }
 
     private func load(keyword: String, reset: Bool) async {

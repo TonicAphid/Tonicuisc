@@ -104,20 +104,29 @@ public final class LibraryModel {
             } else {
                 try await api.removeFromLibrary(kind, songID: song.id)
             }
-            // 服务端才是唯一真相：数量、排序都以它为准
-            summary = try await api.librarySummary()
-            let page = try await api.libraryItems(kind)
-            items[kind] = page.items
-            lastError = nil
         } catch is CancellationError {
             apply(adding: !adding, kind: kind, song: song)
+            return
         } catch let error as APIError where error == .cancelled {
             apply(adding: !adding, kind: kind, song: song)
+            return
         } catch let error as URLError where error.code == .cancelled {
             apply(adding: !adding, kind: kind, song: song)
+            return
         } catch {
             apply(adding: !adding, kind: kind, song: song)
             lastError = error.localizedDescription
+            return
+        }
+
+        // 写入已成功：刷新摘要与列表失败时不回滚用户的操作结果，避免红心「闪回」
+        lastError = nil
+        do {
+            summary = try await api.librarySummary()
+            let page = try await api.libraryItems(kind)
+            items[kind] = page.items
+        } catch {
+            Log.library.error("操作已成功，但刷新曲库失败：\(error.localizedDescription, privacy: .public)")
         }
     }
 

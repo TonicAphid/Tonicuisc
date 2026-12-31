@@ -12,6 +12,7 @@ struct AddToPlaylistSheet: View {
     @State private var playlists: [Playlist] = []
     @State private var loading = true
     @State private var errorMessage: String?
+    @State private var actionError: String?
     @State private var busyID: String?
 
     var body: some View {
@@ -84,6 +85,14 @@ struct AddToPlaylistSheet: View {
                 }
             }
             .task { await load() }
+            .alert("添加失败", isPresented: Binding(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("知道了", role: .cancel) { actionError = nil }
+            } message: {
+                Text(actionError ?? "")
+            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -110,7 +119,7 @@ struct AddToPlaylistSheet: View {
             TonicHaptics.tap()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            actionError = error.localizedDescription
             busyID = nil
         }
     }

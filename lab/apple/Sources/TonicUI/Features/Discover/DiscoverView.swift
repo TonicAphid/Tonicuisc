@@ -164,7 +164,11 @@ struct DiscoverView: View {
                     ForEach(Array(list.prefix(12))) { song in
                         let isCurrent = session.player.current?.id == song.id
                         Button {
-                            session.player.play(song, in: list)
+                            if isCurrent {
+                                session.player.togglePlayPause()
+                            } else {
+                                session.player.play(song, in: list)
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 ZStack(alignment: .bottomTrailing) {
@@ -319,7 +323,11 @@ struct DiscoverView: View {
                     ForEach(Array(songs.prefix(10))) { song in
                         let isCurrent = session.player.current?.id == song.id
                         Button {
-                            session.player.play(song, in: songs)
+                            if isCurrent {
+                                session.player.togglePlayPause()
+                            } else {
+                                session.player.play(song, in: songs)
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 ZStack(alignment: .bottomTrailing) {
@@ -425,6 +433,10 @@ struct DiscoverView: View {
             }
             phase = .loaded
         } catch let error as APIError where error == .cancelled {
+            phase = songs.isEmpty ? .idle : .loaded
+            return
+        } catch is CancellationError {
+            phase = songs.isEmpty ? .idle : .loaded
             return
         } catch {
             if songs.isEmpty {

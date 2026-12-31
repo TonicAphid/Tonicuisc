@@ -1,6 +1,7 @@
 import Foundation
 
 #if os(iOS)
+import ImageIO
 import MediaPlayer
 import UIKit
 
@@ -10,8 +11,13 @@ import UIKit
 /// 生效，普通窗口 App 不显示控制中心小组件，硬接反而要额外维护，等做完菜单栏
 /// 「Now Playing」再一起处理。
 enum NowPlayingCenter {
-    /// 封面内存缓存：控制中心只要一张图，不做磁盘缓存。
-    private static var artworkCache: [URL: UIImage] = [:]
+    /// 封面内存缓存（受数量与字节预算双重约束，自动淘汰且在 `clear()` 时释放）。
+    private static let artworkCache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
     /// 正在下载的封面 URL，避免每 0.25 秒的进度更新都起一个请求。
     private static var loadingArtwork: URL?
     /// 最后一次写进去的信息，封面下回来之后要补进同一份。
@@ -111,24 +117,26 @@ enum NowPlayingCenter {
         center.playbackState = .stopped
         lastInfo = [:]
         lastArtworkURL = nil
+        artworkCache.removeAllObjects()
     }
 
-    /// 同步取缓存里的封面；没有就排一个下载，回来后补进 `lastInfo`。
+    /// 同步取缓存里的封面；没有就排一个下载并下采样到 600px，回来后补进 `lastInfo`。
     private static func artwork(for url: URL) -> MPMediaItemArtwork? {
-        if let image = artworkCache[url] {
+        if let image = artworkCache.object(forKey: url as NSURL) {
             return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         guard loadingArtwork != url else { return nil }
         loadingArtwork = url
         Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data) else {
+                  let image = downsampleArtwork(from: data, maxPixelSize: 600) else {
                 await MainActor.run { if loadingArtwork == url { loadingArtwork = nil } }
                 return
             }
+            let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
             await MainActor.run {
                 loadingArtwork = nil
-                artworkCache[url] = image
+                artworkCache.setObject(image, forKey: url as NSURL, cost: cost)
                 // 已经换歌了就别把旧封面按回控制中心
                 guard lastArtworkURL == url else { return }
                 lastInfo[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
@@ -136,6 +144,23 @@ enum NowPlayingCenter {
             }
         }
         return nil
+    }
+
+    private static func downsampleArtwork(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cgImage)
     }
 }
 

@@ -214,9 +214,21 @@ struct LyricsScroller: View {
                 viewportHeight = newHeight
             }
             .onChange(of: geo.size.width) {
+                let anchorID: Int? = isBrowsing
+                    ? nearestRowIndex(to: motion.scrollPosition, tops: currentTops())
+                    : currentIndex
+                let oldTops = currentTops()
+                let anchorOffset: CGFloat? = {
+                    guard let anchorID, oldTops.indices.contains(anchorID) else { return nil }
+                    return oldTops[anchorID] - motion.scrollPosition
+                }()
                 heights = [:]
                 heightsByMode = [:]
                 rebuildTops()
+                let newTops = currentTops()
+                if let anchorID, let anchorOffset, newTops.indices.contains(anchorID) {
+                    motion.reset(to: newTops[anchorID] - anchorOffset)
+                }
             }
             .onChange(of: timeline.identity) {
                 heights = [:]
@@ -842,10 +854,17 @@ struct LyricsScroller: View {
             guard !tops.isEmpty else { return }
             let cur = min(currentIndex ?? 0, tops.count - 1)
             let target = tops[cur]
-            let visible = visibleRowIDs(tops: tops, toPos: target)
+            let fromIndex = nearestRowIndex(to: motion.scrollPosition, tops: tops) ?? cur
             withAnimation(.easeOut(duration: 0.25)) {
                 isBrowsing = false
             }
+            // 远距离回位超过 20 行时先近移到目标附近再弹簧落位，避免视口切片跨空产生短暂空白帧
+            if abs(cur - fromIndex) > 20 {
+                let direction: CGFloat = target >= motion.scrollPosition ? -1 : 1
+                let prePosition = max(0, target + direction * min(viewportHeight * 0.6, 360))
+                motion.reset(to: prePosition)
+            }
+            let visible = visibleRowIDs(tops: tops, toPos: target)
             motion.springScroll(to: target, visibleRowIDs: visible)
         }
     }

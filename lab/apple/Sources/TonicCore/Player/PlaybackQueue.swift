@@ -79,11 +79,14 @@ public struct PlaybackQueue: Sendable, Equatable {
         order.insert(index, at: targetSlot)
     }
 
-    /// 追加一首到末尾（随机模式下随机插到当前位置之后）。
+    /// 追加一首到末尾（随机模式下仅插到当前位置之后，避免当前正在播放的索引错位）。
     public mutating func append(_ song: Song) {
         songs.append(song)
         let index = songs.count - 1
-        if mode == .shuffle {
+        if mode == .shuffle && !order.isEmpty && position >= 0 {
+            let start = min(position + 1, order.count)
+            order.insert(index, at: Int.random(in: start...order.count))
+        } else if mode == .shuffle {
             order.insert(index, at: Int.random(in: 0...order.count))
         } else {
             order.append(index)

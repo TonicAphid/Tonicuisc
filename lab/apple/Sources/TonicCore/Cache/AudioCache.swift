@@ -242,6 +242,7 @@ public actor AudioCache {
         for url in contents() {
             try? FileManager.default.removeItem(at: url)
         }
+        try? FileManager.default.removeItem(at: metadataIndexURL)
     }
 
     // MARK: - 内部
@@ -270,10 +271,22 @@ public actor AudioCache {
         guard total > limitBytes else { return }
 
         files.sort { modifiedAt($0) < modifiedAt($1) }
+        var evictedIDs: Set<String> = []
         for url in files where total > limitBytes {
             let bytes = size(of: url)
             if (try? FileManager.default.removeItem(at: url)) != nil {
                 total -= bytes
+                evictedIDs.insert(url.deletingPathExtension().lastPathComponent)
+            }
+        }
+        if !evictedIDs.isEmpty {
+            var index = loadMetadataIndex()
+            let before = index.count
+            for id in evictedIDs {
+                index.removeValue(forKey: id)
+            }
+            if index.count != before {
+                saveMetadataIndex(index)
             }
         }
     }

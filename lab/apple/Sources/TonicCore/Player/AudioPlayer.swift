@@ -127,7 +127,14 @@ public final class AudioPlayer {
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     /// 正在执行暂停淡出期间忽略 AVPlayer 的 `.playing` 状态回写，防止暂停键闪一下。
     @ObservationIgnored private var isFadingOut = false
-    /// 实时四频段音频能量表（驱动列表当前播放曲目的四根真实动态音柱，不触发 @Observable 重绘）。
+    /// 每次切歌（含重播同 ID）递增的播放代际号：
+    /// 隔离弱网加载中上一首晚到的结束 / 失败 / 进度回调，确保绝不会错跳新歌。
+    @ObservationIgnored private var playbackGeneration: UInt64 = 0
+    /// 当前累计听歌时长实际归属的歌曲 ID（切歌前先结算，避免记错到新歌上）。
+    @ObservationIgnored private var activeSongID: String?
+    /// 当前播放代际是否已写入过 `/api/library/history`（音源回退复用同一代际，不重复计数）。
+    @ObservationIgnored private var historyReportedGeneration: UInt64?
+    /// 实时六频段音频能量表（驱动列表当前播放曲目的六根真实动态音柱，不触发 @Observable 重绘）。
     @ObservationIgnored private let spectrumMeter = AudioSpectrumMeter()
 
     /// 判定「seek 已经落地」的容差（秒）。比一帧长、比一拍的时值短。
@@ -272,6 +279,7 @@ public final class AudioPlayer {
 
     /// 播一首歌。`songs` 传了就整批换进队列（搜索结果 / 列表整页），否则只插这一首。
     public func play(_ song: Song, in songs: [Song]? = nil) {
+        flushListen()
         if let songs, !songs.isEmpty {
             let index = songs.firstIndex { $0.id == song.id } ?? 0
             queue.replace(with: songs, startingAt: index)
@@ -406,14 +414,25 @@ public final class AudioPlayer {
 
     /// 换服务器时调用：把观察者一起拆掉，避免旧 player 还挂在 RunLoop 上。
     public func teardown() {
+        flushListen()
+        playbackGeneration &+= 1
+        activeSongID = nil
+        historyReportedGeneration = nil
         loadTask?.cancel()
         loadTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        prefetchedSource = nil
+        fadeTask?.cancel()
+        fadeTask = nil
+        isFadingOut = false
         streamLoader?.invalidate()
         streamLoader = nil
         statusObservation = nil
         timeControlObservation = nil
         clearStallObserver()
         endBackgroundTransition()
+        spectrumMeter.reset()
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let timeObserver {
@@ -428,6 +447,11 @@ public final class AudioPlayer {
             NotificationCenter.default.removeObserver(interruptionObserver)
             self.interruptionObserver = nil
         }
+        state = .idle
+        elapsed = 0
+        duration = 0
+        buffered = 0
+        NowPlayingCenter.clear()
         buffered = 0
         NowPlayingCenter.clear()
     }
@@ -485,42 +509,52 @@ public final class AudioPlayer {
     }
 
     /// - Parameter minimum: 从哪一级来源开始试。第一次是 `.local`；
-    ///   某一级放不出来时，`handleItemFailure` 会用下一级重新进来。
-    private func startCurrent(from minimum: SourceKind = .local, allowStreamLoader: Bool = true) {
+    ///   某一级放不出来时，`handleItemFailure` 会用 `isFallback: true` 重新进来并复用同一播放代际。
+    private func startCurrent(
+        from minimum: SourceKind = .local,
+        allowStreamLoader: Bool = true,
+        isFallback: Bool = false
+    ) {
         guard let song = queue.current else {
             stop()
             return
         }
 
         loadTask?.cancel()
-        flushListen()
-
-        onCurrentSongChanged?(song)
-        if let cache {
-            Task { await cache.recordMetadata(song) }
+        loadTask = nil
+        if !isFallback {
+            flushListen()
+            playbackGeneration &+= 1
+            activeSongID = song.id
+            historyReportedGeneration = nil
+            // 立即让上一首的观察者与媒体项失效，杜绝弱网取址期间旧歌播完把新歌跳过
+            invalidateCurrentMediaItem()
+            onCurrentSongChanged?(song)
+            elapsed = 0
+            duration = TimeInterval(max(song.durationSeconds, 0))
+            buffered = 0
         }
+        let generation = playbackGeneration
         fadeTask?.cancel()
         fadeTask = nil
         isFadingOut = false
         player.volume = 1.0
         beginBackgroundTransition()
         seekTarget = nil
-        elapsed = 0
-        duration = TimeInterval(max(song.durationSeconds, 0))
         state = .preparing
 
         loadTask = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.playbackGeneration == generation else { return }
 
             // ① 本机：存过就直接放文件，弱网 / 断网都不怕（顺带剔除 6 秒短提示音坏缓存）
             if minimum.rawValue <= SourceKind.local.rawValue,
                let cache = self.cache,
                let local = await cache.file(for: song.id, ext: song.ext, expectedDuration: song.durationSeconds) {
-                guard !Task.isCancelled else { return }
-                self.load(local, headers: [:], kind: .local)
+                guard !Task.isCancelled, self.playbackGeneration == generation else { return }
+                self.load(local, headers: [:], kind: .local, generation: generation)
                 return
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.playbackGeneration == generation else { return }
 
             let key = self.api.apiKey ?? ""
 
@@ -544,12 +578,14 @@ public final class AudioPlayer {
                 }
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.playbackGeneration == generation else { return }
 
             if let source {
                 self.load(
                     source.url, headers: source.headers, kind: .direct,
-                    ext: source.ext.isEmpty ? song.ext : source.ext, allowStreamLoader: allowStreamLoader
+                    ext: source.ext.isEmpty ? song.ext : source.ext,
+                    allowStreamLoader: allowStreamLoader,
+                    generation: generation
                 )
                 if self.cacheWritesEnabled {
                     // 让服务端也存一份：以后直链彻底挂掉时可以兜底
@@ -565,47 +601,66 @@ public final class AudioPlayer {
             if minimum.rawValue <= SourceKind.serverCache.rawValue, !key.isEmpty {
                 let cached = await self.api.isServerCached(songID: song.id)
                 if cached {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.playbackGeneration == generation else { return }
                     let url = self.api.cachedStreamURL(for: song.id)
                     let headers = ["X-API-Key": key]
-                    self.load(url, headers: headers, kind: .serverCache, ext: song.ext, allowStreamLoader: allowStreamLoader)
+                    self.load(
+                        url, headers: headers, kind: .serverCache,
+                        ext: song.ext, allowStreamLoader: allowStreamLoader,
+                        generation: generation
+                    )
                     return
                 }
             }
 
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.playbackGeneration == generation else { return }
 
             // ④ 中转
             if let fallback = self.api.streamURL(for: song.id) {
-                // 中转流也必须带 key：`/api/stream` 不在服务端的 PUBLIC_PATHS 里，
-                // 少了这个头就是 401，而 AVPlayer 对 401 的表现是「静默不出声」。
-                // 这里不写本机缓存：中转已经是服务器出口的兜底，再拉一份就是双份上行。
                 var headers: [String: String] = [:]
                 if !key.isEmpty {
                     headers["X-API-Key"] = key
                 }
-                self.load(fallback, headers: headers, kind: .relay)
+                self.load(fallback, headers: headers, kind: .relay, generation: generation)
             } else {
                 self.state = .failed("无法获取播放地址")
             }
         }
     }
 
+    /// 立即摘掉旧媒体项与所有观察者，防止切歌异步加载期间旧歌继续出声或触发播完/报错回调。
+    private func invalidateCurrentMediaItem() {
+        streamLoader?.invalidate()
+        streamLoader = nil
+        statusObservation = nil
+        clearStallObserver()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        spectrumMeter.reset()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
     /// 当前 item 放不出来：退到下一级来源重试；已经是最后一级了才报失败。
     ///
     /// 最常见的两种：本机缓存文件是半截 / 损坏的（要把它删掉，否则下次又先命中它），
     /// 以及直链过期 / 403（该退回中转，而不是让界面一直转圈）。
-    private func handleItemFailure(_ message: String?) {
+    private func handleItemFailure(_ message: String?, item: AVPlayerItem? = nil, generation: UInt64? = nil) {
+        if let generation, generation != playbackGeneration { return }
+        if let item, item !== player.currentItem { return }
         guard player.currentItem?.status == .failed, let song = queue.current else { return }
         let failedKind = sourceKind
+        let activeGen = playbackGeneration
         Log.player.error("播放失败（\(String(describing: failedKind), privacy: .public)）：\(message ?? "未知错误", privacy: .public)")
 
         // 走的是「边播边存」加载器：先怀疑它。同一来源不经过它重试一次，
         // 缓存的问题不该让这首歌放不出来。
         if usedStreamLoader {
             Task { [weak self] in
-                guard let self, self.queue.current?.id == song.id else { return }
-                self.startCurrent(from: failedKind, allowStreamLoader: false)
+                guard let self, self.playbackGeneration == activeGen, self.queue.current?.id == song.id else { return }
+                self.startCurrent(from: failedKind, allowStreamLoader: false, isFallback: true)
             }
             return
         }
@@ -630,8 +685,8 @@ public final class AudioPlayer {
                 await cache?.remove(songID: song.id)
             }
             // 失败的这段时间里用户可能已经切歌了，别把新歌顶掉
-            guard let self, self.queue.current?.id == song.id else { return }
-            self.startCurrent(from: next)
+            guard let self, self.playbackGeneration == activeGen, self.queue.current?.id == song.id else { return }
+            self.startCurrent(from: next, isFallback: true)
         }
     }
 
@@ -640,8 +695,10 @@ public final class AudioPlayer {
         headers: [String: String],
         kind: SourceKind,
         ext: String = "",
-        allowStreamLoader: Bool = true
+        allowStreamLoader: Bool = true,
+        generation: UInt64
     ) {
+        guard generation == playbackGeneration else { return }
         // `AVURLAssetHTTPHeaderFieldsKey` 是 AVFoundation 没写进文档、但社区通用多年的键。
         // 音源 CDN 常校验 Referer，不带就是 403。等以后要做下载 / 缓存时，
         // 这里的边界正好换成自建 `AVAssetResourceLoaderDelegate`。
@@ -690,13 +747,13 @@ public final class AudioPlayer {
             // 弱网起播只要求 6 秒前向缓冲（比 20 秒起播快 3 倍），网速好时 AVPlayer 与 pump 仍会自动继续缓冲整首
             item.preferredForwardBufferDuration = 6
         }
-        observeEnd(of: item)
-        observeStall(of: item)
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+        observeEnd(of: item, generation: generation)
+        observeStall(of: item, generation: generation)
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak item] observed, _ in
             guard observed.status == .failed else { return }
             let message = observed.error?.localizedDescription
             Task { @MainActor [weak self] in
-                self?.handleItemFailure(message)
+                self?.handleItemFailure(message, item: item, generation: generation)
             }
         }
         player.replaceCurrentItem(with: item)
@@ -712,10 +769,9 @@ public final class AudioPlayer {
         buffered = 0
         lastNowPlayingSync = 0
         updateNowPlaying()
-        reportHistory()
         endBackgroundTransition()
         prefetchNextDirectSource()
-        Log.player.info("开始播放 \(self.queue.current?.name ?? "", privacy: .public)")
+        Log.player.info("开始播放（来源：\(String(describing: kind), privacy: .public)）")
     }
 
     /// 预热队列下一首的直链地址（不拉音频字节，只省掉切歌时的 `/api/url` 往返）。
@@ -743,15 +799,16 @@ public final class AudioPlayer {
         }
     }
 
-    private func observeStall(of item: AVPlayerItem) {
+    private func observeStall(of item: AVPlayerItem, generation: UInt64) {
         clearStallObserver()
         stallObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemPlaybackStalled,
             object: item,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak item] _ in
             MainActor.assumeIsolated {
-                self?.handlePlaybackStall()
+                guard let self, self.playbackGeneration == generation, self.player.currentItem === item else { return }
+                self.handlePlaybackStall(generation: generation)
             }
         }
     }
@@ -766,12 +823,12 @@ public final class AudioPlayer {
     }
 
     /// 后台网络抖动导致播放卡住时，短暂等待缓冲恢复后自动轻推 `play()`，避免永久静默卡死。
-    private func handlePlaybackStall() {
+    private func handlePlaybackStall(generation: UInt64) {
         guard state == .playing || state == .preparing else { return }
         stallRecoveryTask?.cancel()
         stallRecoveryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(1200))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.playbackGeneration == generation else { return }
             guard self.state == .playing || self.state == .preparing,
                   self.player.currentItem != nil,
                   self.player.timeControlStatus != .playing else { return }
@@ -799,20 +856,18 @@ public final class AudioPlayer {
         #endif
     }
 
-    /// 上报播放历史。
-    ///
-    /// 服务端的「历史」不是靠 `/api/listen` 的时长累加出来的，而是开播时显式写一次
-    /// `/api/library/history`（Web 端也是这么做的）。少了这一步，App 里听过的歌
-    /// 永远不会出现在历史里。失败就算了——统计不该影响播放。
-    private func reportHistory() {
-        guard let songID = queue.current?.id else { return }
+    /// 每次点播 / 自动连播仅在首次真正出声（`.playing`）时写入一次历史，音源回退不重复计数。
+    private func reportHistoryIfNeeded() {
+        let gen = playbackGeneration
+        guard historyReportedGeneration != gen, let songID = activeSongID ?? queue.current?.id else { return }
+        historyReportedGeneration = gen
         let api = self.api
         Task.detached(priority: .utility) {
             try? await api.addToLibrary(.history, songID: songID)
         }
     }
 
-    private func observeEnd(of item: AVPlayerItem) {
+    private func observeEnd(of item: AVPlayerItem, generation: UInt64) {
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
@@ -820,9 +875,10 @@ public final class AudioPlayer {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak item] _ in
             MainActor.assumeIsolated {
-                self?.handlePlaybackEnd()
+                guard let self, self.playbackGeneration == generation, self.player.currentItem === item else { return }
+                self.handlePlaybackEnd()
             }
         }
     }
@@ -912,6 +968,7 @@ public final class AudioPlayer {
         switch player.timeControlStatus {
         case .playing where state != .playing && !isFadingOut:
             state = .playing
+            reportHistoryIfNeeded()
             updateNowPlaying()
         case .paused where state == .playing:
             state = .paused
@@ -941,15 +998,15 @@ public final class AudioPlayer {
         }
     }
 
-    /// 上报听歌时长。服务端按设备限速，失败就算了——统计不该影响播放。
+    /// 上报听歌时长（绑定实际播放过的歌曲 ID）。服务端按设备限速，失败就算了——统计不该影响播放。
     private func flushListen() {
         let seconds = Int(listenedSeconds.rounded())
         listenedSeconds = 0
         unreportedSeconds = 0
-        guard seconds >= 5, let song = queue.current else { return }
+        guard seconds >= 5, let songID = activeSongID ?? queue.current?.id else { return }
         let api = self.api
         Task.detached(priority: .utility) {
-            try? await api.reportListen(songID: song.id, seconds: seconds)
+            try? await api.reportListen(songID: songID, seconds: seconds)
         }
     }
 
