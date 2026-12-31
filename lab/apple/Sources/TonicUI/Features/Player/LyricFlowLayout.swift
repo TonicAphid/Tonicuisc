@@ -20,12 +20,16 @@ struct LyricFlowLayout: Layout {
     var spaceWidth: CGFloat = 8
     var lineSpacing: CGFloat = 8
     var alignment: HorizontalAlignment = .leading
+    /// 当外部切换影响子视图尺寸但数量不变的状态（如逐字拼音开关）时改变此签名，强制重新测量。
+    var layoutSignature: Int = 0
 
     struct Cache {
         var sizes: [CGSize] = []
         var baselines: [CGFloat] = []
         var lastWidth: CGFloat?
         var lastAlignment: HorizontalAlignment?
+        var lastLineSpacing: CGFloat?
+        var lastSignature: Int?
         var cachedSize: CGSize = .zero
         var cachedFrames: [CGRect] = []
     }
@@ -37,10 +41,11 @@ struct LyricFlowLayout: Layout {
     }
 
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        // 120Hz 扫光只变 progress，不改字号和文字内容；仅在 token 数量变化时重新量尺寸。
-        if cache.sizes.count != subviews.count {
+        // 120Hz 扫光只变 progress，不改字号和文字内容；仅在 token 数量或版式签名（如拼音开关）变化时重新量尺寸。
+        if cache.sizes.count != subviews.count || cache.lastSignature != layoutSignature {
             measure(subviews: subviews, into: &cache)
             cache.lastWidth = nil
+            cache.lastSignature = layoutSignature
         }
     }
 
@@ -74,13 +79,15 @@ struct LyricFlowLayout: Layout {
     }
 
     private func arrange(width: CGFloat?, subviews: Subviews, cache: inout Cache) -> (size: CGSize, frames: [CGRect]) {
-        if cache.sizes.count != subviews.count {
+        if cache.sizes.count != subviews.count || cache.lastSignature != layoutSignature {
             measure(subviews: subviews, into: &cache)
             cache.lastWidth = nil
+            cache.lastSignature = layoutSignature
         }
 
         if let lastW = cache.lastWidth,
            cache.lastAlignment == alignment,
+           cache.lastLineSpacing == lineSpacing,
            cache.cachedFrames.count == subviews.count,
            (width == nil && !lastW.isFinite) || (width != nil && abs((width ?? 0) - lastW) < 0.5) {
             return (cache.cachedSize, cache.cachedFrames)
@@ -198,6 +205,8 @@ struct LyricFlowLayout: Layout {
         let finalSize = CGSize(width: totalWidth, height: y)
         cache.lastWidth = limit
         cache.lastAlignment = alignment
+        cache.lastLineSpacing = lineSpacing
+        cache.lastSignature = layoutSignature
         cache.cachedSize = finalSize
         cache.cachedFrames = frames
         return (finalSize, frames)

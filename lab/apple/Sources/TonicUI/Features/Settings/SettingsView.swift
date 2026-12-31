@@ -10,11 +10,14 @@ struct SettingsView: View {
     @State private var addressDraft = ""
     @State private var addressError: String?
     @State private var showSignOutAlert = false
+    @AppStorage(LyricsDisplayKeys.translationLanguage) private var translationLanguageRaw = LyricTranslationLanguage.simplified.rawValue
+    @AppStorage(LyricsDisplayKeys.romanMode) private var romanModeRaw = LyricRomanMode.pinyin.rawValue
 
     var body: some View {
         Form {
             serverSection
             playbackSection
+            lyricsSection
             cacheSection
             if session.isAuthenticated {
                 devicesSection
@@ -158,6 +161,29 @@ struct SettingsView: View {
             Text("播放")
         } footer: {
             Text("歌词的逐行波浪、卡拉OK 扫光、远景模糊和封面呼吸都靠动效实现；系统开着「减弱动态效果」时这些会被系统级关掉，勾上这一项就按 App 自己的设置走（默认勾选）。")
+                .font(.caption)
+        }
+    }
+
+    // MARK: - 歌词
+
+    private var lyricsSection: some View {
+        Section {
+            Picker("翻译", selection: $translationLanguageRaw) {
+                ForEach(LyricTranslationLanguage.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
+
+            Picker("拼音", selection: $romanModeRaw) {
+                ForEach(LyricRomanMode.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
+        } header: {
+            Text("歌词")
+        } footer: {
+            Text("「翻译」控制外语歌译文显示为简体或繁体中文；「拼音」选择「繁体中文」后，会在歌词正下方以副行展示繁体版本。")
                 .font(.caption)
         }
     }

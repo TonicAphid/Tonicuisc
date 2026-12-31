@@ -120,8 +120,12 @@ struct LyricsScroller: View {
     private let userOffset: TimeInterval
     /// 是否显示译文。
     private let showTranslation: Bool
-    /// 是否显示拼音 / 罗马音。
+    /// 是否显示拼音 / 繁体副行。
     private let showRoman: Bool
+    /// 翻译目标语言（简体中文 / 繁体中文）。
+    private let translationLanguage: LyricTranslationLanguage
+    /// 「拼」按钮模式（逐字 Pinyin / 底部繁体中文）。
+    private let romanMode: LyricRomanMode
     /// 供运行中的 `follow()` 异步循环实时读取最新偏移，不必重启 `.task`。
     @State private var syncedUserOffset: TimeInterval
 
@@ -154,7 +158,9 @@ struct LyricsScroller: View {
         ignoreSystemReduceMotion: Bool = false,
         userOffset: TimeInterval = 0,
         showTranslation: Bool = true,
-        showRoman: Bool = false
+        showRoman: Bool = false,
+        translationLanguage: LyricTranslationLanguage = .simplified,
+        romanMode: LyricRomanMode = .pinyin
     ) {
         self.timeline = timeline
         self.player = player
@@ -164,6 +170,8 @@ struct LyricsScroller: View {
         self.userOffset = userOffset
         self.showTranslation = showTranslation
         self.showRoman = showRoman
+        self.translationLanguage = translationLanguage
+        self.romanMode = romanMode
         self._syncedUserOffset = State(initialValue: userOffset)
         self._preparedIdentity = State(initialValue: timeline.identity)
     }
@@ -219,6 +227,9 @@ struct LyricsScroller: View {
                 reanchorForSubtitleToggle()
             }
             .onChange(of: showRoman) {
+                reanchorForSubtitleToggle()
+            }
+            .onChange(of: romanMode) {
                 reanchorForSubtitleToggle()
             }
             .onChange(of: userOffset) { _, newValue in
@@ -287,9 +298,9 @@ struct LyricsScroller: View {
         return fallbackBody + LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman) * 2
     }
 
-    /// 当前「译文 / 拼音」开关组合的紧凑缓存键（0~3）。
+    /// 当前「译文 / 拼音 / 繁体」开关组合的紧凑缓存键。
     private var subtitleModeKey: Int {
-        (showTranslation ? 1 : 0) | (showRoman ? 2 : 0)
+        (showTranslation ? 1 : 0) | (showRoman ? 2 : 0) | (romanMode == .traditional ? 4 : 0)
     }
 
     /// 切换译文 / 拼音时立刻按当前锚点行重算坐标原点并平滑收拢；
@@ -476,6 +487,8 @@ struct LyricsScroller: View {
                     reduceMotion: reduceMotion,
                     showTranslation: showTranslation,
                     showRoman: showRoman,
+                    translationLanguage: translationLanguage,
+                    romanMode: romanMode,
                     player: player,
                     offset: effectiveOffset,
                     onTap: { select(row) }
@@ -505,7 +518,13 @@ struct LyricsScroller: View {
         if !unmeasured.isEmpty {
             ZStack(alignment: .topLeading) {
                 ForEach(unmeasured) { row in
-                    LyricRowMetrics(row: row, showTranslation: showTranslation, showRoman: showRoman)
+                    LyricRowMetrics(
+                        row: row,
+                        showTranslation: showTranslation,
+                        showRoman: showRoman,
+                        translationLanguage: translationLanguage,
+                        romanMode: romanMode
+                    )
                         .frame(width: width + LyricsLayout.padH * 2, alignment: .topLeading)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in

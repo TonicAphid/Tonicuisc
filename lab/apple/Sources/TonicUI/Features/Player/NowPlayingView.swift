@@ -364,8 +364,18 @@ private struct LyricsPane: View {
     let isActivePage: Bool
     var onReturnToControls: () -> Void = {}
     @State private var showOffsetControl = false
-    @AppStorage("tonic.lyrics.showTranslation") private var showTranslation = true
-    @AppStorage("tonic.lyrics.showRoman") private var showRoman = false
+    @AppStorage(LyricsDisplayKeys.showTranslation) private var showTranslation = true
+    @AppStorage(LyricsDisplayKeys.showRoman) private var showRoman = false
+    @AppStorage(LyricsDisplayKeys.translationLanguage) private var translationLanguageRaw = LyricTranslationLanguage.simplified.rawValue
+    @AppStorage(LyricsDisplayKeys.romanMode) private var romanModeRaw = LyricRomanMode.pinyin.rawValue
+
+    private var translationLanguage: LyricTranslationLanguage {
+        LyricTranslationLanguage(rawValue: translationLanguageRaw) ?? .simplified
+    }
+
+    private var romanMode: LyricRomanMode {
+        LyricRomanMode(rawValue: romanModeRaw) ?? .pinyin
+    }
 
     var body: some View {
         if let song = session.player.current {
@@ -394,7 +404,9 @@ private struct LyricsPane: View {
                         ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
                         userOffset: session.lyricOffset(for: song.id),
                         showTranslation: showTranslation,
-                        showRoman: showRoman
+                        showRoman: showRoman,
+                        translationLanguage: translationLanguage,
+                        romanMode: romanMode
                     )
                 }
             }
@@ -422,20 +434,20 @@ private struct LyricsPane: View {
                                 .transition(.scale(scale: 0.9).combined(with: .opacity))
                             }
 
-                            if !showOffsetControl && session.lyrics.timeline.hasRoman {
+                            if !showOffsetControl && (session.lyrics.timeline.hasRoman || romanMode == .traditional) {
                                 Button {
                                     TonicHaptics.tap()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                                         showRoman.toggle()
                                     }
                                 } label: {
-                                    LyricBadgeGlyph(character: "拼", active: showRoman)
+                                    LyricBadgeGlyph(character: romanMode.badgeCharacter, active: showRoman)
                                         .frame(width: 44, height: 44)
                                         .tonicGlass(in: Circle(), interactive: true)
                                         .contentShape(Circle())
                                 }
                                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
-                                .accessibilityLabel(showRoman ? "隐藏拼音" : "显示拼音")
+                                .accessibilityLabel(showRoman ? "隐藏\(romanMode.title)" : "显示\(romanMode.title)")
                                 .transition(.scale(scale: 0.9).combined(with: .opacity))
                             }
 

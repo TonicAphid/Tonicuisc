@@ -37,6 +37,8 @@ struct LyricRowView: View {
     let reduceMotion: Bool
     let showTranslation: Bool
     let showRoman: Bool
+    let translationLanguage: LyricTranslationLanguage
+    let romanMode: LyricRomanMode
     /// 传引用而不是传时间：这样只有「当前行」会订阅 `elapsed`，别的行不会被 0.25s 的进度叫醒。
     let player: AudioPlayer
     let offset: TimeInterval
@@ -90,7 +92,18 @@ struct LyricRowView: View {
     }
 
     private var hasInlineRubyRoman: Bool {
-        showRoman && row.tokens.contains { !$0.roman.isEmpty }
+        showRoman && romanMode == .pinyin && row.tokens.contains { !$0.roman.isEmpty }
+    }
+
+    private var showsBottomTraditional: Bool {
+        showRoman && romanMode == .traditional && !row.plainText.isEmpty
+    }
+
+    private var displayTranslation: String {
+        guard showTranslation, !row.translation.isEmpty else { return "" }
+        return translationLanguage == .traditional
+            ? TonicScriptConverter.toTraditional(row.translation)
+            : row.translation
     }
 
     @ViewBuilder
@@ -106,9 +119,10 @@ struct LyricRowView: View {
                     TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
                         let time = player.playbackTime() + offset
                         LyricFlowLayout(
-                            spaceWidth: LyricsLayout.wordSpaceWidth,
-                            lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 4 : LyricsLayout.wordLineSpacing,
-                            alignment: horizontalAlignment
+                            spaceWidth: hasInlineRubyRoman ? LyricsLayout.wordSpaceWidth + 2 : LyricsLayout.wordSpaceWidth,
+                            lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 10 : LyricsLayout.wordLineSpacing,
+                            alignment: horizontalAlignment,
+                            layoutSignature: hasInlineRubyRoman ? 1 : 0
                         ) {
                             ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
                                 LyricWordView(
@@ -141,8 +155,16 @@ struct LyricRowView: View {
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
-                // 仅在无法逐字对齐时才退回整行拼音；能逐字对齐时已直接正上方居中贴在每个汉字上
-                if showRoman && !hasInlineRubyRoman && !row.roman.isEmpty {
+                // 繁体中文模式：像翻译一样放在歌词正下方一排
+                if showsBottomTraditional {
+                    Text(TonicScriptConverter.toTraditional(row.plainText))
+                        .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
+                        .multilineTextAlignment(textAlignment)
+                        .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.78 : 0.48))
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: scaleAnchor)))
+                        .animation(.easeOut(duration: 0.32), value: isCurrent)
+                } else if showRoman && romanMode == .pinyin && !hasInlineRubyRoman && !row.roman.isEmpty {
+                    // 仅在无法逐字对齐时才退回整行拼音；能逐字对齐时已直接正上方居中贴在每个汉字上
                     Text(row.roman)
                         .font(.system(size: 14.5, weight: .medium))
                         .multilineTextAlignment(textAlignment)
@@ -151,8 +173,8 @@ struct LyricRowView: View {
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
-                if showTranslation && !row.translation.isEmpty {
-                    Text(row.translation)
+                if !displayTranslation.isEmpty {
+                    Text(displayTranslation)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
                         .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.78 : 0.48))
@@ -162,6 +184,7 @@ struct LyricRowView: View {
             }
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showTranslation)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showRoman)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: romanMode)
         }
     }
 
@@ -217,6 +240,8 @@ extension LyricRowView: Equatable {
             && lhs.reduceMotion == rhs.reduceMotion
             && lhs.showTranslation == rhs.showTranslation
             && lhs.showRoman == rhs.showRoman
+            && lhs.translationLanguage == rhs.translationLanguage
+            && lhs.romanMode == rhs.romanMode
             && lhs.player === rhs.player
             && lhs.offset == rhs.offset
     }
@@ -228,13 +253,19 @@ struct LyricRowMetrics: View {
     let row: LyricRow
     let showTranslation: Bool
     let showRoman: Bool
+    let translationLanguage: LyricTranslationLanguage
+    let romanMode: LyricRomanMode
 
     private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
     private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
     private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
 
     private var hasInlineRubyRoman: Bool {
-        showRoman && row.tokens.contains { !$0.roman.isEmpty }
+        showRoman && romanMode == .pinyin && row.tokens.contains { !$0.roman.isEmpty }
+    }
+
+    private var showsBottomTraditional: Bool {
+        showRoman && romanMode == .traditional && !row.plainText.isEmpty
     }
 
     var body: some View {
@@ -247,21 +278,27 @@ struct LyricRowMetrics: View {
             VStack(alignment: horizontalAlignment, spacing: 8) {
                 if row.hasWordTiming || hasInlineRubyRoman {
                     LyricFlowLayout(
-                        spaceWidth: LyricsLayout.wordSpaceWidth,
-                        lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 4 : LyricsLayout.wordLineSpacing,
-                        alignment: horizontalAlignment
+                        spaceWidth: hasInlineRubyRoman ? LyricsLayout.wordSpaceWidth + 2 : LyricsLayout.wordSpaceWidth,
+                        lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 10 : LyricsLayout.wordLineSpacing,
+                        alignment: horizontalAlignment,
+                        layoutSignature: hasInlineRubyRoman ? 1 : 0
                     ) {
                         ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
-                            VStack(spacing: 1) {
+                            VStack(alignment: .center, spacing: 2) {
                                 if hasInlineRubyRoman {
                                     Text(token.roman.isEmpty ? " " : token.roman)
-                                        .font(.system(size: 10.5, weight: .medium))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .tracking(-0.2)
                                         .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .opacity(token.roman.isEmpty ? 0 : 1)
                                 }
                                 Text(token.text)
                                     .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
+                            .padding(.horizontal, hasInlineRubyRoman ? 1 : 0)
+                            .fixedSize(horizontal: true, vertical: false)
                             .alignmentGuide(.firstTextBaseline) { d in d[.lastTextBaseline] }
                             .layoutValue(
                                 key: LyricFlowItem.self,
@@ -279,14 +316,18 @@ struct LyricRowMetrics: View {
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
 
-                if showRoman && !hasInlineRubyRoman && !row.roman.isEmpty {
+                if showsBottomTraditional {
+                    Text(TonicScriptConverter.toTraditional(row.plainText))
+                        .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
+                        .multilineTextAlignment(textAlignment)
+                } else if showRoman && romanMode == .pinyin && !hasInlineRubyRoman && !row.roman.isEmpty {
                     Text(row.roman)
                         .font(.system(size: 14.5, weight: .medium))
                         .multilineTextAlignment(textAlignment)
                 }
 
                 if showTranslation && !row.translation.isEmpty {
-                    Text(row.translation)
+                    Text(translationLanguage == .traditional ? TonicScriptConverter.toTraditional(row.translation) : row.translation)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
                 }
@@ -352,14 +393,19 @@ private struct LyricWordView: View, Equatable {
                 .offset(y: liftY)
                 .animation(.easeInOut(duration: 0.32), value: active)
         } else {
-            // 逐字注音（Ruby）：拼音居中贴在汉字正上方，换行时始终与汉字绑定成同一个单元，永不错位
-            VStack(spacing: 1) {
+            // 逐字注音（Ruby）：fixedSize 保证 zhōng / chuáng 等宽拼音永不省略成 zh...，并居中绑定汉字
+            VStack(alignment: .center, spacing: 2) {
                 Text(roman)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
+                    .tracking(-0.2)
                     .lineLimit(1)
-                    .foregroundStyle(Color.white.opacity(active ? (0.48 + 0.44 * p) : 0.40))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(Color.white.opacity(active ? (0.50 + 0.44 * p) : 0.42))
                 wordBody
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .padding(.horizontal, 1)
+            .fixedSize(horizontal: true, vertical: false)
             .alignmentGuide(.firstTextBaseline) { d in d[.lastTextBaseline] }
             .offset(y: liftY)
             .animation(.easeInOut(duration: 0.32), value: active)
