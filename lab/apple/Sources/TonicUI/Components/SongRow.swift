@@ -92,20 +92,45 @@ private struct SongRowPressStyle: ButtonStyle {
     }
 }
 
-/// 封面上的三根动态音柱：播放时柔和跳动，暂停时静止收低。
+/// 封面上的三根动态音柱：接入 `AudioPlayer` 实时三频段能量（低音 / 中频人声 / 高频），
+/// 以垂直中心为基准向**上下双向**对称伸缩，真实跟随音乐鼓点与旋律起伏；
+/// 暂停时不再硬切，而是平滑收缩成三颗圆点（3×3 Capsule）。
 private struct PlayingBarsIndicator: View {
+    @Environment(AppSession.self) private var session
     let isPlaying: Bool
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .bottom, spacing: 2.5) {
-                bar(height: isPlaying ? 5 + 11 * abs(sin(t * 5.2)) : 5)
-                bar(height: isPlaying ? 5 + 12 * abs(sin(t * 6.4 + 1.1)) : 9)
-                bar(height: isPlaying ? 5 + 10 * abs(sin(t * 4.7 + 2.2)) : 6)
+            let heights = barHeights(at: context.date.timeIntervalSinceReferenceDate)
+            HStack(alignment: .center, spacing: 2.5) {
+                bar(height: heights.0)
+                bar(height: heights.1)
+                bar(height: heights.2)
             }
-            .frame(height: 17, alignment: .bottom)
+            .frame(height: 17, alignment: .center)
+            // 仅在播放 ↔ 暂停状态切换时启用平滑过渡（让三根柱子丝滑缩成三颗点 / 展开），
+            // 播放中由 30Hz 实时音频包络直接驱动，不叠多余动画延迟。
+            .animation(.spring(response: 0.36, dampingFraction: 0.80), value: isPlaying)
         }
+    }
+
+    private func barHeights(at t: TimeInterval) -> (CGFloat, CGFloat, CGFloat) {
+        guard isPlaying else {
+            return (3, 3, 3)
+        }
+        if let (low, mid, high) = session.player.currentAudioLevels() {
+            return (
+                3 + 14 * CGFloat(low),
+                3 + 14 * CGFloat(mid),
+                3 + 14 * CGFloat(high)
+            )
+        }
+        // 刚起播或音轨尚未返回 PCM 的极短过渡期内，给极轻的呼吸起伏避免僵死
+        return (
+            4.0 + 4.5 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
+            4.5 + 5.0 * CGFloat(0.5 + 0.5 * sin(t * 5.0 + 1.2)),
+            3.5 + 4.0 * CGFloat(0.5 + 0.5 * sin(t * 3.8 + 2.4))
+        )
     }
 
     private func bar(height: CGFloat) -> some View {

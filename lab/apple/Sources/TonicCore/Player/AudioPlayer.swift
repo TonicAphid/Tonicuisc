@@ -116,6 +116,8 @@ public final class AudioPlayer {
     @ObservationIgnored private var seekDeadline: TimeInterval = 0
     /// 音频会话是否已激活：避免每次暂停/恢复都同步调用 AVAudioSession IPC 卡住主线程。
     @ObservationIgnored private var audioSessionActive = false
+    /// 实时三频段音频能量表（驱动列表当前播放曲目的三根真实动态音柱，不触发 @Observable 重绘）。
+    @ObservationIgnored private let spectrumMeter = AudioSpectrumMeter()
 
     /// 判定「seek 已经落地」的容差（秒）。比一帧长、比一拍的时值短。
     private static let seekSettleTolerance: TimeInterval = 0.35
@@ -313,7 +315,14 @@ public final class AudioPlayer {
         )
     }
 
+    /// 读取当前音频的实时三频段能量 `(low, mid, high)`（范围 `0...1`），仅在播放中由音柱视图轮询。
+    public func currentAudioLevels() -> (Float, Float, Float)? {
+        guard isPlaying else { return nil }
+        return spectrumMeter.currentLevels()
+    }
+
     public func stop() {
+        spectrumMeter.reset()
         loadTask?.cancel()
         loadTask = nil
         streamLoader?.invalidate()
@@ -586,6 +595,10 @@ public final class AudioPlayer {
             }
         }
         player.replaceCurrentItem(with: item)
+        spectrumMeter.attach(to: item) { [weak self, weak item] in
+            guard let self, let item else { return false }
+            return self.player.currentItem === item
+        }
         activateAudioSession()
         player.play()
         // 不要直接置 .playing：这时候还在缓冲，控制中心会以为已经在放，
