@@ -420,7 +420,7 @@ public struct TonicSkipGlyph: View {
                 KeyframeTrack(\.offsetX) {
                     SpringKeyframe(sign * 5.0, duration: 0.11, spring: .snappy)
                     SpringKeyframe(-sign * 1.4, duration: 0.12, spring: .bouncy)
-                    SpringKeyframe(0, duration: 0.22, spring: .spring(response: 0.28, dampingFraction: 0.58))
+                    SpringKeyframe(0, duration: 0.22, spring: Spring(response: 0.28, dampingRatio: 0.58))
                 }
                 KeyframeTrack(\.scale) {
                     CubicKeyframe(0.90, duration: 0.08)
