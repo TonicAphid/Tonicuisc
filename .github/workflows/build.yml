@@ -208,6 +208,18 @@ jobs:
               if status == "finished":
                   break
               if status in terminal_fail:
+                  for action in build_obj.get("buildActions") or []:
+                      if str(action.get("status") or "").lower() in terminal_fail:
+                          print(f"[codemagic] 失败步骤：{action.get('name')}", flush=True)
+                          log_url = action.get("logUrl")
+                          if log_url:
+                              try:
+                                  req = urllib.request.Request(log_url, headers={"x-auth-token": token})
+                                  with urllib.request.urlopen(req, timeout=30) as resp:
+                                      lines = resp.read().decode("utf-8", errors="replace").splitlines()
+                                  print("\n".join(lines[-80:]), flush=True)
+                              except Exception as log_exc:
+                                  print(f"拉取失败步骤日志出错：{log_exc}", flush=True)
                   raise RuntimeError(f"Codemagic 构建结束但未成功（status={status}），请查看：{build_url}")
               time.sleep(12)
           else:

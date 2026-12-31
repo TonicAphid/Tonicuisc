@@ -121,7 +121,7 @@ struct CachedSongsView: View {
         let list = await session.cache.cachedSongs()
         let stats = await session.cache.stats()
         songs = list
-        totalBytes = stats.totalBytes
+        totalBytes = stats.bytes
         loading = false
     }
 
@@ -129,7 +129,7 @@ struct CachedSongsView: View {
         await session.cache.remove(songID: song.id)
         songs.removeAll { $0.id == song.id }
         let stats = await session.cache.stats()
-        totalBytes = stats.totalBytes
+        totalBytes = stats.bytes
         await session.refreshCacheStats()
     }
 }

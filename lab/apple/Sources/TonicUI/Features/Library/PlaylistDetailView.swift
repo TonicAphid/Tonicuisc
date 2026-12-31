@@ -33,7 +33,7 @@ struct PlaylistDetailView: View {
     }
 
     private var canReorder: Bool {
-        trimmedQuery.isEmpty && (detail?.mine ?? playlist.mine) && songs.count > 1
+        trimmedQuery.isEmpty && (detail?.isMine ?? playlist.isMine) && songs.count > 1
     }
 
     private enum Phase: Equatable {

@@ -416,9 +416,7 @@ struct DiscoverView: View {
 
         do {
             async let recTask = session.api.recommendations(limit: 30)
-            async let personalTask: PersonalDiscover? = session.isAuthenticated
-                ? (try? await session.api.personalDiscover(frequentLimit: 12, dailyLimit: 24))
-                : nil
+            async let personalTask = loadPersonalIfSignedIn()
             let page = try await recTask
             let fetchedPersonal = await personalTask
             songs = page.items
@@ -436,5 +434,10 @@ struct DiscoverView: View {
             }
             Log.ui.error("推荐加载失败：\(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func loadPersonalIfSignedIn() async -> PersonalDiscover? {
+        guard session.isAuthenticated else { return nil }
+        return try? await session.api.personalDiscover(frequentLimit: 12, dailyLimit: 24)
     }
 }
