@@ -171,6 +171,13 @@ public struct TonicAPI: Sendable {
         try await client.deleteIgnoringResponse("/api/library/\(kind.rawValue)/\(songID)")
     }
 
+    public func reorderLibrary(_ kind: LibraryKind, songIDs: [String]) async throws {
+        try await client.putIgnoringResponse(
+            "/api/library/\(kind.rawValue)/reorder",
+            body: PlaylistReorderBody(songIDs: songIDs)
+        )
+    }
+
     public func clearLibrary(_ kind: LibraryKind) async throws {
         try await client.deleteIgnoringResponse("/api/library/\(kind.rawValue)")
     }

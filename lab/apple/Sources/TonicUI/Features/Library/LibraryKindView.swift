@@ -10,6 +10,11 @@ struct LibraryKindView: View {
     /// 未登录时跳去「我的」。
     var onRequestLogin: () -> Void = {}
 
+    @State private var searchQuery = ""
+    #if os(iOS)
+    @State private var editMode: EditMode = .inactive
+    #endif
+
     init(kind: LibraryKind, onRequestLogin: @escaping () -> Void = {}) {
         self.kind = kind
         self.onRequestLogin = onRequestLogin
@@ -17,12 +22,51 @@ struct LibraryKindView: View {
 
     private var songs: [Song] { session.library.items(for: kind) }
 
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var displayedSongs: [Song] {
+        guard !trimmedQuery.isEmpty else { return songs }
+        return songs.filter { song in
+            song.name.localizedCaseInsensitiveContains(trimmedQuery)
+                || song.singers.localizedCaseInsensitiveContains(trimmedQuery)
+                || song.album.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+    }
+
+    private var canReorder: Bool {
+        kind != .history && trimmedQuery.isEmpty && songs.count > 1
+    }
+
     var body: some View {
         content
             .playerBarInset()
             .background(TonicColor.canvas)
             .navigationTitle(kind.title)
             .tonicInlineTitle()
+            #if os(iOS)
+            .searchable(
+                text: $searchQuery,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索歌曲或歌手"
+            )
+            #else
+            .searchable(text: $searchQuery, prompt: "搜索歌曲或歌手")
+            #endif
+            .toolbar {
+                #if os(iOS)
+                if canReorder {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(editMode.isEditing ? "完成" : "排序") {
+                            withAnimation(.snappy(duration: 0.22)) {
+                                editMode = editMode.isEditing ? .inactive : .active
+                            }
+                        }
+                    }
+                }
+                #endif
+            }
             .task {
                 if session.isAuthenticated {
                     await session.library.refreshAll()
@@ -57,43 +101,65 @@ struct LibraryKindView: View {
 
     private var list: some View {
         List {
-            actionHeader
-                .listRowInsets(EdgeInsets(
-                    top: 10,
-                    leading: TonicMetrics.pagePadding,
-                    bottom: 12,
-                    trailing: TonicMetrics.pagePadding
-                ))
+            if trimmedQuery.isEmpty {
+                actionHeader
+                    .listRowInsets(EdgeInsets(
+                        top: 10,
+                        leading: TonicMetrics.pagePadding,
+                        bottom: 12,
+                        trailing: TonicMetrics.pagePadding
+                    ))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+
+            if displayedSongs.isEmpty {
+                StateHintView(
+                    symbol: "magnifyingglass",
+                    title: "没有匹配的歌曲",
+                    message: "换个关键词试试。"
+                )
+                .padding(.top, 36)
+                .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-
-            ForEach(songs) { song in
-                SongRow(
-                    song: song,
-                    isCurrent: session.player.current?.id == song.id,
-                    isPlaying: session.player.isPlaying,
-                    isLiked: session.library.isLiked(song),
-                    onPlay: { session.player.play(song, in: songs) },
-                    onToggleLike: {
-                        Task { await session.library.toggle(.like, song: song) }
-                    }
-                )
-                .listRowBackground(Color.clear)
-                .listRowInsets(
-                    EdgeInsets(
-                        top: 2,
-                        leading: TonicMetrics.pagePadding,
-                        bottom: 2,
-                        trailing: TonicMetrics.pagePadding
+            } else {
+                ForEach(displayedSongs) { song in
+                    SongRow(
+                        song: song,
+                        isCurrent: session.player.current?.id == song.id,
+                        isPlaying: session.player.isPlaying,
+                        isLiked: session.library.isLiked(song),
+                        onPlay: { session.player.play(song, in: songs) },
+                        onToggleLike: {
+                            Task { await session.library.toggle(.like, song: song) }
+                        }
                     )
-                )
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(
+                        EdgeInsets(
+                            top: 2,
+                            leading: TonicMetrics.pagePadding,
+                            bottom: 2,
+                            trailing: TonicMetrics.pagePadding
+                        )
+                    )
+                }
+                .onMove(perform: canReorder ? moveSongs : nil)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        #if os(iOS)
+        .environment(\.editMode, $editMode)
+        #endif
         .frame(maxWidth: TonicMetrics.maxContentWidth)
         .frame(maxWidth: .infinity)
         .refreshable { await session.library.refreshAll() }
+    }
+
+    private func moveSongs(from source: IndexSet, to destination: Int) {
+        session.library.reorder(kind, from: source, to: destination)
     }
 
     private var actionHeader: some View {

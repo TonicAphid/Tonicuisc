@@ -66,6 +66,32 @@ public final class LibraryModel {
         }
     }
 
+    /// 拖拽重排「我喜欢」或「收藏」列表（乐观更新本地顺序，异步同步到服务端）。
+    public func reorder(_ kind: LibraryKind, from source: IndexSet, to destination: Int) {
+        guard kind != .history else { return }
+        var list = items[kind] ?? []
+        guard list.count > 1 else { return }
+        // 手动移动切片避免在 TonicUI 额外引入 SwiftUI 依赖
+        let moving = source.sorted().map { list[$0] }
+        for index in source.sorted(by: >) {
+            list.remove(at: index)
+        }
+        let adjusted = destination - source.filter { $0 < destination }.count
+        let clamped = min(max(adjusted, 0), list.count)
+        list.insert(contentsOf: moving, at: clamped)
+        items[kind] = list
+
+        let orderedIDs = list.map(\.id)
+        let api = self.api
+        Task {
+            do {
+                try await api.reorderLibrary(kind, songIDs: orderedIDs)
+            } catch {
+                Log.library.error("列表重排同步失败：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     /// 红心 / 收藏。`kind` 只接受 `.like` / `.favorite`。
     public func toggle(_ kind: LibraryKind, song: Song) async {
         guard kind != .history else { return }

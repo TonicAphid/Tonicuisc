@@ -78,10 +78,42 @@ struct PlaylistDetailView: View {
             }
         }
         .playerBarInset()
-        .background(TonicColor.canvas)
+        .background {
+            ZStack(alignment: .top) {
+                TonicColor.canvas
+                if let coverURL = heroCoverURL {
+                    ArtworkBackdrop(url: coverURL)
+                        .frame(height: 540)
+                        .opacity(0.32)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black.opacity(0.85), location: 0.45),
+                                    .init(color: .black.opacity(0.35), location: 0.78),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                }
+            }
+            .ignoresSafeArea()
+        }
         .navigationTitle(playlist.displayName)
         .tonicInlineTitle()
+        #if os(iOS)
+        .searchable(
+            text: $searchQuery,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "在歌单内搜索歌曲或歌手"
+        )
+        #else
         .searchable(text: $searchQuery, prompt: "在歌单内搜索歌曲或歌手")
+        #endif
         .toolbar {
             #if os(iOS)
             if canReorder {
@@ -173,24 +205,9 @@ struct PlaylistDetailView: View {
     }
 
     private var heroHeader: some View {
-        ZStack(alignment: .top) {
-            if let coverURL = heroCoverURL {
-                ArtworkBackdrop(url: coverURL)
-                    .frame(height: 310)
-                    .opacity(0.28)
-                    .mask(
-                        LinearGradient(
-                            colors: [.black, .black.opacity(0.45), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-
-            VStack(spacing: 16) {
-                heroArtwork
-                    .padding(.top, 14)
+        VStack(spacing: 16) {
+            heroArtwork
+                .padding(.top, 10)
 
                 VStack(spacing: 6) {
                     Text(playlist.displayName)
@@ -248,9 +265,8 @@ struct PlaylistDetailView: View {
                 .padding(.horizontal, TonicMetrics.pagePadding)
                 .padding(.top, 2)
                 .padding(.bottom, 14)
-            }
-            .frame(maxWidth: .infinity)
         }
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder

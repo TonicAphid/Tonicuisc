@@ -72,6 +72,49 @@ class LibraryMixin:
         pipe.execute()
         return removed
 
+    def reorder_library(self, user_id: str, kind: str, song_ids: list[str]) -> int:
+        """按传入顺序重排喜欢 / 收藏列表（``zrevrange`` 倒序返回，分数递减分配）。
+
+        未列出的原有曲目保持相对顺序顺延在后，绝不丢歌。
+        """
+        if kind == "history":
+            return 0
+        key = self._lib_key(user_id, kind)
+        with self._lib_lock_for(user_id, kind):
+            existing = list(self.client.zrevrange(key, 0, -1))
+            if not existing:
+                return 0
+            # 将现有成员按规范 ID 归组（兼容可能残留的旧格式 ID）
+            by_canonical: dict[str, list[str]] = {}
+            canonical_order: list[str] = []
+            for raw_id in existing:
+                cid = resolve_song_id(raw_id)
+                if cid not in by_canonical:
+                    by_canonical[cid] = []
+                    canonical_order.append(cid)
+                by_canonical[cid].append(raw_id)
+
+            final_order: list[str] = []
+            placed: set[str] = set()
+            for raw_id in song_ids:
+                cid = resolve_song_id(raw_id)
+                if cid in by_canonical and cid not in placed:
+                    final_order.append(cid)
+                    placed.add(cid)
+            for cid in canonical_order:
+                if cid not in placed:
+                    final_order.append(cid)
+
+            base_score = time.time()
+            mapping: dict[str, float] = {}
+            for idx, cid in enumerate(final_order):
+                score = base_score - float(idx)
+                for member in by_canonical[cid]:
+                    mapping[member] = score
+            if mapping:
+                self.client.zadd(key, mapping)
+            return len(final_order)
+
     def library_items(self, user_id: str, kind: str, limit: int = 200) -> list[dict[str, Any]]:
         entries = self.client.zrevrange(self._lib_key(user_id, kind), 0, max(limit, 1) - 1, withscores=True)
         if not entries:

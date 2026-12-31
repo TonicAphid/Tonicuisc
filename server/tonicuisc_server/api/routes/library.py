@@ -19,6 +19,10 @@ class LibraryAddRequest(BaseModel):
     song_id: str = Field(..., min_length=3, max_length=200)
 
 
+class LibraryReorderRequest(BaseModel):
+    song_ids: list[str] = Field(..., max_length=1000)
+
+
 def _kind_or_400(kind: str) -> str:
     if kind not in LIBRARY_KINDS:
         raise HTTPException(status_code=400, detail=f"未知列表类型：{kind}")
@@ -58,6 +62,17 @@ async def library_add(kind: str, payload: LibraryAddRequest, request: Request) -
     await asyncio.to_thread(store.add_to_library, user_id, kind, payload.song_id)
     counts = await asyncio.to_thread(store.library_counts, user_id)
     return {"kind": kind, "song_id": resolve_song_id(payload.song_id), "counts": counts}
+
+
+@router.put("/api/library/{kind}/reorder")
+async def library_reorder(kind: str, payload: LibraryReorderRequest, request: Request) -> dict:
+    """重排「我喜欢」或「收藏」列表顺序（历史播放不支持重排）。"""
+    _kind_or_400(kind)
+    if kind == "history":
+        raise HTTPException(status_code=400, detail="历史播放不支持手动排序")
+    user_id = current_user(request)
+    count = await asyncio.to_thread(get_service().storage.reorder_library, user_id, kind, payload.song_ids)
+    return {"kind": kind, "reordered": count}
 
 
 @router.delete("/api/library/{kind}/{item_id:path}")
