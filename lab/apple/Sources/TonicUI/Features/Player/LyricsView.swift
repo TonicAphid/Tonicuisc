@@ -607,16 +607,16 @@ struct LyricsScroller: View {
         let rows = timeline.rows
         guard rows.indices.contains(rowID) else { return [] }
         let target = rows[rowID]
-        guard !target.isInterlude else { return [rowID] }
+        guard !target.isInterlude, !target.isCredit else { return [rowID] }
         var group: Set<Int> = [rowID]
         var back = rowID - 1
-        while back >= 0, !rows[back].isInterlude,
+        while back >= 0, !rows[back].isInterlude, !rows[back].isCredit,
               abs(rows[back].start - target.start) <= LyricsTimeline.simultaneousThreshold {
             group.insert(back)
             back -= 1
         }
         var forward = rowID + 1
-        while forward < rows.count, !rows[forward].isInterlude,
+        while forward < rows.count, !rows[forward].isInterlude, !rows[forward].isCredit,
               abs(rows[forward].start - target.start) <= LyricsTimeline.simultaneousThreshold {
             group.insert(forward)
             forward += 1

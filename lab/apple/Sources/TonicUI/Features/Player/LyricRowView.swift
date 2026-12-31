@@ -95,8 +95,11 @@ struct LyricRowView: View {
         showRoman && romanMode == .pinyin && row.tokens.contains { !$0.roman.isEmpty }
     }
 
-    private var showsBottomTraditional: Bool {
-        showRoman && romanMode == .traditional && !row.plainText.isEmpty
+    private var traditionalBottomText: String {
+        guard showRoman, romanMode == .traditional, !row.isCredit, !row.plainText.isEmpty else { return "" }
+        let converted = TonicScriptConverter.toTraditional(row.plainText)
+        // 纯英文或简繁完全相同的行不重复展示副行
+        return converted == row.plainText ? "" : converted
     }
 
     private var displayTranslation: String {
@@ -155,9 +158,9 @@ struct LyricRowView: View {
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
-                // 繁体中文模式：像翻译一样放在歌词正下方一排
-                if showsBottomTraditional {
-                    Text(TonicScriptConverter.toTraditional(row.plainText))
+                // 繁体中文模式：像翻译一样放在歌词正下方一排（跳过制作名单与简繁相同行）
+                if !traditionalBottomText.isEmpty {
+                    Text(traditionalBottomText)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
                         .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.78 : 0.48))
@@ -264,8 +267,10 @@ struct LyricRowMetrics: View {
         showRoman && romanMode == .pinyin && row.tokens.contains { !$0.roman.isEmpty }
     }
 
-    private var showsBottomTraditional: Bool {
-        showRoman && romanMode == .traditional && !row.plainText.isEmpty
+    private var traditionalBottomText: String {
+        guard showRoman, romanMode == .traditional, !row.isCredit, !row.plainText.isEmpty else { return "" }
+        let converted = TonicScriptConverter.toTraditional(row.plainText)
+        return converted == row.plainText ? "" : converted
     }
 
     var body: some View {
@@ -316,8 +321,8 @@ struct LyricRowMetrics: View {
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
 
-                if showsBottomTraditional {
-                    Text(TonicScriptConverter.toTraditional(row.plainText))
+                if !traditionalBottomText.isEmpty {
+                    Text(traditionalBottomText)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
                 } else if showRoman && romanMode == .pinyin && !hasInlineRubyRoman && !row.roman.isEmpty {

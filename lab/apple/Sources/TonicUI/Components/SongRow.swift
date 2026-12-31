@@ -168,9 +168,9 @@ private struct SongRowPressStyle: ButtonStyle {
     }
 }
 
-/// 封面上的四根动态音柱：原生 60/120Hz `Canvas` 矢量直绘 + 逐帧插值平滑，
-/// 彻底消除 30fps SwiftUI 布局重排带来的卡顿感；接入 `AudioPlayer` 自动增益四频段实时能量，
-/// 轻声前奏与高潮副歌均自然起伏，暂停时顺滑收缩成四颗居中圆点。
+/// 封面上的六根动态音柱（仿系统控制中心纤细纺锤波形）：
+/// 原生 60/120Hz `Canvas` 矢量直绘 + 帧率无关阻尼插值，接入 `AudioPlayer` 的 `vDSP` FFT 六频段实时能量；
+/// 中间两根满行程、两侧按包络自然收窄，高反差起落，暂停时顺滑收缩成六颗居中细点。
 private struct PlayingBarsIndicator: View {
     @Environment(AppSession.self) private var session
     let isPlaying: Bool
@@ -179,6 +179,9 @@ private struct PlayingBarsIndicator: View {
     @State private var settlingAfterPause = false
     @State private var settleTask: Task<Void, Never>?
 
+    /// 对称纺锤/菱形高度上限包络（中间高、两侧轻盈收拢）
+    private static let archEnvelope: [CGFloat] = [0.58, 0.84, 1.0, 1.0, 0.84, 0.58]
+
     var body: some View {
         TimelineView(.animation(paused: !(isPlaying || settlingAfterPause))) { context in
             let now = context.date.timeIntervalSinceReferenceDate
@@ -186,17 +189,19 @@ private struct PlayingBarsIndicator: View {
             let levels = display.step(toward: target, at: now)
 
             Canvas(opaque: false, rendersAsynchronously: false) { ctx, size in
-                let barWidth: CGFloat = 2.8
-                let spacing: CGFloat = 2.2
-                let totalWidth = barWidth * 4 + spacing * 3
+                let count = 6
+                let barWidth: CGFloat = 2.0
+                let spacing: CGFloat = 1.8
+                let totalWidth = barWidth * CGFloat(count) + spacing * CGFloat(count - 1)
                 let startX = (size.width - totalWidth) * 0.5
                 let midY = size.height * 0.5
                 let minH: CGFloat = barWidth
                 let maxTravel: CGFloat = size.height - minH
 
-                let values = [levels.0, levels.1, levels.2, levels.3]
-                for (index, level) in values.enumerated() {
-                    let h = minH + maxTravel * level
+                let values: [CGFloat] = [levels.0, levels.1, levels.2, levels.3, levels.4, levels.5]
+                for index in 0..<count {
+                    let shaped = values[index] * Self.archEnvelope[index]
+                    let h = minH + maxTravel * shaped
                     let x = startX + CGFloat(index) * (barWidth + spacing)
                     let rect = CGRect(x: x, y: midY - h * 0.5, width: barWidth, height: h)
                     ctx.fill(
@@ -205,7 +210,7 @@ private struct PlayingBarsIndicator: View {
                     )
                 }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: 24, height: 22)
         }
         .onChange(of: isPlaying) { _, playing in
             settleTask?.cancel()
@@ -225,41 +230,40 @@ private struct PlayingBarsIndicator: View {
         }
     }
 
-    private func targetLevels(at t: TimeInterval) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+    private func targetLevels(at t: TimeInterval) -> (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) {
         guard isPlaying else {
-            return (0, 0, 0, 0)
+            return (0, 0, 0, 0, 0, 0)
         }
-        if let (b0, b1, b2, b3) = session.player.currentAudioLevels() {
-            return (CGFloat(b0), CGFloat(b1), CGFloat(b2), CGFloat(b3))
+        if let (b0, b1, b2, b3, b4, b5) = session.player.currentAudioLevels() {
+            return (CGFloat(b0), CGFloat(b1), CGFloat(b2), CGFloat(b3), CGFloat(b4), CGFloat(b5))
         }
         // 刚起播尚未返回 PCM 的极短过渡期
         return (
-            0.14 + 0.16 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
-            0.18 + 0.20 * CGFloat(0.5 + 0.5 * sin(t * 5.0 + 1.0)),
-            0.16 + 0.18 * CGFloat(0.5 + 0.5 * sin(t * 4.6 + 2.0)),
-            0.12 + 0.15 * CGFloat(0.5 + 0.5 * sin(t * 3.8 + 3.0))
+            0.10 + 0.14 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
+            0.14 + 0.22 * CGFloat(0.5 + 0.5 * sin(t * 5.1 + 0.8)),
+            0.16 + 0.26 * CGFloat(0.5 + 0.5 * sin(t * 4.7 + 1.6)),
+            0.16 + 0.24 * CGFloat(0.5 + 0.5 * sin(t * 5.3 + 2.4)),
+            0.12 + 0.20 * CGFloat(0.5 + 0.5 * sin(t * 4.5 + 3.2)),
+            0.08 + 0.14 * CGFloat(0.5 + 0.5 * sin(t * 3.9 + 4.0))
         )
     }
 }
 
-/// 60/120Hz 帧率无关阻尼插值器：抹平 43Hz 音频缓冲与 120Hz 屏幕刷新率之间的拍频抖动，
-/// 同时让暂停时顺滑回落成四颗圆点后自动休眠（零后台耗电）。
+/// 60/120Hz 帧率无关阻尼插值器：抹平音频缓冲帧率与 120Hz 屏幕刷新率之间的拍频抖动，
+/// 快起脆落，暂停时顺滑回落成六颗细点后自动休眠（零后台耗电）。
 private final class BarsDisplayState {
     private var l0: CGFloat = 0
     private var l1: CGFloat = 0
     private var l2: CGFloat = 0
     private var l3: CGFloat = 0
+    private var l4: CGFloat = 0
+    private var l5: CGFloat = 0
     private var lastTime: TimeInterval = 0
 
-    func needsFrames(isPlaying: Bool) -> Bool {
-        if isPlaying { return true }
-        return max(max(l0, l1), max(l2, l3)) > 0.004
-    }
-
     func step(
-        toward target: (CGFloat, CGFloat, CGFloat, CGFloat),
+        toward target: (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat),
         at now: TimeInterval
-    ) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+    ) -> (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) {
         let dt = lastTime > 0 ? min(max(now - lastTime, 1.0 / 240.0), 0.05) : (1.0 / 60.0)
         lastTime = now
 
@@ -267,12 +271,14 @@ private final class BarsDisplayState {
         l1 = approach(l1, target.1, dt: dt)
         l2 = approach(l2, target.2, dt: dt)
         l3 = approach(l3, target.3, dt: dt)
-        return (l0, l1, l2, l3)
+        l4 = approach(l4, target.4, dt: dt)
+        l5 = approach(l5, target.5, dt: dt)
+        return (l0, l1, l2, l3, l4, l5)
     }
 
     private func approach(_ current: CGFloat, _ target: CGFloat, dt: TimeInterval) -> CGFloat {
-        // 上升快（响应鼓点）、回落柔和（如控制中心般顺滑），完全按 dt 归一化
-        let speed: Double = target > current ? 22.0 : 11.0
+        // 上升脆快（紧跟鼓点）、回落干脆柔和，完全按 dt 归一化
+        let speed: Double = target > current ? 28.0 : 14.0
         let factor = CGFloat(1.0 - exp(-speed * dt))
         let next = current + (target - current) * factor
         return abs(next - target) < 0.002 ? target : next

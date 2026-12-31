@@ -676,13 +676,14 @@ public struct LyricsTimeline: Sendable {
         }
         var result: Set<Int> = [primary]
         let anchorRow = rows[primary]
-        guard !anchorRow.isInterlude else { return result }
+        guard !anchorRow.isInterlude, !anchorRow.isCredit else { return result }
 
-        // 向前收拢所有与当前行同时开唱的声部行
+        // 向前收拢所有与当前行同时开唱的声部行（跳过制作名单行，避免多行简介与首句歌词一起高亮）
         var cursor = primary - 1
         while cursor >= 0 {
             let candidate = rows[cursor]
             guard !candidate.isInterlude,
+                  !candidate.isCredit,
                   abs(candidate.start - anchorRow.start) <= Self.simultaneousThreshold else {
                 break
             }

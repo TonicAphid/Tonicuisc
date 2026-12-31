@@ -1,38 +1,75 @@
 import AVFoundation
+import Accelerate
 import CoreFoundation
 import Foundation
 import MediaToolbox
 import os
 
-/// 基于 `MTAudioProcessingTap` 的实时四频段音频能量表（低音 / 中低频 / 人声中高频 / 高频）。
+/// 基于 `MTAudioProcessingTap` + `vDSP` 512 点 FFT 的实时六频段音频频谱表。
 ///
-/// 在 CoreAudio 渲染回调里直接对解码后的 PCM 做零分配一阶分频 + RMS 检测，
-/// 配合非线性动态压缩曲线，让平时段落保持中低起伏、仅在鼓点与强拍瞬间冲顶，绝不常年顶满。
+/// 相比旧版一阶分频，FFT 把各频段能量彻底切干净、消除串音；
+/// 配合紧动态窗口、瞬态增量增强与慢速基线回落，让响度高的歌也不再齐刷刷顶满，
+/// 呈现出近似系统控制中心波形的高反差、轻盈灵动质感。
 final class AudioSpectrumMeter: @unchecked Sendable {
+    typealias LevelsTuple = (Float, Float, Float, Float, Float, Float)
+
     private struct Levels {
         var b0: Float = 0
         var b1: Float = 0
         var b2: Float = 0
         var b3: Float = 0
+        var b4: Float = 0
+        var b5: Float = 0
         var updatedAt: Double = 0
     }
 
+    private static let fftSize = 512
+    private static let halfSize = fftSize / 2
+    private static let log2n = vDSP_Length(9) // 2^9 = 512
+    /// 六频段（Hz）：超低音、低中频、核心中频、人声临场、中高频、高频空气感
+    private static let bandEdgesHz: [Float] = [40, 150, 420, 1_100, 2_600, 5_500, 14_000]
+    /// 频率倾斜补偿（dB）：抵消自然音乐频谱的高频滚降
+    private static let bandTiltDB: [Float] = [0.0, 2.0, 5.0, 8.0, 11.0, 14.0]
+
     private let lock = OSAllocatedUnfairLock(initialState: Levels())
+
+    // 预分配 FFT 资源（仅在 init/deinit 创建释放，音频渲染回调内零堆分配）
+    private let fftSetup: FFTSetup?
+    private let window: [Float]
+    private var ringBuffer: [Float]
+    private var windowed: [Float]
+    private var realPart: [Float]
+    private var imagPart: [Float]
+    private var magnitudes: [Float]
 
     // 以下状态仅由 CoreAudio 单一音频渲染线程（prepare / unprepare / process）读写
     private var sampleRate: Float = 44_100
     private var isFloat: Bool = true
     private var isNonInterleaved: Bool = true
     private var channels: Int = 2
-    private var lp1: Float = 0
-    private var lp2: Float = 0
-    private var lp3: Float = 0
-    /// 自动增益跟踪器（dB）：慢速追踪当前段落响度峰值，轻声前奏自动抬敏、副歌高潮自动抬顶不顶满。
-    private var agcCeilingDB: Float = -14
-    private var smooth0: Float = 0
-    private var smooth1: Float = 0
-    private var smooth2: Float = 0
-    private var smooth3: Float = 0
+    /// 自动增益跟踪器（dB）：慢速追踪当前段落响度峰值
+    private var agcCeilingDB: Float = -16
+    /// 每频段慢速基线（用于提取瞬态鼓点/音节反差，避免高响度段落粘在高位）
+    private var bandBaseline: [Float] = [0, 0, 0, 0, 0, 0]
+    private var smooth: [Float] = [0, 0, 0, 0, 0, 0]
+
+    init() {
+        fftSetup = vDSP_create_fftsetup(Self.log2n, FFTRadix(kFFTRadix2))
+        var hann = [Float](repeating: 0, count: Self.fftSize)
+        vDSP_hann_window(&hann, vDSP_Length(Self.fftSize), Int32(vDSP_HANN_NORM))
+        window = hann
+        ringBuffer = [Float](repeating: 0, count: Self.fftSize)
+        windowed = [Float](repeating: 0, count: Self.fftSize)
+        realPart = [Float](repeating: 0, count: Self.halfSize)
+        imagPart = [Float](repeating: 0, count: Self.halfSize)
+        magnitudes = [Float](repeating: 0, count: Self.halfSize)
+    }
+
+    deinit {
+        if let fftSetup {
+            vDSP_destroy_fftsetup(fftSetup)
+        }
+    }
 
     /// 把实时音频分析 Tap 挂到 `AVPlayerItem` 的音轨上（异步加载音轨，不阻塞起播）。
     @MainActor
@@ -62,19 +99,32 @@ final class AudioSpectrumMeter: @unchecked Sendable {
             state.b1 = 0
             state.b2 = 0
             state.b3 = 0
+            state.b4 = 0
+            state.b5 = 0
             state.updatedAt = 0
         }
     }
 
-    /// 返回最新四频段归一化电平 `(bass, lowMid, highMid, treble)`，范围 `0...1`；
+    /// 返回最新六频段归一化电平，范围 `0...1`；
     /// 若当前音频流尚未产出数据（或超过 0.35 秒无更新）返回 `nil`。
-    func currentLevels() -> (Float, Float, Float, Float)? {
+    func currentLevels() -> LevelsTuple? {
         let now = CFAbsoluteTimeGetCurrent()
         return lock.withLock { state in
             guard state.updatedAt > 0, now - state.updatedAt <= 0.35 else {
                 return nil
             }
-            return (state.b0, state.b1, state.b2, state.b3)
+            return (state.b0, state.b1, state.b2, state.b3, state.b4, state.b5)
+        }
+    }
+
+    private func resetRenderState() {
+        agcCeilingDB = -16
+        for i in 0..<Self.fftSize {
+            ringBuffer[i] = 0
+        }
+        for i in 0..<6 {
+            bandBaseline[i] = 0
+            smooth[i] = 0
         }
     }
 
@@ -122,26 +172,12 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         meter.isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
         meter.isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         meter.channels = max(Int(asbd.mChannelsPerFrame), 1)
-        meter.lp1 = 0
-        meter.lp2 = 0
-        meter.lp3 = 0
-        meter.agcCeilingDB = -14
-        meter.smooth0 = 0
-        meter.smooth1 = 0
-        meter.smooth2 = 0
-        meter.smooth3 = 0
+        meter.resetRenderState()
     }
 
     private static let tapUnprepare: MTAudioProcessingTapUnprepareCallback = { tap in
         let meter = Unmanaged<AudioSpectrumMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-        meter.lp1 = 0
-        meter.lp2 = 0
-        meter.lp3 = 0
-        meter.agcCeilingDB = -14
-        meter.smooth0 = 0
-        meter.smooth1 = 0
-        meter.smooth2 = 0
-        meter.smooth3 = 0
+        meter.resetRenderState()
     }
 
     private static let tapProcess: MTAudioProcessingTapProcessCallback = {
@@ -165,7 +201,7 @@ final class AudioSpectrumMeter: @unchecked Sendable {
     }
 
     private func analyze(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
-        guard isFloat else { return }
+        guard isFloat, let fftSetup else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
         guard let first = buffers.first, let rawData = first.mData else { return }
 
@@ -177,109 +213,150 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         guard count > 0 else { return }
 
         let samples = rawData.assumingMemoryBound(to: Float.self)
-        // 若为双声道非交错格式，顺带把右声道混成单声道，避免单侧乐器漏检
         let rightSamples: UnsafeMutablePointer<Float>? = (isNonInterleaved && buffers.count > 1)
             ? buffers[1].mData?.assumingMemoryBound(to: Float.self)
             : nil
 
-        let sr = max(sampleRate, 8_000)
-        // 四频段分频点：低音 < 180Hz（底鼓/贝斯），中低 180~750Hz（节奏/厚实度），
-        // 中高 750~2800Hz（人声/主旋律），高频 > 2800Hz（镲片/气声泛音）
-        let a1 = 1.0 - expf(-2.0 * Float.pi * 180.0 / sr)
-        let a2 = 1.0 - expf(-2.0 * Float.pi * 750.0 / sr)
-        let a3 = 1.0 - expf(-2.0 * Float.pi * 2800.0 / sr)
-
-        var y1 = lp1
-        var y2 = lp2
-        var y3 = lp3
-        var sum0: Float = 0
-        var sum1: Float = 0
-        var sum2: Float = 0
-        var sum3: Float = 0
-
-        for i in 0..<count {
-            let x: Float
-            if let rightSamples {
-                x = 0.5 * (samples[i] + rightSamples[i])
-            } else if stride > 1 && i * stride + 1 < totalFloats {
-                x = 0.5 * (samples[i * stride] + samples[i * stride + 1])
-            } else {
-                x = samples[i * stride]
+        // 把最新单声道 PCM 滑入定长 512 采样窗口
+        let n = Self.fftSize
+        if count >= n {
+            let offset = count - n
+            for i in 0..<n {
+                let idx = offset + i
+                if let rightSamples {
+                    ringBuffer[i] = 0.5 * (samples[idx] + rightSamples[idx])
+                } else if stride > 1 && idx * stride + 1 < totalFloats {
+                    ringBuffer[i] = 0.5 * (samples[idx * stride] + samples[idx * stride + 1])
+                } else {
+                    ringBuffer[i] = samples[idx * stride]
+                }
             }
-
-            y1 += a1 * (x - y1)
-            y2 += a2 * (x - y2)
-            y3 += a3 * (x - y3)
-
-            let band0 = y1
-            let band1 = y2 - y1
-            let band2 = y3 - y2
-            let band3 = x - y3
-
-            sum0 += band0 * band0
-            sum1 += band1 * band1
-            sum2 += band2 * band2
-            sum3 += band3 * band3
+        } else {
+            let keep = n - count
+            for i in 0..<keep {
+                ringBuffer[i] = ringBuffer[i + count]
+            }
+            for i in 0..<count {
+                if let rightSamples {
+                    ringBuffer[keep + i] = 0.5 * (samples[i] + rightSamples[i])
+                } else if stride > 1 && i * stride + 1 < totalFloats {
+                    ringBuffer[keep + i] = 0.5 * (samples[i * stride] + samples[i * stride + 1])
+                } else {
+                    ringBuffer[keep + i] = samples[i * stride]
+                }
+            }
         }
 
-        lp1 = y1
-        lp2 = y2
-        lp3 = y3
+        // Hann 加窗 + Real FFT
+        vDSP_vmul(ringBuffer, 1, window, 1, &windowed, 1, vDSP_Length(n))
 
-        let invN = 1.0 / Float(count)
-        let db0 = 20.0 * log10f(max(sqrtf(sum0 * invN), 1e-6))
-        let db1 = 20.0 * log10f(max(sqrtf(sum1 * invN), 1e-6))
-        let db2 = 20.0 * log10f(max(sqrtf(sum2 * invN), 1e-6))
-        // 高频天然能量偏低，补偿 +7dB 让四根柱子视觉平衡
-        let db3 = 20.0 * log10f(max(sqrtf(sum3 * invN), 1e-6)) + 7.0
+        let half = Self.halfSize
+        realPart.withUnsafeMutableBufferPointer { realBuf in
+            imagPart.withUnsafeMutableBufferPointer { imagBuf in
+                guard let realBase = realBuf.baseAddress, let imagBase = imagBuf.baseAddress else { return }
+                var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
 
-        let framePeakDB = max(max(db0, db1), max(db2, db3))
-        // 自动增益（AGC）：
-        // - 真静音（< -58dB）不拉高底噪，让音柱自然落成点；
-        // - 轻声段落（如 -40dB 钢琴/轻唱）慢速下调天花板，保证仍有细腻波动；
-        // - 副歌强拍（如 -6dB）快速上调天花板，避免顶满撞墙。
-        if framePeakDB > -58.0 {
-            let targetCeil = min(max(framePeakDB + 1.5, -42.0), -3.0)
-            let agcRate: Float = targetCeil > agcCeilingDB ? 0.16 : 0.018
+                windowed.withUnsafeBufferPointer { winBuf in
+                    guard let winBase = winBuf.baseAddress else { return }
+                    winBase.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
+                        vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(half))
+                    }
+                }
+
+                vDSP_fft_zrip(fftSetup, &split, 1, Self.log2n, FFTDirection(FFT_FORWARD))
+                vDSP_zvmags(&split, 1, &magnitudes, 1, vDSP_Length(half))
+            }
+        }
+
+        // 按实际采样率把 FFT bin 映射到 6 个互不重叠的频段
+        let sr = max(sampleRate, 8_000)
+        let normScale = 1.0 / Float(n * 2) // 匹配 vDSP_fft_zrip + vDSP_HANN_NORM 的幅度归一化
+        let normScaleSq = normScale * normScale
+
+        var bandDB = (Float(-120), Float(-120), Float(-120), Float(-120), Float(-120), Float(-120))
+        var framePeakDB: Float = -120
+
+        @inline(__always)
+        func computeBandDB(_ index: Int) -> Float {
+            let lowHz = Self.bandEdgesHz[index]
+            let highHz = Self.bandEdgesHz[index + 1]
+            let startBin = min(max(Int(floorf(lowHz * Float(n) / sr)), 1), half - 1)
+            let endBin = min(max(Int(ceilf(highHz * Float(n) / sr)), startBin + 1), half)
+
+            var sumPower: Float = 0
+            var maxPower: Float = 0
+            var binCount = 0
+            for b in startBin..<endBin {
+                let p = magnitudes[b] * normScaleSq
+                sumPower += p
+                if p > maxPower { maxPower = p }
+                binCount += 1
+            }
+            let meanPower = binCount > 0 ? (sumPower / Float(binCount)) : 0
+            // RMS 与峰值混合：既保留音段厚度，又让瞬态鼓点/人声泛音明显跳出
+            let energy = 0.55 * sqrtf(max(meanPower, 0)) + 0.45 * sqrtf(max(maxPower, 0))
+            let db = 20.0 * log10f(max(energy, 1e-6)) + Self.bandTiltDB[index]
+            if db > framePeakDB { framePeakDB = db }
+            return db
+        }
+
+        bandDB.0 = computeBandDB(0)
+        bandDB.1 = computeBandDB(1)
+        bandDB.2 = computeBandDB(2)
+        bandDB.3 = computeBandDB(3)
+        bandDB.4 = computeBandDB(4)
+        bandDB.5 = computeBandDB(5)
+
+        // 自动增益（AGC）：真静音不拉高底噪；响度大的歌快速抬顶防撞墙
+        if framePeakDB > -62.0 {
+            let targetCeil = min(max(framePeakDB + 0.8, -46.0), -2.0)
+            let agcRate: Float = targetCeil > agcCeilingDB ? 0.22 : 0.025
             agcCeilingDB += (targetCeil - agcCeilingDB) * agcRate
         }
 
-        // 相对当前段落天花板保留 22dB 活态窗口，叠加 1.35 轻幂律增强拍点层次
+        // 紧动态窗口（15.5dB）+ 1.85 幂律对比曲线：拉开波峰与波谷落差
         let ceilDB = agcCeilingDB
-        let floorDB = ceilDB - 22.0
-        let raw0 = Self.mapRelative(db0, floorDB: floorDB, ceilDB: ceilDB)
-        let raw1 = Self.mapRelative(db1, floorDB: floorDB - 1.0, ceilDB: ceilDB - 0.5)
-        let raw2 = Self.mapRelative(db2, floorDB: floorDB - 1.5, ceilDB: ceilDB - 1.0)
-        let raw3 = Self.mapRelative(db3, floorDB: floorDB - 2.0, ceilDB: ceilDB - 1.5)
+        let floorDB = ceilDB - 15.5
 
-        smooth0 = Self.envelope(current: smooth0, target: raw0)
-        smooth1 = Self.envelope(current: smooth1, target: raw1)
-        smooth2 = Self.envelope(current: smooth2, target: raw2)
-        smooth3 = Self.envelope(current: smooth3, target: raw3)
+        @inline(__always)
+        func processBand(_ index: Int, db: Float) -> Float {
+            let raw = Self.mapRelative(db, floorDB: floorDB, ceilDB: ceilDB)
+            let base = bandBaseline[index]
+            let baseRate: Float = raw > base ? 0.04 : 0.07
+            let nextBase = base + (raw - base) * baseRate
+            bandBaseline[index] = nextBase
+
+            // 瞬态增量增强：压低持续高能量墙面（0.70），放大鼓点/音节瞬间跳变（+0.90 delta）
+            let delta = max(raw - nextBase, 0)
+            let target = min(max(raw * 0.70 + delta * 0.90, 0), 1)
+            let coeff: Float = target > smooth[index] ? 0.58 : 0.28
+            let next = smooth[index] + (target - smooth[index]) * coeff
+            smooth[index] = next
+            return next
+        }
+
+        let o0 = processBand(0, db: bandDB.0)
+        let o1 = processBand(1, db: bandDB.1)
+        let o2 = processBand(2, db: bandDB.2)
+        let o3 = processBand(3, db: bandDB.3)
+        let o4 = processBand(4, db: bandDB.4)
+        let o5 = processBand(5, db: bandDB.5)
 
         let now = CFAbsoluteTimeGetCurrent()
-        let o0 = smooth0
-        let o1 = smooth1
-        let o2 = smooth2
-        let o3 = smooth3
         lock.withLock { state in
             state.b0 = o0
             state.b1 = o1
             state.b2 = o2
             state.b3 = o3
+            state.b4 = o4
+            state.b5 = o5
             state.updatedAt = now
         }
     }
 
     private static func mapRelative(_ db: Float, floorDB: Float, ceilDB: Float) -> Float {
-        guard db > -58.0 else { return 0 }
+        guard db > -62.0 else { return 0 }
         let linear = min(max((db - floorDB) / max(ceilDB - floorDB, 6.0), 0), 1)
-        return powf(linear, 1.35)
-    }
-
-    private static func envelope(current: Float, target: Float) -> Float {
-        // 顺滑跟拍：快起不突兀、回落丝滑不抽搐
-        let coeff: Float = target > current ? 0.42 : 0.24
-        return current + (target - current) * coeff
+        return powf(linear, 1.85)
     }
 }
