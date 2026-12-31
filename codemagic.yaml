@@ -17,11 +17,16 @@ workflows:
           xcrun --sdk iphoneos --show-sdk-version
           swift --version
 
-          RAW_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")
-          VERSION="${RAW_TAG#v}"
+          if [ -n "${TONIC_VERSION:-}" ]; then
+            VERSION="$TONIC_VERSION"
+          else
+            RAW_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")
+            VERSION="${RAW_TAG#v}"
+          fi
+          BUILD_NUM="${TONIC_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
           echo "VERSION=$VERSION" >> "$CM_ENV"
-          echo "BUILD_NUM=${BUILD_NUMBER:-1}" >> "$CM_ENV"
-          echo "版本: $VERSION (${BUILD_NUMBER:-1})"
+          echo "BUILD_NUM=$BUILD_NUM" >> "$CM_ENV"
+          echo "版本: $VERSION ($BUILD_NUM)"
 
       - name: 安装 XcodeGen 并生成工程
         script: |

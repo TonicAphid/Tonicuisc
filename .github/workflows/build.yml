@@ -19,6 +19,11 @@ on:
     branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      ios_only:
+        description: "只构建 iOS（跳过 Windows 与 Android）"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.check.outputs.full }}
+      ios_only: ${{ steps.check.outputs.ios_only }}
       version: ${{ steps.check.outputs.version }}
       build: ${{ steps.check.outputs.build }}
       time: ${{ steps.check.outputs.time }}
@@ -50,6 +56,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           MESSAGE: ${{ github.event.head_commit.message }}
           RUN_NUMBER: ${{ github.run_number }}
+          INPUT_IOS_ONLY: ${{ inputs.ios_only }}
         run: |
           set -euo pipefail
 
@@ -66,6 +73,14 @@ jobs:
             full=true
           fi
 
+          # 默认仅构建 iOS（需要同时出 Windows/Android 时在手动触发取消勾选 ios_only，或提交含 [all]）
+          ios_only=true
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$INPUT_IOS_ONLY" = "false" ]; then
+            ios_only=false
+          elif printf '%s' "$MESSAGE" | grep -qiE '\[all\]'; then
+            ios_only=false
+          fi
+
           # 版本号 = 编译时间（UTC+8）：2026.1206.2202（年.MMDD.HHMM）
           # 构建号 = 第几次构建：直接取 Actions 的运行编号（单调递增，App 里显示成「版本 (65)」）
           now=$(TZ=Asia/Shanghai date '+%Y-%m-%dT%H:%M')
@@ -80,6 +95,7 @@ jobs:
           sha=$(git rev-parse --short HEAD)
 
           echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "ios_only=$ios_only" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "time=$human" >> "$GITHUB_OUTPUT"
@@ -89,193 +105,138 @@ jobs:
             echo "### 构建信息"
             echo ""
             echo "- 触发：$EVENT（$REF_TYPE）"
-            echo "- 出完整包：$full"
+            echo "- 出完整包：$full（仅 iOS：$ios_only）"
             echo "- 版本号（编译时间）：\`$version\`"
             echo "- 构建号（第几次构建）：\`$build\`"
             echo "- 编译时间：$human（UTC+8）"
             echo "- 提交：\`$sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "完整构建: $full"
+          echo "完整构建: $full（仅 iOS: $ios_only）"
           echo "版本号  : $version"
           echo "构建号  : $build"
           echo "编译时间: $human"
 
-  # ---------------------------------------------------------------- 1. Apple
+  # ---------------------------------------------------------------- 1. Apple（由 Codemagic M2 外部构建 iOS IPA）
   apple:
-    name: Apple（macOS / iOS / iPadOS）
+    name: Apple iOS（Codemagic）
     needs: gate
     if: needs.gate.outputs.full == 'true'
-    # 必须 macos-26（自带 Xcode 26 / Swift 6.2+ / iOS 26 SDK）：
-    # 若用 macos-15 默认 Xcode 16 (iOS 18 SDK) 构建，iOS 26 真机会强制降级到旧版兼容模式，
-    # 且 #if compiler(>=6.2) 的原生液态玻璃底栏分支不会被编译进来。
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      PROJECT: Tonicuisc.xcodeproj
-      VERSION: ${{ needs.gate.outputs.version }}
-      # CFBundleVersion / 内部构建号：第几次构建（单调递增）
-      BUILD_NUMBER: ${{ needs.gate.outputs.build }}
-    defaults:
-      run:
-        working-directory: lab/apple
+    # 用 ubuntu-latest 秒启调度 Codemagic，彻底避开 GitHub Actions macOS 队列排队
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
-
-      - name: 确认工具链
+      - name: 触发 Codemagic 构建并拉回 iOS IPA
+        env:
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          CODEMAGIC_APP_ID: ${{ secrets.CODEMAGIC_APP_ID }}
+          WORKFLOW_ID: apple-ios-fast
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          BUILD_NUMBER: ${{ needs.gate.outputs.build }}
         run: |
-          sw_vers
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          swift --version
-          echo "runner 架构: $(uname -m)"
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
 
-      - name: 安装 XcodeGen
-        run: |
-          # .xcodeproj 是生成物，project.yml 才是源
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
+          token = os.environ.get("CODEMAGIC_API_TOKEN", "").strip()
+          app_id = os.environ.get("CODEMAGIC_APP_ID", "").strip()
+          if not token or not app_id:
+              sys.exit(
+                  "缺少 GitHub Secrets：请在仓库 Settings -> Secrets and variables -> Actions "
+                  "添加 CODEMAGIC_API_TOKEN 与 CODEMAGIC_APP_ID"
+              )
 
-      - name: 单元测试（TonicCore）
-        run: swift test
-
-      - name: 生成 Xcode 工程
-        run: xcodegen generate
-
-      - name: 构建 macOS（arm64 + x86_64 通用）
-        run: |
-          set -euo pipefail
-          xcodebuild \
-            -project "$PROJECT" \
-            -scheme Tonicuisc-macOS \
-            -configuration Release \
-            -derivedDataPath build/macos \
-            -destination 'generic/platform=macOS' \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
-            MARKETING_VERSION="$VERSION" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            -quiet build
-
-      - name: 打包 DMG
-        run: |
-          set -euo pipefail
-          APP="build/macos/Build/Products/Release/Tonicuisc.app"
-
-          if [ ! -d "$APP" ]; then
-            echo "没找到 $APP"
-            find build/macos/Build/Products -maxdepth 2 -name '*.app' || true
-            exit 1
-          fi
-
-          archs=$(lipo -archs "$APP/Contents/MacOS/Tonicuisc")
-          echo "架构: $archs"
-          echo "体积: $(du -sh "$APP" | cut -f1)"
-          case "$archs" in
-            *arm64*x86_64*|*x86_64*arm64*) echo "通用二进制 OK" ;;
-            *) echo "期望 arm64 + x86_64，实际只有 $archs"; exit 1 ;;
-          esac
-
-          # CI 没有开发者证书：ad-hoc 签名，entitlements 必须跟着签进去
-          codesign --force --deep --sign - \
-            --entitlements Apps/macOS/Tonicuisc.entitlements "$APP"
-          codesign --verify --deep --strict "$APP"
-
-          stage=$(mktemp -d)
-          cp -R "$APP" "$stage/"
-          ln -s /Applications "$stage/Applications"
-
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          rm -f "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
-          hdiutil create -volname "Tonicuisc" -srcfolder "$stage" \
-            -ov -format UDZO "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
-          sync
-
-          # hdiutil verify 在 runner 上偶发失败，重试；仍不行就退到挂载冒烟测试
-          verified=0
-          for attempt in 1 2 3; do
-            if hdiutil verify "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"; then
-              verified=1
-              break
-            fi
-            echo "DMG 校验第 $attempt 次失败，2 秒后重试"
-            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
-            sleep 2
-          done
-          if [ "$verified" -ne 1 ]; then
-            echo "verify 连续失败，改用挂载冒烟测试"
-            hdiutil detach -force "/Volumes/Tonicuisc" >/dev/null 2>&1 || true
-            hdiutil attach -nobrowse -readonly "$GITHUB_WORKSPACE/dist/tonicuisc-macos-universal.dmg"
-            test -d "/Volumes/Tonicuisc/Tonicuisc.app"
-            test -L "/Volumes/Tonicuisc/Applications"
-            hdiutil detach "/Volumes/Tonicuisc"
-          fi
-          rm -rf "$stage"
-
-      - name: 编译 iOS / iPadOS（模拟器，编译门禁）
-        run: |
-          set -euo pipefail
-          for scheme in Tonicuisc-iOS Tonicuisc-iPadOS; do
-            echo "== $scheme"
-            xcodebuild \
-              -project "$PROJECT" \
-              -scheme "$scheme" \
-              -configuration Debug \
-              -sdk iphonesimulator \
-              -derivedDataPath "build/$scheme" \
-              MARKETING_VERSION="$VERSION" \
-              CODE_SIGNING_ALLOWED=NO \
-              -quiet build
-          done
-
-      - name: 构建未签名 ipa（iOS + iPadOS，可选）
-        # 没有签名证书，ipa 装不上；只是给 Sideloadly / AltStore 这类工具备着。
-        continue-on-error: true
-        run: |
-          set -uo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-
-          build_ipa() {
-            scheme="$1"
-            product="$2"
-            output="$3"
-            data="build/ipa-$scheme"
-            app="$data/Build/Products/Release-iphoneos/$product.app"
-
-            xcodebuild \
-              -project "$PROJECT" \
-              -scheme "$scheme" \
-              -configuration Release \
-              -sdk iphoneos \
-              -derivedDataPath "$data" \
-              MARKETING_VERSION="$VERSION" \
-              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-              -quiet build || return 1
-
-            if [ ! -d "$app" ]; then
-              echo "没找到 $app" >&2
-              return 1
-            fi
-
-            rm -rf "build/payload-$scheme" "$GITHUB_WORKSPACE/dist/$output"
-            mkdir -p "build/payload-$scheme/Payload" || return 1
-            cp -R "$app" "build/payload-$scheme/Payload/" || return 1
-            (cd "build/payload-$scheme" && zip -qry "$GITHUB_WORKSPACE/dist/$output" Payload) || {
-              rm -f "$GITHUB_WORKSPACE/dist/$output"
-              return 1
-            }
+          headers = {
+              "x-auth-token": token,
+              "Content-Type": "application/json",
+              "Accept": "application/json",
           }
 
-          status=0
-          build_ipa Tonicuisc-iOS Tonicuisc tonicuisc-ios-unsigned.ipa || status=1
-          build_ipa Tonicuisc-iPadOS Tonicuisc-iPad tonicuisc-ipados-unsigned.ipa || status=1
-          exit $status
+          def api_request(method: str, url: str, body: dict | None = None) -> dict:
+              data = json.dumps(body).encode("utf-8") if body is not None else None
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(f"Codemagic API {method} {url} -> HTTP {exc.code}: {detail}") from exc
+
+          payload: dict = {
+              "appId": app_id,
+              "workflowId": os.environ["WORKFLOW_ID"],
+              "environment": {
+                  "variables": {
+                      "TONIC_VERSION": os.environ["VERSION"],
+                      "TONIC_BUILD_NUMBER": os.environ["BUILD_NUMBER"],
+                  }
+              },
+          }
+          if os.environ.get("REF_TYPE") == "tag":
+              payload["tag"] = os.environ["REF_NAME"]
+          else:
+              payload["branch"] = os.environ.get("REF_NAME") or "main"
+
+          started = api_request("POST", "https://api.codemagic.io/builds", payload)
+          build_id = started.get("buildId")
+          if not build_id:
+              raise RuntimeError(f"Codemagic 未返回 buildId：{started}")
+
+          build_url = f"https://codemagic.io/app/{app_id}/build/{build_id}"
+          print(f"已触发 Codemagic 构建：{build_id}", flush=True)
+          print(f"查看实时日志：{build_url}", flush=True)
+
+          terminal_fail = {"failed", "canceled", "cancelled", "timeout", "skipped"}
+          last_status = None
+          build_obj: dict = {}
+          deadline = time.monotonic() + 30 * 60
+
+          while time.monotonic() < deadline:
+              info = api_request("GET", f"https://api.codemagic.io/builds/{build_id}")
+              build_obj = info.get("build") or {}
+              status = str(build_obj.get("status") or "").lower()
+              if status != last_status:
+                  print(f"[codemagic] 状态 -> {status}", flush=True)
+                  last_status = status
+              if status == "finished":
+                  break
+              if status in terminal_fail:
+                  raise RuntimeError(f"Codemagic 构建结束但未成功（status={status}），请查看：{build_url}")
+              time.sleep(12)
+          else:
+              raise RuntimeError(f"等待 Codemagic 构建超时，请查看：{build_url}")
+
+          artefacts = build_obj.get("artefacts") or build_obj.get("artifacts") or []
+          ipa_items = [a for a in artefacts if str(a.get("name", "")).lower().endswith(".ipa")]
+          if not ipa_items:
+              raise RuntimeError(f"Codemagic 构建完成但未找到 .ipa 产物：{artefacts}")
+
+          dist_dir = Path("dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          for item in ipa_items:
+              name = Path(str(item["name"])).name
+              url = str(item["url"])
+              dest = dist_dir / name
+              print(f"正在下载产物：{name}", flush=True)
+              req = urllib.request.Request(url, headers={"x-auth-token": token})
+              with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as fp:
+                  while True:
+                      chunk = resp.read(256 * 1024)
+                      if not chunk:
+                          break
+                      fp.write(chunk)
+              print(f"已下载：{dest} ({dest.stat().st_size / (1024 * 1024):.2f} MB)", flush=True)
+          PY
 
       - name: 列出产物
-        run: ls -lh "$GITHUB_WORKSPACE/dist"
+        run: ls -lh dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -287,7 +248,7 @@ jobs:
   windows:
     name: Windows（${{ matrix.arch }}）
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && needs.gate.outputs.ios_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     # x64 和 ARM64 各出一套：同一份前端，Rust 侧按 target 交叉编译。
@@ -391,7 +352,7 @@ jobs:
   android:
     name: Android（APK）
     needs: gate
-    if: needs.gate.outputs.full == 'true'
+    if: needs.gate.outputs.full == 'true' && needs.gate.outputs.ios_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -426,12 +387,17 @@ jobs:
           path: lab/android/dist/*
           if-no-files-found: error
 
-  # ---------------------------------------------------------------- 3. 发布
+  # ---------------------------------------------------------------- 4. 发布
   release:
     name: 发布 Release
     needs: [gate, apple, windows, android]
     if: >-
-      needs.gate.outputs.full == 'true'
+      always()
+      && !cancelled()
+      && needs.gate.outputs.full == 'true'
+      && needs.apple.result == 'success'
+      && (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+      && (needs.android.result == 'success' || needs.android.result == 'skipped')
       && (github.event_name == 'workflow_dispatch'
           || github.ref_type == 'tag'
           || github.ref == 'refs/heads/main'
