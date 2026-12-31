@@ -52,6 +52,33 @@ public struct PlaybackQueue: Sendable, Equatable {
         position = order.firstIndex(of: clamped) ?? 0
     }
 
+    /// 插队到「下一首播放」：紧接在当前正在播的歌后面；若队列为空则直接作为当前曲目。
+    public mutating func insertNext(_ song: Song) {
+        if songs.isEmpty || position < 0 {
+            songs = [song]
+            order = [0]
+            position = 0
+            return
+        }
+        let targetSlot = min(position + 1, order.count)
+        if let existingIndex = songs.firstIndex(where: { $0.id == song.id }) {
+            // 如果已经在队列里且不是当前这首，挪到下一首位置避免重复
+            if let existingSlot = order.firstIndex(of: existingIndex) {
+                if existingSlot == position { return }
+                order.remove(at: existingSlot)
+                if existingSlot < position {
+                    position -= 1
+                }
+                let adjustedSlot = min(position + 1, order.count)
+                order.insert(existingIndex, at: adjustedSlot)
+                return
+            }
+        }
+        songs.append(song)
+        let index = songs.count - 1
+        order.insert(index, at: targetSlot)
+    }
+
     /// 追加一首到末尾（随机模式下随机插到当前位置之后）。
     public mutating func append(_ song: Song) {
         songs.append(song)

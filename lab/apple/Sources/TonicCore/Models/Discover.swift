@@ -29,6 +29,32 @@ public struct RecommendPage: Sendable, Equatable, Decodable {
     }
 }
 
+/// `/api/discover/personal`：私人「最近常听 + 每日漫游」。
+public struct PersonalDiscover: Sendable, Equatable, Decodable {
+    public let date: String
+    public let frequent: [Song]
+    public let daily: [Song]
+
+    public init(date: String = "", frequent: [Song] = [], daily: [Song] = []) {
+        self.date = date
+        self.frequent = frequent
+        self.daily = daily
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case frequent
+        case daily
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        date = container.tonicString(.date)
+        frequent = (try? container.decodeIfPresent([Song].self, forKey: .frequent)) ?? []
+        daily = (try? container.decodeIfPresent([Song].self, forKey: .daily)) ?? []
+    }
+}
+
 /// `/api/stats/heatmap`：GitHub 那种贡献热力图。
 ///
 /// `items` 里的 `date` 是服务端本地时区的 `yyyyMMdd`（如 `"20261130"`），

@@ -88,6 +88,65 @@ public actor AudioCache {
         for ext in Self.knownExtensions + [""] {
             try? FileManager.default.removeItem(at: fileURL(songID: songID, ext: ext))
         }
+        var index = loadMetadataIndex()
+        if index.removeValue(forKey: songID) != nil {
+            saveMetadataIndex(index)
+        }
+    }
+
+    /// 记录歌曲元信息到本地索引，供「已缓存」离线歌单展示与断网直播。
+    public func recordMetadata(_ song: Song) {
+        var index = loadMetadataIndex()
+        if index[song.id] == song { return }
+        index[song.id] = song
+        saveMetadataIndex(index)
+    }
+
+    /// 列出本机磁盘上真实存在有效音频文件的已缓存歌曲（按最近使用倒序）。
+    public func cachedSongs() -> [Song] {
+        let index = loadMetadataIndex()
+        var entries: [(date: Date, song: Song)] = []
+        entries.reserveCapacity(index.count)
+        for song in index.values {
+            if let url = existingFileURL(for: song.id, ext: song.ext, expectedDuration: song.durationSeconds) {
+                entries.append((modifiedAt(url), song))
+            }
+        }
+        entries.sort { $0.date > $1.date }
+        return entries.map(\.song)
+    }
+
+    private func existingFileURL(for songID: String, ext: String, expectedDuration: Int) -> URL? {
+        var candidates: [String] = ext.isEmpty ? [] : [ext]
+        candidates.append(contentsOf: Self.knownExtensions)
+        candidates.append("")
+        let minBytes = expectedDuration >= 45 ? max(300 * 1024, min(expectedDuration * 4000, 600 * 1024)) : 64 * 1024
+        for candidate in candidates {
+            let url = fileURL(songID: songID, ext: candidate)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if fileSize >= minBytes {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private var metadataIndexURL: URL {
+        directory.appending(path: ".metadata_index.json")
+    }
+
+    private func loadMetadataIndex() -> [String: Song] {
+        guard let data = try? Data(contentsOf: metadataIndexURL),
+              let decoded = try? JSONDecoder().decode([String: Song].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func saveMetadataIndex(_ index: [String: Song]) {
+        guard let data = try? JSONEncoder().encode(index) else { return }
+        try? data.write(to: metadataIndexURL, options: .atomic)
     }
 
     /// 后台把整首拉下来。已经有文件 / 正在下载就跳过。

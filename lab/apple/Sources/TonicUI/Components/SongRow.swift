@@ -1,12 +1,19 @@
 import SwiftUI
 import TonicCore
 import TonicDesign
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// 一行歌曲。
 ///
 /// 左侧主区域使用自定义按压反馈按钮（带轻微缩放与柔和底色高亮），
-/// 右侧红心作为独立按钮，互不抢热区，也不触发 List 整行灰块选中态。
+/// 右侧提供红心喜欢与「…」快捷菜单（同步支持长按上下文菜单：下一首播放 / 加入队列 / 加入歌单 / 复制歌名）。
 struct SongRow: View {
+    @Environment(AppSession.self) private var session
+
     let song: Song
     var isCurrent: Bool = false
     var isPlaying: Bool = false
@@ -60,17 +67,32 @@ struct SongRow: View {
             }
             .buttonStyle(SongRowPressStyle())
 
-            Button(action: onToggleLike) {
+            Button {
+                TonicHaptics.tap()
+                onToggleLike()
+            } label: {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(isLiked ? TonicColor.like : Color.secondary.opacity(0.75))
-                    .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, options: .speed(2.0), value: isLiked)
-                    .frame(width: 34, height: 34)
+                    .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
+                    .symbolEffect(.bounce, options: .speed(3.0), value: isLiked)
+                    .frame(width: 30, height: 32)
                     .contentShape(Circle())
             }
             .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.78))
             .help(likeTip)
+
+            Menu {
+                songMenuItems
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 32)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("更多操作")
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 6)
@@ -79,6 +101,60 @@ struct SongRow: View {
                 .fill(isCurrent ? TonicColor.accentSoft.opacity(0.55) : Color.clear)
         )
         .padding(.horizontal, -6)
+        .contextMenu {
+            songMenuItems
+        }
+    }
+
+    @ViewBuilder
+    private var songMenuItems: some View {
+        Button {
+            TonicHaptics.tap()
+            session.player.playNext(song)
+        } label: {
+            Label("下一首播放", systemImage: "text.insert")
+        }
+
+        Button {
+            TonicHaptics.tap()
+            session.player.appendToQueue(song)
+        } label: {
+            Label("加入播放列表", systemImage: "text.append")
+        }
+
+        if session.isAuthenticated {
+            Button {
+                TonicHaptics.tap()
+                session.pendingAddToPlaylistSong = song
+            } label: {
+                Label("加入歌单", systemImage: "music.note.list")
+            }
+        }
+
+        Divider()
+
+        Button {
+            TonicHaptics.tap()
+            onToggleLike()
+        } label: {
+            Label(isLiked ? "取消喜欢" : "喜欢", systemImage: isLiked ? "heart.slash" : "heart")
+        }
+
+        Button {
+            copySongTitle()
+        } label: {
+            Label("复制歌名", systemImage: "doc.on.doc")
+        }
+    }
+
+    private func copySongTitle() {
+        let text = song.singers.isEmpty ? song.name : "\(song.name) - \(song.singers)"
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 }
 

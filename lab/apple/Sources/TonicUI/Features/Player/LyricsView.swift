@@ -24,14 +24,14 @@ private enum LyricsLayout {
     static let gapWithTranslation: CGFloat = 11
     static let gapSingleLanguage: CGFloat = 9
 
-    static func padV(for row: LyricRow) -> CGFloat {
+    static func padV(for row: LyricRow, showsSubtitle: Bool = true) -> CGFloat {
         if row.isInterlude { return 8 }
-        return row.translation.isEmpty ? padVSingleLanguage : padVWithTranslation
+        return (showsSubtitle && (!row.translation.isEmpty || !row.roman.isEmpty)) ? padVWithTranslation : padVSingleLanguage
     }
 
-    static func gap(after row: LyricRow) -> CGFloat {
+    static func gap(after row: LyricRow, showsSubtitle: Bool = true) -> CGFloat {
         if row.isInterlude { return 4 }
-        return row.translation.isEmpty ? gapSingleLanguage : gapWithTranslation
+        return (showsSubtitle && (!row.translation.isEmpty || !row.roman.isEmpty)) ? gapWithTranslation : gapSingleLanguage
     }
     /// 正文字号、字距与译文字号（LyricRowView 与 LyricRowMetrics 共享，保证测量高度完全一致）。
     /// 27.5pt + -0.3pt 字距让常见 12~14 字中文长句在 iPhone 上尽量单行完整呈现，避免末尾落单折行。
@@ -124,6 +124,10 @@ struct LyricsScroller: View {
     private let ignoreSystemReduceMotion: Bool
     /// 用户对当前歌曲手动微调的歌词偏移（秒）；正数提前、负数延后。
     private let userOffset: TimeInterval
+    /// 是否显示译文。
+    private let showTranslation: Bool
+    /// 是否显示拼音 / 罗马音。
+    private let showRoman: Bool
     /// 供运行中的 `follow()` 异步循环实时读取最新偏移，不必重启 `.task`。
     @State private var syncedUserOffset: TimeInterval
 
@@ -154,7 +158,9 @@ struct LyricsScroller: View {
         isDraggingLyrics: Binding<Bool> = .constant(false),
         isActivePage: Bool = true,
         ignoreSystemReduceMotion: Bool = false,
-        userOffset: TimeInterval = 0
+        userOffset: TimeInterval = 0,
+        showTranslation: Bool = true,
+        showRoman: Bool = false
     ) {
         self.timeline = timeline
         self.player = player
@@ -162,6 +168,8 @@ struct LyricsScroller: View {
         self.isActivePage = isActivePage
         self.ignoreSystemReduceMotion = ignoreSystemReduceMotion
         self.userOffset = userOffset
+        self.showTranslation = showTranslation
+        self.showRoman = showRoman
         self._syncedUserOffset = State(initialValue: userOffset)
         self._preparedIdentity = State(initialValue: timeline.identity)
     }
@@ -208,6 +216,14 @@ struct LyricsScroller: View {
                 rebuildTops()
             }
             .onChange(of: timeline.identity) {
+                heights = [:]
+                rebuildTops()
+            }
+            .onChange(of: showTranslation) {
+                heights = [:]
+                rebuildTops()
+            }
+            .onChange(of: showRoman) {
                 heights = [:]
                 rebuildTops()
             }
@@ -291,7 +307,7 @@ struct LyricsScroller: View {
         var y: CGFloat = 0
         for row in timeline.rows {
             result.append(y)
-            y += estimatedHeight(of: row) + LyricsLayout.gap(after: row)
+            y += estimatedHeight(of: row) + LyricsLayout.gap(after: row, showsSubtitle: showTranslation || showRoman)
         }
         return result
     }
@@ -415,6 +431,8 @@ struct LyricsScroller: View {
                     isBrowsing: isBrowsing,
                     staggered: staggered,
                     reduceMotion: reduceMotion,
+                    showTranslation: showTranslation,
+                    showRoman: showRoman,
                     player: player,
                     offset: effectiveOffset,
                     onTap: { select(row) }
@@ -444,7 +462,7 @@ struct LyricsScroller: View {
         if !unmeasured.isEmpty {
             ZStack(alignment: .topLeading) {
                 ForEach(unmeasured) { row in
-                    LyricRowMetrics(row: row)
+                    LyricRowMetrics(row: row, showTranslation: showTranslation, showRoman: showRoman)
                         .frame(width: width + LyricsLayout.padH * 2, alignment: .topLeading)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
@@ -452,7 +470,7 @@ struct LyricsScroller: View {
                         }
                 }
             }
-            .id(timeline.identity)
+            .id("\(timeline.identity.uuidString)-\(showTranslation)-\(showRoman)")
             .opacity(0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -1405,6 +1423,8 @@ private struct LyricRowView: View {
     /// 合成后的「减弱动态效果」（系统开了且 App 内没忽略）。由 `LyricsScroller` 显式传下来：
     /// 系统的 `accessibilityReduceMotion` 是只读环境值，覆盖不了。
     let reduceMotion: Bool
+    let showTranslation: Bool
+    let showRoman: Bool
     /// 传引用而不是传时间：这样只有「当前行」会订阅 `elapsed`，别的行不会被 0.25s 的进度叫醒。
     let player: AudioPlayer
     let offset: TimeInterval
@@ -1432,7 +1452,7 @@ private struct LyricRowView: View {
             content
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, LyricsLayout.padH)
-                .padding(.vertical, LyricsLayout.padV(for: row))
+                .padding(.vertical, LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman))
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
                 .contentShape(Rectangle())
                 .scaleEffect(scale, anchor: scaleAnchor)
@@ -1504,7 +1524,15 @@ private struct LyricRowView: View {
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
-                if !row.translation.isEmpty {
+                if showRoman && !row.roman.isEmpty {
+                    Text(row.roman)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .multilineTextAlignment(textAlignment)
+                        .foregroundStyle(Color.white.opacity((isCurrent || isBrowsing) ? 0.72 : 0.42))
+                        .animation(.easeOut(duration: 0.32), value: isCurrent)
+                }
+
+                if showTranslation && !row.translation.isEmpty {
                     Text(row.translation)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
@@ -1565,6 +1593,8 @@ extension LyricRowView: Equatable {
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.staggered == rhs.staggered
             && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.showTranslation == rhs.showTranslation
+            && lhs.showRoman == rhs.showRoman
             && lhs.player === rhs.player
             && lhs.offset == rhs.offset
     }
@@ -1574,6 +1604,8 @@ extension LyricRowView: Equatable {
 /// 但不带扫光、动画这些，量完就拆。
 private struct LyricRowMetrics: View {
     let row: LyricRow
+    let showTranslation: Bool
+    let showRoman: Bool
 
     private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
     private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
@@ -1584,7 +1616,7 @@ private struct LyricRowMetrics: View {
             Color.clear
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, LyricsLayout.padH)
-                .padding(.vertical, LyricsLayout.padV(for: row))
+                .padding(.vertical, LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman))
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
                 if row.hasWordTiming {
@@ -1612,7 +1644,13 @@ private struct LyricRowMetrics: View {
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
 
-                if !row.translation.isEmpty {
+                if showRoman && !row.roman.isEmpty {
+                    Text(row.roman)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .multilineTextAlignment(textAlignment)
+                }
+
+                if showTranslation && !row.translation.isEmpty {
                     Text(row.translation)
                         .font(.system(size: LyricsLayout.translationFontSize, weight: .semibold))
                         .multilineTextAlignment(textAlignment)
@@ -1620,7 +1658,7 @@ private struct LyricRowMetrics: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, LyricsLayout.padH)
-            .padding(.vertical, LyricsLayout.padV(for: row))
+            .padding(.vertical, LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman))
             .frame(maxWidth: .infinity, alignment: frameAlignment)
         }
     }

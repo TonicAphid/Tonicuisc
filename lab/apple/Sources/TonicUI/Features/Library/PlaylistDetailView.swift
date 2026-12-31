@@ -14,6 +14,27 @@ struct PlaylistDetailView: View {
     @State private var songs: [Song] = []
     @State private var phase: Phase = .idle
     @State private var isRemoving = false
+    @State private var searchQuery = ""
+    #if os(iOS)
+    @State private var editMode: EditMode = .inactive
+    #endif
+
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var displayedSongs: [Song] {
+        guard !trimmedQuery.isEmpty else { return songs }
+        return songs.filter { song in
+            song.name.localizedCaseInsensitiveContains(trimmedQuery)
+                || song.singers.localizedCaseInsensitiveContains(trimmedQuery)
+                || song.album.localizedCaseInsensitiveContains(trimmedQuery)
+        }
+    }
+
+    private var canReorder: Bool {
+        trimmedQuery.isEmpty && (detail?.mine ?? playlist.mine) && songs.count > 1
+    }
 
     private enum Phase: Equatable {
         case idle
@@ -60,48 +81,95 @@ struct PlaylistDetailView: View {
         .background(TonicColor.canvas)
         .navigationTitle(playlist.displayName)
         .tonicInlineTitle()
+        .searchable(text: $searchQuery, prompt: "在歌单内搜索歌曲或歌手")
+        .toolbar {
+            #if os(iOS)
+            if canReorder {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(editMode.isEditing ? "完成" : "排序") {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            editMode = editMode.isEditing ? .inactive : .active
+                        }
+                    }
+                }
+            }
+            #endif
+        }
         .task { await load() }
     }
 
     private var list: some View {
         List {
-            heroHeader
+            if trimmedQuery.isEmpty {
+                heroHeader
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+
+            if displayedSongs.isEmpty {
+                StateHintView(
+                    symbol: "magnifyingglass",
+                    title: "没有匹配的歌曲",
+                    message: "换个关键词试试。"
+                )
+                .padding(.top, 36)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-
-            ForEach(songs) { song in
-                SongRow(
-                    song: song,
-                    isCurrent: session.player.current?.id == song.id,
-                    isPlaying: session.player.isPlaying,
-                    isLiked: session.library.isLiked(song),
-                    onPlay: { session.player.play(song, in: songs) },
-                    onToggleLike: {
-                        Task { await session.library.toggle(.like, song: song) }
-                    }
-                )
-                .listRowInsets(EdgeInsets(
-                    top: 2,
-                    leading: TonicMetrics.pagePadding,
-                    bottom: 2,
-                    trailing: TonicMetrics.pagePadding
-                ))
-                .listRowBackground(Color.clear)
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        Task { await remove(song) }
-                    } label: {
-                        Label("删除", systemImage: "trash")
+            } else {
+                ForEach(displayedSongs) { song in
+                    SongRow(
+                        song: song,
+                        isCurrent: session.player.current?.id == song.id,
+                        isPlaying: session.player.isPlaying,
+                        isLiked: session.library.isLiked(song),
+                        onPlay: { session.player.play(song, in: songs) },
+                        onToggleLike: {
+                            Task { await session.library.toggle(.like, song: song) }
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(
+                        top: 2,
+                        leading: TonicMetrics.pagePadding,
+                        bottom: 2,
+                        trailing: TonicMetrics.pagePadding
+                    ))
+                    .listRowBackground(Color.clear)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            Task { await remove(song) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
                     }
                 }
+                .onMove(perform: canReorder ? moveSongs : nil)
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        #if os(iOS)
+        .environment(\.editMode, $editMode)
+        #endif
         .frame(maxWidth: TonicMetrics.maxContentWidth)
         .frame(maxWidth: .infinity)
         .refreshable { await load() }
+    }
+
+    private func moveSongs(from source: IndexSet, to destination: Int) {
+        songs.move(fromOffsets: source, toOffset: destination)
+        let orderedIDs = songs.map(\.id)
+        let playlistID = playlist.id
+        let api = session.api
+        Task {
+            do {
+                _ = try await api.reorderPlaylist(playlistID: playlistID, songIDs: orderedIDs)
+                onItemsChanged()
+            } catch {
+                Log.ui.error("歌单重排同步失败：\(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private var heroHeader: some View {

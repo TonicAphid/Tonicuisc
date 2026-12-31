@@ -52,6 +52,10 @@ class PlaylistTrack(BaseModel):
     song_id: str = Field(..., min_length=3, max_length=200)
 
 
+class PlaylistReorder(BaseModel):
+    song_ids: list[str] = Field(..., max_length=1000)
+
+
 # ------------------------------------------------------------------ 推荐
 @router.get("/api/recommend")
 async def recommend(
@@ -60,6 +64,22 @@ async def recommend(
 ) -> dict:
     """全局热门打散后的推荐。**每次刷新都不一样**（除非传同一个 seed）。"""
     return await asyncio.to_thread(_discover().recommend, limit, seed)
+
+
+@router.get("/api/discover/personal")
+async def discover_personal(
+    request: Request,
+    frequent_limit: int = Query(12, ge=1, le=50),
+    daily_limit: int = Query(24, ge=1, le=60),
+) -> dict:
+    """私人「最近常听 + 每日漫游」（按当前登录账户与当天日期生成）。"""
+    user_id = current_user(request)
+    return await asyncio.to_thread(
+        _discover().personal,
+        user_id,
+        frequent_limit=frequent_limit,
+        daily_limit=daily_limit,
+    )
 
 
 # ------------------------------------------------------------------ 收听上报
@@ -189,6 +209,22 @@ async def add_playlist_item(playlist_id: str, payload: PlaylistTrack, request: R
     cover = await asyncio.to_thread(storage.qq_cover_of, payload.song_id)
     item = meta_to_item(resolve_song_id(payload.song_id), meta, qq_cover=cover)
     playlist = await asyncio.to_thread(storage.add_playlist_item, user_id, playlist_id, item)
+    if playlist is None:
+        raise HTTPException(status_code=404, detail="歌单不存在或无权访问")
+    return playlist
+
+
+@router.put("/api/playlists/{playlist_id}/reorder")
+async def reorder_playlist_items(
+    playlist_id: str,
+    payload: PlaylistReorder,
+    request: Request,
+) -> dict:
+    """拖拽重排歌单内曲目顺序。"""
+    user_id = current_user(request)
+    playlist = await asyncio.to_thread(
+        _storage().reorder_playlist_items, user_id, playlist_id, payload.song_ids
+    )
     if playlist is None:
         raise HTTPException(status_code=404, detail="歌单不存在或无权访问")
     return playlist

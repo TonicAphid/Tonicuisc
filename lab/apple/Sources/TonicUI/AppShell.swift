@@ -41,10 +41,14 @@ public struct AppShell: View {
     }
 
     public var body: some View {
+        @Bindable var session = session
         content
             .environment(\.openNowPlaying) { showNowPlaying = true }
             .sheet(isPresented: $showNowPlaying) {
                 NowPlayingView()
+            }
+            .sheet(item: $session.pendingAddToPlaylistSong) { song in
+                AddToPlaylistSheet(song: song)
             }
     }
 

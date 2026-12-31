@@ -90,6 +90,15 @@ public struct APIClient: Sendable {
         _ = try await send(.post, path: path, query: [], body: try encode(body))
     }
 
+    public func put<T: Decodable>(_ path: String, body: some Encodable) async throws -> T {
+        let data = try await send(.put, path: path, query: [], body: try encode(body))
+        return try decode(data)
+    }
+
+    public func putIgnoringResponse(_ path: String, body: some Encodable) async throws {
+        _ = try await send(.put, path: path, query: [], body: try encode(body))
+    }
+
     /// 无请求体的 POST（比如 `/api/cache/{id}` 这种「触发一下」的接口）。
     public func post(_ path: String) async throws {
         _ = try await send(.post, path: path, query: [], body: nil)

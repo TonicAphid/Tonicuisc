@@ -231,5 +231,38 @@ def test_routes_registered() -> None:
         "/api/playlists/search",
         "/api/playlists/{playlist_id}",
         "/api/playlists/{playlist_id}/items",
+        "/api/playlists/{playlist_id}/reorder",
+        "/api/discover/personal",
     }
     assert expected <= paths
+
+
+def test_personal_discover_and_playlist_reorder(storage) -> None:
+    for i in range(1, 6):
+        _song(storage, f"kw:{i}", name=f"歌{i}")
+    storage.record_listen("u1", "kw:3", 300)
+    storage.record_listen("u1", "kw:1", 120)
+    storage.add_to_library("u1", "like", "kw:2")
+
+    disc = DiscoverService(storage)
+    p1 = disc.personal("u1", frequent_limit=5, daily_limit=5, date_key="2026-12-31")
+    p2 = disc.personal("u1", frequent_limit=5, daily_limit=5, date_key="2026-12-31")
+    assert p1["date"] == "2026-12-31"
+    assert [item["name"] for item in p1["frequent"][:2]] == ["歌3", "歌1"]
+    assert [item["id"] for item in p1["daily"]] == [item["id"] for item in p2["daily"]]
+    assert len(p1["daily"]) == 5
+
+    pl = storage.create_playlist("u1", "我的重排测试")
+    for i in range(1, 4):
+        sid = resolve_song_id(f"kw:{i}")
+        storage.add_playlist_item("u1", pl["id"], {"id": sid, "name": f"歌{i}"})
+
+    reordered = storage.reorder_playlist_items(
+        "u1",
+        pl["id"],
+        [resolve_song_id("kw:3"), resolve_song_id("kw:1")],
+    )
+    assert reordered is not None
+    detail = storage.get_playlist(pl["id"], viewer_id="u1", with_items=True)
+    assert detail is not None
+    assert [item["name"] for item in detail["items"]] == ["歌3", "歌1", "歌2"]

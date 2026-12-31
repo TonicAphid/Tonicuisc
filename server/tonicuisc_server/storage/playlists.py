@@ -314,6 +314,48 @@ class PlaylistMixin:
             )
         return out
 
+    def reorder_playlist_items(
+        self,
+        user_id: str,
+        playlist_id: str,
+        song_ids: list[str],
+    ) -> dict[str, Any] | None:
+        """按客户端传入的歌曲 ID 顺序重排歌单；未列出的原有曲目顺延附后，绝不丢歌。"""
+        meta = self._owned_playlist(user_id, playlist_id)
+        if meta is None:
+            return None
+        existing = self._raw_items(playlist_id)
+        if not existing:
+            return self._view(meta, viewer_id=user_id)
+
+        by_id: dict[str, dict[str, Any]] = {}
+        order_keys: list[str] = []
+        for entry in existing:
+            cid = resolve_song_id(_text(entry.get("id")))
+            if cid and cid not in by_id:
+                by_id[cid] = entry
+                order_keys.append(cid)
+
+        reordered: list[dict[str, Any]] = []
+        placed: set[str] = set()
+        for raw_id in song_ids:
+            cid = resolve_song_id(raw_id)
+            if cid in by_id and cid not in placed:
+                reordered.append(by_id[cid])
+                placed.add(cid)
+        for cid in order_keys:
+            if cid not in placed:
+                reordered.append(by_id[cid])
+
+        items_key = self._pl_items_key(playlist_id)
+        pipe = self.client.pipeline(transaction=False)
+        pipe.delete(items_key)
+        if reordered:
+            pipe.rpush(items_key, *[json.dumps(item, ensure_ascii=False) for item in reordered])
+        pipe.execute()
+        self._touch(playlist_id, public=_text(meta.get("public")) == "1")
+        return self._view(self._playlist_meta(playlist_id) or meta, viewer_id=user_id)
+
     def user_playlists(self, user_id: str) -> list[dict[str, Any]]:
         ids = list(self.client.zrevrange(self._user_playlists_key(user_id), 0, -1))
         return self._views_batch(ids, viewer_id=user_id)

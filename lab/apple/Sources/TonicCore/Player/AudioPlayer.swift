@@ -23,7 +23,14 @@ public final class AudioPlayer {
         case failed(String)
     }
 
+    public enum SleepTimerMode: Equatable, Sendable {
+        case off
+        case endOfTrack
+        case until(Date)
+    }
+
     public private(set) var queue: PlaybackQueue
+    public private(set) var sleepTimer: SleepTimerMode = .off
     public private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
@@ -116,7 +123,9 @@ public final class AudioPlayer {
     @ObservationIgnored private var seekDeadline: TimeInterval = 0
     /// 音频会话是否已激活：避免每次暂停/恢复都同步调用 AVAudioSession IPC 卡住主线程。
     @ObservationIgnored private var audioSessionActive = false
-    /// 实时三频段音频能量表（驱动列表当前播放曲目的三根真实动态音柱，不触发 @Observable 重绘）。
+    /// 柔音淡入淡出任务（暂停/恢复 150ms 音量过渡，避免数字咔哒声）。
+    @ObservationIgnored private var fadeTask: Task<Void, Never>?
+    /// 实时四频段音频能量表（驱动列表当前播放曲目的四根真实动态音柱，不触发 @Observable 重绘）。
     @ObservationIgnored private let spectrumMeter = AudioSpectrumMeter()
 
     /// 判定「seek 已经落地」的容差（秒）。比一帧长、比一拍的时值短。
@@ -142,6 +151,16 @@ public final class AudioPlayer {
     public var mode: PlaybackMode { queue.mode }
     public var isPlaying: Bool { state == .playing }
     public var isPreparing: Bool { state == .preparing }
+
+    /// 睡眠定时剩余秒数（仅倒计时模式有效）。
+    public var sleepTimerRemainingSeconds: Int? {
+        guard case .until(let deadline) = sleepTimer else { return nil }
+        return max(Int(ceil(deadline.timeIntervalSinceNow)), 0)
+    }
+
+    public var isSleepTimerActive: Bool {
+        sleepTimer != .off
+    }
 
     /// 播放中不要自动锁屏：不然盯着歌词看，看着看着就黑屏了。
     ///
@@ -291,6 +310,44 @@ public final class AudioPlayer {
         startCurrent()
     }
 
+    /// 将歌曲插队到「下一首播放」；若当前未在播放则直接开始播放。
+    public func playNext(_ song: Song) {
+        if queue.current == nil {
+            play(song, in: [song])
+            return
+        }
+        queue.insertNext(song)
+        prefetchNextDirectSource()
+    }
+
+    /// 追加歌曲到当前播放列表末尾；若当前未在播放则直接开始播放。
+    public func appendToQueue(_ song: Song) {
+        if queue.current == nil {
+            play(song, in: [song])
+            return
+        }
+        queue.append(song)
+    }
+
+    /// 开启睡眠定时（N 分钟后柔音淡出暂停）。
+    public func setSleepTimer(minutes: Int) {
+        guard minutes > 0 else {
+            sleepTimer = .off
+            return
+        }
+        sleepTimer = .until(Date().addingTimeInterval(TimeInterval(minutes * 60)))
+    }
+
+    /// 播完当前这一首后自动暂停。
+    public func setSleepTimerEndOfTrack() {
+        sleepTimer = .endOfTrack
+    }
+
+    /// 取消睡眠定时。
+    public func cancelSleepTimer() {
+        sleepTimer = .off
+    }
+
     public func setMode(_ mode: PlaybackMode) {
         queue.setMode(mode)
     }
@@ -373,17 +430,48 @@ public final class AudioPlayer {
 
     private func resume() {
         guard player.currentItem != nil else { return }
+        fadeTask?.cancel()
+        fadeTask = nil
         activateAudioSession()
+        player.volume = 0
         player.play()
         state = .playing
         updateNowPlaying()
+        // 150ms 柔音淡入，消除数字音频突兀起音
+        fadeTask = Task { @MainActor [weak self] in
+            let steps = 6
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard !Task.isCancelled, let self else { return }
+                self.player.volume = Float(step) / Float(steps)
+            }
+            self?.player.volume = 1.0
+        }
     }
 
-    private func pause() {
-        player.pause()
+    private func pause(fade: Bool = true) {
+        fadeTask?.cancel()
+        fadeTask = nil
         state = .paused
         flushListen()
         updateNowPlaying()
+        guard fade, player.volume > 0.05 else {
+            player.pause()
+            player.volume = 1.0
+            return
+        }
+        let startVolume = player.volume
+        fadeTask = Task { @MainActor [weak self] in
+            let steps = 6
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard !Task.isCancelled, let self else { return }
+                self.player.volume = startVolume * Float(steps - step) / Float(steps)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.player.pause()
+            self.player.volume = 1.0
+        }
     }
 
     /// - Parameter minimum: 从哪一级来源开始试。第一次是 `.local`；
@@ -398,6 +486,12 @@ public final class AudioPlayer {
         flushListen()
 
         onCurrentSongChanged?(song)
+        if let cache {
+            Task { await cache.recordMetadata(song) }
+        }
+        fadeTask?.cancel()
+        fadeTask = nil
+        player.volume = 1.0
         beginBackgroundTransition()
         seekTarget = nil
         elapsed = 0
@@ -724,6 +818,15 @@ public final class AudioPlayer {
 
     private func handlePlaybackEnd() {
         flushListen()
+        if sleepTimer == .endOfTrack {
+            sleepTimer = .off
+            player.pause()
+            player.volume = 1.0
+            state = .paused
+            elapsed = duration
+            updateNowPlaying()
+            return
+        }
         if queue.advance() != nil {
             startCurrent()
         } else {
@@ -764,6 +867,14 @@ public final class AudioPlayer {
 
         if let itemDuration = player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
             duration = itemDuration
+        }
+
+        // 睡眠定时倒计时到期：柔音淡出暂停并归零定时
+        if case .until(let deadline) = sleepTimer, Date() >= deadline {
+            sleepTimer = .off
+            if isPlaying {
+                pause(fade: true)
+            }
         }
 
         // 歌词变了立刻回写（控制中心 / CarPlay 那行要跟得上），顺带每 3 秒

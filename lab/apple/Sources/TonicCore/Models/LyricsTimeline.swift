@@ -260,6 +260,8 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
     public let start: TimeInterval
     public let end: TimeInterval
     public let translation: String
+    /// 拼音 / 罗马音（来自服务端 `roman` 或逐字 `r` 拼接）。
+    public let roman: String
     public let tokens: [LyricToken]
     /// 是否有服务端真实逐字时间戳。false 表示普通行级 LRC，渲染层使用原生 Text 柔和整行高亮。
     public let hasWordTiming: Bool
@@ -289,6 +291,7 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         start: TimeInterval,
         end: TimeInterval,
         translation: String,
+        roman: String = "",
         tokens: [LyricToken],
         hasWordTiming: Bool = true,
         isSecondaryVoice: Bool = false,
@@ -300,6 +303,7 @@ public struct LyricRow: Sendable, Hashable, Identifiable {
         self.start = start
         self.end = end
         self.translation = translation
+        self.roman = roman
         self.tokens = tokens
         self.hasWordTiming = hasWordTiming
         self.isSecondaryVoice = isSecondaryVoice
@@ -328,6 +332,8 @@ public struct LyricsTimeline: Sendable {
     public static let empty = LyricsTimeline(rows: [], offset: 0)
 
     public var hasLines: Bool { rows.contains { !$0.isInterlude } }
+    public var hasTranslation: Bool { rows.contains { !$0.translation.isEmpty } }
+    public var hasRoman: Bool { rows.contains { !$0.roman.isEmpty } }
 
     public init(rows: [LyricRow], offset: TimeInterval, chorusTime: TimeInterval? = nil) {
         self.rows = rows
@@ -398,10 +404,22 @@ public struct LyricsTimeline: Sendable {
             }
 
             let bgVocal = !credit && Self.isBackgroundVocalLine(line.text)
+            let directRoman = line.roman.trimmingCharacters(in: .whitespacesAndNewlines)
+            let romanText: String
+            if !directRoman.isEmpty {
+                romanText = directRoman
+            } else {
+                romanText = line.words
+                    .map { $0.roman.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+            }
             rows.append(LyricRow(
                 id: rows.count, kind: .line,
                 start: line.startTime, end: line.effectiveEnd,
-                translation: line.translation, tokens: line.tokens(),
+                translation: line.translation,
+                roman: romanText,
+                tokens: line.tokens(),
                 // 开头制作名单只做轻量整行高亮，不建几十个 27ms 占位字视图
                 hasWordTiming: credit ? false : line.hasRealWordTiming,
                 isSecondaryVoice: isSecondary,

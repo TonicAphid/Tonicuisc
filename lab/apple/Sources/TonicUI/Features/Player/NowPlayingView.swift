@@ -168,7 +168,7 @@ struct NowPlayingView: View {
         .padding(.horizontal, 30)
     }
 
-    /// 底部三键：左切播放模式、中一键翻去歌词页、右打开播放列表。
+    /// 底部四键：播放模式、歌词、睡眠定时、播放列表。
     private var bottomActions: some View {
         VStack(spacing: 0) {
             Rectangle()
@@ -176,23 +176,24 @@ struct NowPlayingView: View {
                 .frame(height: 0.5)
                 .padding(.top, 10)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 Button {
                     TonicHaptics.tap()
                     session.cyclePlaybackMode()
                 } label: {
-                    HStack(spacing: 5) {
+                    VStack(spacing: 3) {
                         Image(systemName: session.player.mode.symbol)
+                            .font(.system(size: 15, weight: .medium))
                             .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
                         Text(session.player.mode.title)
+                            .font(.system(size: 10.5, weight: .medium))
                     }
-                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
                 .accessibilityHint("点按切换播放模式")
                 .animation(.snappy(duration: 0.2), value: session.player.mode)
 
@@ -202,28 +203,98 @@ struct NowPlayingView: View {
                         page = .lyrics
                     }
                 } label: {
-                    Label("歌词", systemImage: "quote.bubble")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                    VStack(spacing: 3) {
+                        Image(systemName: "quote.bubble")
+                            .font(.system(size: 15, weight: .medium))
+                        Text("歌词")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
                 .accessibilityHint("切换到动态歌词页")
+
+                sleepTimerMenu
 
                 Button {
                     TonicHaptics.tap()
                     showQueue = true
                 } label: {
-                    Label("播放列表", systemImage: "list.bullet")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                    VStack(spacing: 3) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 15, weight: .medium))
+                        Text("列表")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
             }
             .foregroundStyle(.secondary)
+        }
+    }
+
+    private var sleepTimerMenu: some View {
+        let active = session.player.isSleepTimerActive
+        return Menu {
+            Button("15 分钟后暂停") {
+                TonicHaptics.tap()
+                session.player.setSleepTimer(minutes: 15)
+            }
+            Button("30 分钟后暂停") {
+                TonicHaptics.tap()
+                session.player.setSleepTimer(minutes: 30)
+            }
+            Button("45 分钟后暂停") {
+                TonicHaptics.tap()
+                session.player.setSleepTimer(minutes: 45)
+            }
+            Button("60 分钟后暂停") {
+                TonicHaptics.tap()
+                session.player.setSleepTimer(minutes: 60)
+            }
+            Divider()
+            Button("播完当前这首暂停") {
+                TonicHaptics.tap()
+                session.player.setSleepTimerEndOfTrack()
+            }
+            if active {
+                Divider()
+                Button("取消定时", role: .destructive) {
+                    TonicHaptics.tap()
+                    session.player.cancelSleepTimer()
+                }
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: active ? "moon.zzz.fill" : "moon.zzz")
+                    .font(.system(size: 15, weight: .medium))
+                Text(sleepTimerLabel)
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            }
+            .foregroundStyle(active ? TonicColor.accent : Color.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("睡眠定时")
+    }
+
+    private var sleepTimerLabel: String {
+        switch session.player.sleepTimer {
+        case .off:
+            return "定时"
+        case .endOfTrack:
+            return "本首后"
+        case .until:
+            let sec = session.player.sleepTimerRemainingSeconds ?? 0
+            let mins = max((sec + 59) / 60, 1)
+            return "\(mins)分"
         }
     }
 
@@ -290,6 +361,8 @@ private struct LyricsPane: View {
     let isActivePage: Bool
     var onReturnToControls: () -> Void = {}
     @State private var showOffsetControl = false
+    @AppStorage("tonic.lyrics.showTranslation") private var showTranslation = true
+    @AppStorage("tonic.lyrics.showRoman") private var showRoman = false
 
     var body: some View {
         if let song = session.player.current {
@@ -316,7 +389,9 @@ private struct LyricsPane: View {
                         // App 内默认忽略系统的「减弱动态效果」：波浪 / 扫光 / 模糊层次
                         // 是这个 App 的核心观感，被系统一并关掉就像功能坏了。
                         ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
-                        userOffset: session.lyricOffset(for: song.id)
+                        userOffset: session.lyricOffset(for: song.id),
+                        showTranslation: showTranslation,
+                        showRoman: showRoman
                     )
                 }
             }
@@ -327,10 +402,41 @@ private struct LyricsPane: View {
                 TonicGlassGroup(spacing: 10) {
                     HStack(spacing: 10) {
                         if session.lyrics.state == .ready {
+                            if !showOffsetControl && session.lyrics.timeline.hasTranslation {
+                                Button {
+                                    TonicHaptics.tap()
+                                    showTranslation.toggle()
+                                } label: {
+                                    LyricBadgeGlyph(character: "译", active: showTranslation)
+                                        .frame(width: 44, height: 44)
+                                        .tonicGlass(in: Circle(), interactive: true)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+                                .accessibilityLabel(showTranslation ? "隐藏译文" : "显示译文")
+                                .transition(.scale(scale: 0.9).combined(with: .opacity))
+                            }
+
+                            if !showOffsetControl && session.lyrics.timeline.hasRoman {
+                                Button {
+                                    TonicHaptics.tap()
+                                    showRoman.toggle()
+                                } label: {
+                                    LyricBadgeGlyph(character: "拼", active: showRoman)
+                                        .frame(width: 44, height: 44)
+                                        .tonicGlass(in: Circle(), interactive: true)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+                                .accessibilityLabel(showRoman ? "隐藏拼音" : "显示拼音")
+                                .transition(.scale(scale: 0.9).combined(with: .opacity))
+                            }
+
                             offsetControl(for: song)
                         }
 
                         Button {
+                            TonicHaptics.tap()
                             session.player.togglePlayPause()
                         } label: {
                             TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 19)
@@ -464,6 +570,28 @@ private struct LyricsPane: View {
         .padding(.horizontal, 30)
         .padding(.top, 6)
         .padding(.bottom, 4)
+    }
+}
+
+/// 歌词页「译」/「拼」独立徽章贴图：开启时为实心白底深色字（清晰高亮），关闭时为半透明描边框。
+private struct LyricBadgeGlyph: View {
+    let character: String
+    let active: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Text(character)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(active ? Color.black.opacity(0.88) : Color.white.opacity(0.68))
+            .frame(width: 22, height: 22)
+            .background {
+                if active {
+                    shape.fill(Color.white.opacity(0.95))
+                } else {
+                    shape.strokeBorder(Color.white.opacity(0.55), lineWidth: 1.4)
+                }
+            }
+            .animation(.snappy(duration: 0.16), value: active)
     }
 }
 

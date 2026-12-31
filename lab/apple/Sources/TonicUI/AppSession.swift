@@ -36,6 +36,8 @@ public final class AppSession {
     public private(set) var account: AccountProfile?
     public private(set) var devices: [DeviceInfo] = []
     public private(set) var lastError: String?
+    /// 全局「加入歌单」弹层目标曲目（任意页面的歌曲菜单触发）。
+    var pendingAddToPlaylistSong: Song?
 
     /// 整个会话图都在这一个 init 里建起来，**必须是 MainActor 隔离的**（别加 `nonisolated`）：
     /// `@Observable` 的属性在非隔离上下文里写不了（见 AudioPlayer.init 的注释）。

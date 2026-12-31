@@ -208,6 +208,16 @@ public struct TonicAPI: Sendable {
         try await client.deleteIgnoringResponse("/api/playlists/\(id)")
     }
 
+    /// 往歌单添加一首歌。
+    public func addToPlaylist(playlistID: String, songID: String) async throws -> Playlist {
+        try await client.post("/api/playlists/\(playlistID)/items", body: LibraryMutation(songID: songID))
+    }
+
+    /// 拖拽重排歌单内曲目顺序。
+    public func reorderPlaylist(playlistID: String, songIDs: [String]) async throws -> Playlist {
+        try await client.put("/api/playlists/\(playlistID)/reorder", body: PlaylistReorderBody(songIDs: songIDs))
+    }
+
     /// 从歌单里移除一首歌。只删歌单条目，歌曲本身和别的歌单不受影响。
     public func removeFromPlaylist(playlistID: String, songID: String) async throws {
         try await client.deleteIgnoringResponse("/api/playlists/\(playlistID)/items/\(songID)")
@@ -259,6 +269,17 @@ public struct TonicAPI: Sendable {
             query.append(URLQueryItem(name: "seed", value: String(seed)))
         }
         return try await client.get("/api/recommend", query: query)
+    }
+
+    /// 私人「最近常听 + 每日漫游」（**需要登录**）。
+    public func personalDiscover(frequentLimit: Int = 12, dailyLimit: Int = 24) async throws -> PersonalDiscover {
+        try await client.get(
+            "/api/discover/personal",
+            query: [
+                URLQueryItem(name: "frequent_limit", value: String(frequentLimit)),
+                URLQueryItem(name: "daily_limit", value: String(dailyLimit)),
+            ]
+        )
     }
 
     /// 听歌热力图（**需要登录**）：每天一格，值 = 当天累计听歌秒数。
@@ -345,6 +366,14 @@ private struct LibraryMutation: Encodable {
 
     enum CodingKeys: String, CodingKey {
         case songID = "song_id"
+    }
+}
+
+private struct PlaylistReorderBody: Encodable {
+    let songIDs: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case songIDs = "song_ids"
     }
 }
 

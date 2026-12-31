@@ -31,6 +31,12 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
+    private enum ExtraRoute: Hashable {
+        case cached
+    }
+
+    @State private var cachedSongCount = 0
+
     init(
         onRequestLogin: @escaping () -> Void = {},
         onOpenKind: @escaping (LibraryKind) -> Void = { _ in }
@@ -44,7 +50,14 @@ struct LibraryView: View {
             tiles
                 .padding(.horizontal, TonicMetrics.pagePadding)
                 .padding(.top, 6)
-                .padding(.bottom, 16)
+                .padding(.bottom, 10)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            offlineCacheCard
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.bottom, 14)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -75,8 +88,20 @@ struct LibraryView: View {
                 Task { await loadPlaylists() }
             }
         }
-        .task { await refresh() }
-        .refreshable { await refresh() }
+        .navigationDestination(for: ExtraRoute.self) { route in
+            switch route {
+            case .cached:
+                CachedSongsView()
+            }
+        }
+        .task {
+            await refresh()
+            cachedSongCount = await session.cache.cachedSongs().count
+        }
+        .refreshable {
+            await refresh()
+            cachedSongCount = await session.cache.cachedSongs().count
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .createPlaylist:
@@ -131,6 +156,42 @@ struct LibraryView: View {
                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
             }
         }
+        .frame(maxWidth: 600, alignment: .leading)
+    }
+
+    private var offlineCacheCard: some View {
+        NavigationLink(value: ExtraRoute.cached) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(TonicColor.accent)
+                    .frame(width: 34, height: 34)
+                    .background(TonicColor.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已缓存")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(cachedSongCount > 0 ? "\(cachedSongCount) 首可离线播放" : "播放过的歌曲将自动缓存到本地")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(TonicColor.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(TonicColor.separator.opacity(0.5), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
         .frame(maxWidth: 600, alignment: .leading)
     }
 

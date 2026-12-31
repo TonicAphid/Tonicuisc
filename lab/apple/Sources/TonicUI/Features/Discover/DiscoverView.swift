@@ -13,6 +13,7 @@ struct DiscoverView: View {
     var showsSearchToolbar: Bool = true
 
     @State private var songs: [Song] = []
+    @State private var personal: PersonalDiscover?
     @State private var phase: Phase = .idle
     @State private var showSearch = false
 
@@ -109,12 +110,105 @@ struct DiscoverView: View {
                 .padding(.horizontal, TonicMetrics.pagePadding)
         }
 
+        if let daily = personal?.daily, !daily.isEmpty {
+            personalShelf(
+                title: "每日漫游",
+                subtitle: personal?.date.isEmpty == false ? "\(personal?.date ?? "") 专属" : "为你定制",
+                songs: daily
+            )
+        }
+
+        if let frequent = personal?.frequent, !frequent.isEmpty {
+            personalShelf(
+                title: "最近常听",
+                subtitle: "按你的收听时长排序",
+                songs: frequent
+            )
+        }
+
         if songs.count >= 4 {
             quickPickShelf
         }
 
         allTracksSection
             .padding(.horizontal, TonicMetrics.pagePadding)
+    }
+
+    // MARK: - 私人「每日漫游 / 最近常听」横向画廊
+
+    private func personalShelf(title: String, subtitle: String, songs list: [Song]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(TonicFont.sectionTitle)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    TonicHaptics.tap()
+                    if let first = list.first {
+                        session.player.play(first, in: list)
+                    }
+                } label: {
+                    Label("播放", systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TonicColor.accent)
+                }
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+            }
+            .padding(.horizontal, TonicMetrics.pagePadding)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(list.prefix(12))) { song in
+                        let isCurrent = session.player.current?.id == song.id
+                        Button {
+                            session.player.play(song, in: list)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    AsyncCover(url: song.coverURL, size: 132)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 132 * 0.18, style: .continuous)
+                                                .strokeBorder(
+                                                    LinearGradient(
+                                                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.03), Color.white.opacity(0.16)],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    ),
+                                                    lineWidth: 0.6
+                                                )
+                                        }
+                                        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 4)
+
+                                    TonicPlayPauseGlyph(isPlaying: isCurrent && session.player.isPlaying, size: 11, weight: .bold)
+                                        .foregroundStyle(.white)
+                                        .frame(width: 28, height: 28)
+                                        .tonicGlass(in: Circle(), interactive: true)
+                                        .padding(7)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(song.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(isCurrent ? TonicColor.accent : .primary)
+                                        .lineLimit(1)
+                                    Text(song.singers)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 132, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
+                    }
+                }
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.bottom, 10)
+            }
+        }
     }
 
     // MARK: - 今日精选大画幅混音卡
@@ -321,8 +415,16 @@ struct DiscoverView: View {
         }
 
         do {
-            let page = try await session.api.recommendations(limit: 30)
+            async let recTask = session.api.recommendations(limit: 30)
+            async let personalTask: PersonalDiscover? = session.isAuthenticated
+                ? (try? await session.api.personalDiscover(frequentLimit: 12, dailyLimit: 24))
+                : nil
+            let page = try await recTask
+            let fetchedPersonal = await personalTask
             songs = page.items
+            if let fetchedPersonal {
+                personal = fetchedPersonal
+            }
             phase = .loaded
         } catch let error as APIError where error == .cancelled {
             return

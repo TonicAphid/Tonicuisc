@@ -76,6 +76,82 @@ class DiscoverService:
             "pool": len(ids),
         }
 
+    # ---------------------------------------------------------------- 私人推荐
+    def personal(
+        self,
+        user_id: str,
+        *,
+        frequent_limit: int = 12,
+        daily_limit: int = 24,
+        date_key: str | None = None,
+    ) -> dict[str, Any]:
+        """私人「最近常听 + 每日漫游」。
+
+        - ``frequent``：按个人累计听歌时长排名的常听单曲（新号无时长时回退最近播放历史）；
+        - ``daily``：按 ``user_id + 当天日期`` 固定种子的 24 首每日漫游，混合我喜欢 / 常听 / 热门池，
+          同一天打开结果稳定、次日自动换新。
+        """
+        day = date_key or time.strftime("%Y-%m-%d", time.localtime())
+
+        top_rows = self.storage.user_top_songs(user_id, max(frequent_limit, 30))
+        top_ids = [resolve_song_id(song_id) for song_id, _ in top_rows]
+        top_seconds = {resolve_song_id(song_id): sec for song_id, sec in top_rows}
+
+        history_ids = self.storage.library_ids(user_id, "history", limit=60)
+        like_ids = self.storage.library_ids(user_id, "like", limit=200)
+
+        freq_ids: list[str] = []
+        seen_freq: set[str] = set()
+        for sid in [*top_ids, *history_ids]:
+            if sid and sid not in seen_freq:
+                seen_freq.add(sid)
+                freq_ids.append(sid)
+            if len(freq_ids) >= max(frequent_limit, 1):
+                break
+
+        frequent_items = self._items(freq_ids, with_stats=True)
+        for item in frequent_items:
+            if item["id"] in top_seconds:
+                item["listen_seconds"] = top_seconds[item["id"]]
+
+        # 每日漫游：~45% 个人常听与喜欢 + ~55% 曲库热门/新入库，按「用户 + 当天日期」固定打散
+        rng = random.Random(f"daily:{user_id}:{day}")
+        personal_pool = list(dict.fromkeys([*like_ids, *top_ids, *history_ids]))
+        discovery_pool = list(
+            dict.fromkeys([*self.storage.hot_song_ids(MIN_POOL), *self.storage.recent_song_ids(MIN_POOL)])
+        )
+
+        rng.shuffle(personal_pool)
+        rng.shuffle(discovery_pool)
+
+        personal_quota = min(len(personal_pool), max(daily_limit // 2, 1))
+        picked_daily: list[str] = []
+        seen_daily: set[str] = set()
+        for sid in personal_pool[:personal_quota]:
+            if sid not in seen_daily:
+                seen_daily.add(sid)
+                picked_daily.append(sid)
+        for sid in discovery_pool:
+            if len(picked_daily) >= max(daily_limit, 1):
+                break
+            cid = resolve_song_id(sid)
+            if cid not in seen_daily:
+                seen_daily.add(cid)
+                picked_daily.append(cid)
+        for sid in personal_pool[personal_quota:]:
+            if len(picked_daily) >= max(daily_limit, 1):
+                break
+            if sid not in seen_daily:
+                seen_daily.add(sid)
+                picked_daily.append(sid)
+
+        rng.shuffle(picked_daily)
+        return {
+            "date": day,
+            "frequent": frequent_items,
+            "daily": self._items(picked_daily, with_stats=True),
+        }
+
     # ---------------------------------------------------------------- 统计
     def heatmap(self, user_id: str, days: int = 365) -> dict[str, Any]:
         """GitHub 那种格子：每天一格，值 = 当天听歌秒数。"""
