@@ -83,8 +83,9 @@ struct LyricsScroller: View {
     @State private var currentIndex: Int?
     /// 当前时刻同时活跃的所有行（支持同时间戳对唱 / 和声共亮）。
     @State private var activeIndices: Set<Int> = []
-    /// 每行实测高度（行 id → 高度）。没测过的先用估计值——`measurementLayer` 会在载入后一次性量齐。
+    /// 每行实测高度（行 id → 高度）。按「译文/拼音开关组合」分别缓存，切换译文瞬间 0ms 命中不再全量重测卡顿 250ms。
     @State private var heights: [Int: CGFloat] = [:]
+    @State private var heightsByMode: [Int: [Int: CGFloat]] = [:]
     /// 缓存的行顶部坐标，仅在行高或歌词变化时重算，避免 120Hz 滚动帧里每帧 O(N) 分配。
     @State private var cachedTops: [CGFloat] = []
     /// 独立的滚动与逐行波浪物理引擎。
@@ -206,10 +207,12 @@ struct LyricsScroller: View {
             }
             .onChange(of: geo.size.width) {
                 heights = [:]
+                heightsByMode = [:]
                 rebuildTops()
             }
             .onChange(of: timeline.identity) {
                 heights = [:]
+                heightsByMode = [:]
                 rebuildTops()
             }
             .onChange(of: showTranslation) {
@@ -284,8 +287,13 @@ struct LyricsScroller: View {
         return fallbackBody + LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman) * 2
     }
 
-    /// 切换译文 / 拼音时立刻按当前锚点行重算坐标原点并平滑收拢，
-    /// 保证当前唱到的那一句稳稳钉在原位不往上窜，也不必等下一句才校准。
+    /// 当前「译文 / 拼音」开关组合的紧凑缓存键（0~3）。
+    private var subtitleModeKey: Int {
+        (showTranslation ? 1 : 0) | (showRoman ? 2 : 0)
+    }
+
+    /// 切换译文 / 拼音时立刻按当前锚点行重算坐标原点并平滑收拢；
+    /// 优先命中按开关组合缓存的行高，彻底消除全量重建测量层带来的 ~250ms 主线程卡顿。
     private func reanchorForSubtitleToggle() {
         let oldTops = currentTops()
         let anchorID: Int = isBrowsing
@@ -293,7 +301,21 @@ struct LyricsScroller: View {
             : (currentIndex ?? 0)
         let oldAnchorY = oldTops.indices.contains(anchorID) ? oldTops[anchorID] : motion.targetScroll
 
-        heights = [:]
+        let newKey = subtitleModeKey
+        if let cached = heightsByMode[newKey], !cached.isEmpty {
+            heights = cached
+        } else {
+            // 首次切到新模式：仅丢弃真正含译文或拼音的行高，其余行直接复用缓存，大幅减少测量工作量
+            var kept: [Int: CGFloat] = [:]
+            kept.reserveCapacity(heights.count)
+            for row in timeline.rows where row.translation.isEmpty && row.roman.isEmpty {
+                if let h = heights[row.id] {
+                    kept[row.id] = h
+                }
+            }
+            heights = kept
+            heightsByMode[newKey] = kept
+        }
         let newTops = rowTops()
         cachedTops = newTops
         guard newTops.indices.contains(anchorID) else { return }
@@ -383,6 +405,7 @@ struct LyricsScroller: View {
         }
 
         heights[row.id] = newHeight
+        heightsByMode[subtitleModeKey, default: [:]][row.id] = newHeight
         rebuildTops()
         let dh = newHeight - oldHeight
         if let anchorID, row.id < anchorID {
@@ -490,7 +513,7 @@ struct LyricsScroller: View {
                         }
                 }
             }
-            .id("\(timeline.identity.uuidString)-\(showTranslation)-\(showRoman)")
+            .id(timeline.identity)
             .opacity(0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -504,6 +527,7 @@ struct LyricsScroller: View {
         if preparedIdentity != timeline.identity {
             preparedIdentity = timeline.identity
             heights = [:]
+            heightsByMode = [:]
             rebuildTops()
             isBrowsing = false
             isDraggingLyrics = false
@@ -615,16 +639,18 @@ struct LyricsScroller: View {
             return
         }
 
-        // 开头制作名单快滚或极快连句（< 0.45s）走无回弹顺滑整块滑行，绝不叠波浪导致抽搐/倒弹；
-        // 普通快歌（0.45s ~ 0.85s）走紧凑 Q 弹波浪，常规正文走完整 Apple Music 弹簧波浪。
+        // 开头简介 / 制作名单专属自适应速度曲线（快的快、慢的慢，不重叠不抽搐）：
+        // - 极快连句（< 0.35s）：无回弹紧凑滑行，紧跟节奏绝不堆叠；
+        // - 中速简介（0.35s ~ 0.80s）：柔顺阻尼推进，过渡连贯；
+        // - 慢速简介（>= 0.80s）：回归完整 Apple Music 级联弹簧波浪，与正文自然衔接。
         let rows = timeline.rows
         let lastActive = active.max() ?? new
         let untilNextLine: TimeInterval = {
             guard rows.indices.contains(lastActive), lastActive + 1 < rows.count else { return .infinity }
             return rows[lastActive + 1].start - rows[new].start
         }()
-        let isCreditBurst = rows.indices.contains(new) && rows[new].isCredit
-        let isUltraRapid = isCreditBurst || untilNextLine < 0.45
+        let isCreditLine = rows.indices.contains(new) && rows[new].isCredit
+        let isUltraRapid = isCreditLine ? (untilNextLine < 0.35) : (untilNextLine < 0.45)
         let fastTempo = !isUltraRapid && untilNextLine < 0.85
         let stepped = !reduceMotion && !isUltraRapid && new != old && abs(new - old) <= 6
         staggered = stepped
@@ -634,7 +660,20 @@ struct LyricsScroller: View {
 
         let targetPos = tops[new]
         let visible = visibleRowIDs(tops: tops, toPos: targetPos)
-        let burstDuration = isUltraRapid ? min(max(untilNextLine * 0.85, 0.16), 0.28) : LyricsMotionEngine.moveDuration
+        let adaptiveDuration: Double
+        if isCreditLine {
+            if isUltraRapid {
+                adaptiveDuration = min(max(untilNextLine * 0.85, 0.14), 0.26)
+            } else if untilNextLine < 0.80 {
+                adaptiveDuration = min(max(untilNextLine * 0.72, 0.26), 0.42)
+            } else {
+                adaptiveDuration = 0.46
+            }
+        } else {
+            adaptiveDuration = isUltraRapid
+                ? min(max(untilNextLine * 0.85, 0.16), 0.28)
+                : LyricsMotionEngine.moveDuration
+        }
         motion.transition(
             to: targetPos,
             oldIndex: old,
@@ -643,7 +682,7 @@ struct LyricsScroller: View {
             stepped: stepped,
             fast: fastTempo,
             reduceMotion: reduceMotion || isUltraRapid,
-            duration: burstDuration,
+            duration: adaptiveDuration,
             resetBrowse: true
         )
     }

@@ -89,13 +89,17 @@ struct LyricRowView: View {
             .accessibilityHint(row.isInterlude ? "" : "跳到这一句")
     }
 
+    private var hasInlineRubyRoman: Bool {
+        showRoman && row.tokens.contains { !$0.roman.isEmpty }
+    }
+
     @ViewBuilder
     private var content: some View {
         if row.isInterlude {
             InterludeDots(row: row, isCurrent: isCurrent, player: player, offset: offset)
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
-                if row.hasWordTiming {
+                if row.hasWordTiming || hasInlineRubyRoman {
                     // 仅当前行与刚刚唱完的上一行保留扫光层（供 0.32s 柔和淡出），避免多行叠加离屏图层。
                     let withFill = isCurrent || relative == -1
 
@@ -103,12 +107,13 @@ struct LyricRowView: View {
                         let time = player.playbackTime() + offset
                         LyricFlowLayout(
                             spaceWidth: LyricsLayout.wordSpaceWidth,
-                            lineSpacing: LyricsLayout.wordLineSpacing,
+                            lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 4 : LyricsLayout.wordLineSpacing,
                             alignment: horizontalAlignment
                         ) {
                             ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
                                 LyricWordView(
                                     text: token.text,
+                                    roman: hasInlineRubyRoman ? token.roman : "",
                                     progress: progress(of: token, at: time),
                                     duration: max(token.end - token.start, 0),
                                     active: isCurrent,
@@ -136,7 +141,8 @@ struct LyricRowView: View {
                         .animation(.easeOut(duration: 0.32), value: isCurrent)
                 }
 
-                if showRoman && !row.roman.isEmpty {
+                // 仅在无法逐字对齐时才退回整行拼音；能逐字对齐时已直接正上方居中贴在每个汉字上
+                if showRoman && !hasInlineRubyRoman && !row.roman.isEmpty {
                     Text(row.roman)
                         .font(.system(size: 14.5, weight: .medium))
                         .multilineTextAlignment(textAlignment)
@@ -227,6 +233,10 @@ struct LyricRowMetrics: View {
     private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
     private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
 
+    private var hasInlineRubyRoman: Bool {
+        showRoman && row.tokens.contains { !$0.roman.isEmpty }
+    }
+
     var body: some View {
         if row.isInterlude {
             Color.clear
@@ -235,19 +245,28 @@ struct LyricRowMetrics: View {
                 .padding(.vertical, LyricsLayout.padV(for: row, showsSubtitle: showTranslation || showRoman))
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
-                if row.hasWordTiming {
+                if row.hasWordTiming || hasInlineRubyRoman {
                     LyricFlowLayout(
                         spaceWidth: LyricsLayout.wordSpaceWidth,
-                        lineSpacing: LyricsLayout.wordLineSpacing,
+                        lineSpacing: hasInlineRubyRoman ? LyricsLayout.wordLineSpacing + 4 : LyricsLayout.wordLineSpacing,
                         alignment: horizontalAlignment
                     ) {
                         ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
-                            Text(token.text)
-                                .lineLimit(1)
-                                .layoutValue(
-                                    key: LyricFlowItem.self,
-                                    value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
-                                )
+                            VStack(spacing: 1) {
+                                if hasInlineRubyRoman {
+                                    Text(token.roman.isEmpty ? " " : token.roman)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .opacity(token.roman.isEmpty ? 0 : 1)
+                                }
+                                Text(token.text)
+                                    .lineLimit(1)
+                            }
+                            .alignmentGuide(.firstTextBaseline) { d in d[.lastTextBaseline] }
+                            .layoutValue(
+                                key: LyricFlowItem.self,
+                                value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
+                            )
                         }
                     }
                     .font(.system(size: LyricsLayout.fontSize(for: row), weight: LyricsLayout.fontWeight(for: row)))
@@ -260,7 +279,7 @@ struct LyricRowMetrics: View {
                         .lineSpacing(LyricsLayout.wordLineSpacing)
                 }
 
-                if showRoman && !row.roman.isEmpty {
+                if showRoman && !hasInlineRubyRoman && !row.roman.isEmpty {
                     Text(row.roman)
                         .font(.system(size: 14.5, weight: .medium))
                         .multilineTextAlignment(textAlignment)
@@ -284,6 +303,7 @@ struct LyricRowMetrics: View {
 
 private struct LyricWordView: View, Equatable {
     let text: String
+    var roman: String = ""
     let progress: Double
     /// 这个字 / 音节的持续时长（秒），长音会有更明显的 Apple Music 发光与微放大绽放感。
     let duration: TimeInterval
@@ -311,7 +331,7 @@ private struct LyricWordView: View, Equatable {
         let liftEased = liftP * liftP * (3 - 2 * liftP)
         let liftY: CGFloat = (active && !reduceMotion) ? -2.0 * CGFloat(liftEased) : 0
 
-        Text(text)
+        let wordBody = Text(text)
             .lineLimit(1)
             .foregroundStyle(Color.white.opacity(active ? 0.38 : 0.50))
             .overlay(alignment: .leading) {
@@ -326,8 +346,24 @@ private struct LyricWordView: View, Equatable {
                         .animation(.easeInOut(duration: 0.32), value: active)
                 }
             }
+
+        if roman.isEmpty {
+            wordBody
+                .offset(y: liftY)
+                .animation(.easeInOut(duration: 0.32), value: active)
+        } else {
+            // 逐字注音（Ruby）：拼音居中贴在汉字正上方，换行时始终与汉字绑定成同一个单元，永不错位
+            VStack(spacing: 1) {
+                Text(roman)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(Color.white.opacity(active ? (0.48 + 0.44 * p) : 0.40))
+                wordBody
+            }
+            .alignmentGuide(.firstTextBaseline) { d in d[.lastTextBaseline] }
             .offset(y: liftY)
             .animation(.easeInOut(duration: 0.32), value: active)
+        }
     }
 }
 

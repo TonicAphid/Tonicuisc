@@ -125,6 +125,8 @@ public final class AudioPlayer {
     @ObservationIgnored private var audioSessionActive = false
     /// 柔音淡入淡出任务（暂停/恢复 150ms 音量过渡，避免数字咔哒声）。
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
+    /// 正在执行暂停淡出期间忽略 AVPlayer 的 `.playing` 状态回写，防止暂停键闪一下。
+    @ObservationIgnored private var isFadingOut = false
     /// 实时四频段音频能量表（驱动列表当前播放曲目的四根真实动态音柱，不触发 @Observable 重绘）。
     @ObservationIgnored private let spectrumMeter = AudioSpectrumMeter()
 
@@ -380,6 +382,10 @@ public final class AudioPlayer {
 
     public func stop() {
         spectrumMeter.reset()
+        fadeTask?.cancel()
+        fadeTask = nil
+        isFadingOut = false
+        player.volume = 1.0
         loadTask?.cancel()
         loadTask = nil
         streamLoader?.invalidate()
@@ -432,6 +438,7 @@ public final class AudioPlayer {
         guard player.currentItem != nil else { return }
         fadeTask?.cancel()
         fadeTask = nil
+        isFadingOut = false
         activateAudioSession()
         player.volume = 0
         player.play()
@@ -456,10 +463,12 @@ public final class AudioPlayer {
         flushListen()
         updateNowPlaying()
         guard fade, player.volume > 0.05 else {
+            isFadingOut = false
             player.pause()
             player.volume = 1.0
             return
         }
+        isFadingOut = true
         let startVolume = player.volume
         fadeTask = Task { @MainActor [weak self] in
             let steps = 6
@@ -469,6 +478,7 @@ public final class AudioPlayer {
                 self.player.volume = startVolume * Float(steps - step) / Float(steps)
             }
             guard !Task.isCancelled, let self else { return }
+            self.isFadingOut = false
             self.player.pause()
             self.player.volume = 1.0
         }
@@ -491,6 +501,7 @@ public final class AudioPlayer {
         }
         fadeTask?.cancel()
         fadeTask = nil
+        isFadingOut = false
         player.volume = 1.0
         beginBackgroundTransition()
         seekTarget = nil
@@ -899,7 +910,7 @@ public final class AudioPlayer {
     /// AVPlayer 自己会停，状态变成 .paused，这里把 state 跟上。
     private func syncTransportState() {
         switch player.timeControlStatus {
-        case .playing where state != .playing:
+        case .playing where state != .playing && !isFadingOut:
             state = .playing
             updateNowPlaying()
         case .paused where state == .playing:

@@ -14,13 +14,23 @@ public struct LyricToken: Sendable, Hashable {
     public let spaceAfter: Bool
     /// 这个单元之后允许换行。
     public let breakAfter: Bool
+    /// 对应当前字 / 词的拼音或罗马音（用于逐字正上方对齐注音）。
+    public let roman: String
 
-    public init(text: String, start: TimeInterval, end: TimeInterval, spaceAfter: Bool, breakAfter: Bool) {
+    public init(
+        text: String,
+        start: TimeInterval,
+        end: TimeInterval,
+        spaceAfter: Bool,
+        breakAfter: Bool,
+        roman: String = ""
+    ) {
         self.text = text
         self.start = start
         self.end = end
         self.spaceAfter = spaceAfter
         self.breakAfter = breakAfter
+        self.roman = roman
     }
 
     /// 已唱到的比例（0...1）。用这个字自己的时长，所以每个字的快慢都是它自己的。
@@ -59,9 +69,10 @@ enum LyricTokenizer {
         var start: TimeInterval
         var end: TimeInterval
         var spaceAfter: Bool
+        var roman: String = ""
     }
 
-    private typealias Raw = (text: String, start: TimeInterval, end: TimeInterval)
+    private typealias Raw = (text: String, start: TimeInterval, end: TimeInterval, roman: String)
 
     static func tokens(for line: LyricLine) -> [LyricToken] {
         // 服务端的逐字数据不一定可信：
@@ -96,7 +107,28 @@ enum LyricTokenizer {
                 continue
             }
 
-            pieces.append(Piece(text: trimmed, start: item.start, end: max(item.end, item.start), spaceAfter: hasTrailing))
+            pieces.append(Piece(
+                text: trimmed,
+                start: item.start,
+                end: max(item.end, item.start),
+                spaceAfter: hasTrailing,
+                roman: item.roman.trimmingCharacters(in: .whitespacesAndNewlines)
+            ))
+        }
+
+        // 若逐字没有自带 roman，尝试把整行 `line.roman` 按空格一一对齐到含文字的 token 上
+        if !pieces.contains(where: { !$0.roman.isEmpty }) {
+            let syllables = line.roman
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
+            if !syllables.isEmpty {
+                let wordIndices = pieces.indices.filter { !isPunctuationOnly(pieces[$0].text) }
+                if syllables.count == wordIndices.count {
+                    for (syl, idx) in zip(syllables, wordIndices) {
+                        pieces[idx].roman = syl
+                    }
+                }
+            }
         }
 
         return pieces.enumerated().map { index, piece in
@@ -109,7 +141,8 @@ enum LyricTokenizer {
                 start: piece.start,
                 end: piece.end,
                 spaceAfter: piece.spaceAfter,
-                breakAfter: canBreak
+                breakAfter: canBreak,
+                roman: piece.roman
             )
         }
     }
@@ -148,17 +181,25 @@ enum LyricTokenizer {
                     ? words[index + 1].startTime
                     : max(line.effectiveEnd, word.startTime)
             }
-            result.append(contentsOf: subdivide(word.text, from: word.startTime, to: end))
+            result.append(contentsOf: subdivide(word.text, from: word.startTime, to: end, roman: word.roman))
         }
         return result
     }
 
     /// 一个 word 里如果有多个字 / 多个词，按字数把它的时长摊开；单个字 / 音节原样返回。
-    private static func subdivide(_ text: String, from start: TimeInterval, to end: TimeInterval) -> [Raw] {
+    private static func subdivide(_ text: String, from start: TimeInterval, to end: TimeInterval, roman: String = "") -> [Raw] {
         let segments = split(text)
         let weights = segmentWeights(for: segments)
-        guard weights.filter({ $0 > 0 }).count > 1 else { return [(text, start, end)] }
-        return spread(segments, weights: weights, from: start, to: end)
+        guard weights.filter({ $0 > 0 }).count > 1 else { return [(text, start, end, roman)] }
+        let syllables = roman.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let nonEmptyIndices = weights.indices.filter { weights[$0] > 0 }
+        var perSegmentRoman = Array(repeating: "", count: segments.count)
+        if syllables.count == nonEmptyIndices.count {
+            for (syl, idx) in zip(syllables, nonEmptyIndices) {
+                perSegmentRoman[idx] = syl
+            }
+        }
+        return spread(segments, weights: weights, from: start, to: end, romans: perSegmentRoman)
     }
 
     /// 没有可用的逐字数据：中文一字一个单元，英文一词一个单元，时长按字数摊。
@@ -171,9 +212,17 @@ enum LyricTokenizer {
             // 整句只有标点（「……」「—」）：没有「字」可摊时间，但这句不能凭空消失，
             // 否则歌词页会多出一个空白行
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? [] : [(text, begin, end)]
+            return text.isEmpty ? [] : [(text, begin, end, "")]
         }
-        return spread(segments, weights: weights, from: begin, to: end)
+        let syllables = line.roman.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let nonEmptyIndices = weights.indices.filter { weights[$0] > 0 }
+        var perSegmentRoman = Array(repeating: "", count: segments.count)
+        if syllables.count == nonEmptyIndices.count {
+            for (syl, idx) in zip(syllables, nonEmptyIndices) {
+                perSegmentRoman[idx] = syl
+            }
+        }
+        return spread(segments, weights: weights, from: begin, to: end, romans: perSegmentRoman)
     }
 
     /// 切成「一个汉字 / 一个英文词（带尾随空白）」。
@@ -215,14 +264,21 @@ enum LyricTokenizer {
         }
     }
 
-    private static func spread(_ segments: [String], weights: [Double], from start: TimeInterval, to end: TimeInterval) -> [Raw] {
+    private static func spread(
+        _ segments: [String],
+        weights: [Double],
+        from start: TimeInterval,
+        to end: TimeInterval,
+        romans: [String] = []
+    ) -> [Raw] {
         let total = weights.reduce(0, +)
         guard total > 0 else { return [] }
         var cursor = start
         var result: [Raw] = []
-        for (segment, weight) in zip(segments, weights) {
+        for (index, (segment, weight)) in zip(segments, weights).enumerated() {
             let span = (end - start) * weight / total
-            result.append((segment, cursor, cursor + span))
+            let r = index < romans.count ? romans[index] : ""
+            result.append((segment, cursor, cursor + span, r))
             cursor += span
         }
         return result
@@ -333,7 +389,9 @@ public struct LyricsTimeline: Sendable {
 
     public var hasLines: Bool { rows.contains { !$0.isInterlude } }
     public var hasTranslation: Bool { rows.contains { !$0.translation.isEmpty } }
-    public var hasRoman: Bool { rows.contains { !$0.roman.isEmpty } }
+    public var hasRoman: Bool {
+        rows.contains { !$0.roman.isEmpty || $0.tokens.contains { !$0.roman.isEmpty } }
+    }
 
     public init(rows: [LyricRow], offset: TimeInterval, chorusTime: TimeInterval? = nil) {
         self.rows = rows
@@ -420,8 +478,8 @@ public struct LyricsTimeline: Sendable {
                 translation: line.translation,
                 roman: romanText,
                 tokens: line.tokens(),
-                // 开头制作名单只做轻量整行高亮，不建几十个 27ms 占位字视图
-                hasWordTiming: credit ? false : line.hasRealWordTiming,
+                // 开头简介/制作名单也保留真实逐字时间（由渲染层按速度自适应调度，快的快、慢的慢）
+                hasWordTiming: line.hasRealWordTiming,
                 isSecondaryVoice: isSecondary,
                 isBackgroundVocal: bgVocal,
                 isCredit: credit
