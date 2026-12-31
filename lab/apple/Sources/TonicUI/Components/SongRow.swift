@@ -92,50 +92,53 @@ private struct SongRowPressStyle: ButtonStyle {
     }
 }
 
-/// 封面上的三根动态音柱：接入 `AudioPlayer` 实时三频段能量（低音 / 中频人声 / 高频），
+/// 封面上的四根动态音柱：接入 `AudioPlayer` 实时四频段能量（低音 / 中低频 / 人声中高频 / 高频），
 /// 以垂直中心为基准向**上下双向**对称伸缩，真实跟随音乐鼓点与旋律起伏；
-/// 暂停时不再硬切，而是平滑收缩成三颗圆点（3×3 Capsule）。
+/// 暂停时平滑收缩成四颗圆点（3×3 Capsule）。
 private struct PlayingBarsIndicator: View {
     @Environment(AppSession.self) private var session
     let isPlaying: Bool
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
-            let heights = barHeights(at: context.date.timeIntervalSinceReferenceDate)
-            HStack(alignment: .center, spacing: 2.5) {
-                bar(height: heights.0)
-                bar(height: heights.1)
-                bar(height: heights.2)
+            let h = barHeights(at: context.date.timeIntervalSinceReferenceDate)
+            HStack(alignment: .center, spacing: 2.2) {
+                bar(height: h.0)
+                bar(height: h.1)
+                bar(height: h.2)
+                bar(height: h.3)
             }
-            .frame(height: 17, alignment: .center)
-            // 仅在播放 ↔ 暂停状态切换时启用平滑过渡（让三根柱子丝滑缩成三颗点 / 展开），
+            .frame(height: 22, alignment: .center)
+            // 仅在播放 ↔ 暂停状态切换时启用平滑过渡（让四根柱子丝滑缩成四颗点 / 展开），
             // 播放中由 30Hz 实时音频包络直接驱动，不叠多余动画延迟。
             .animation(.spring(response: 0.36, dampingFraction: 0.80), value: isPlaying)
         }
     }
 
-    private func barHeights(at t: TimeInterval) -> (CGFloat, CGFloat, CGFloat) {
+    private func barHeights(at t: TimeInterval) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
         guard isPlaying else {
-            return (3, 3, 3)
+            return (2.8, 2.8, 2.8, 2.8)
         }
-        if let (low, mid, high) = session.player.currentAudioLevels() {
+        if let (b0, b1, b2, b3) = session.player.currentAudioLevels() {
             return (
-                3 + 14 * CGFloat(low),
-                3 + 14 * CGFloat(mid),
-                3 + 14 * CGFloat(high)
+                2.8 + 19.2 * CGFloat(b0),
+                2.8 + 19.2 * CGFloat(b1),
+                2.8 + 19.2 * CGFloat(b2),
+                2.8 + 19.2 * CGFloat(b3)
             )
         }
         // 刚起播或音轨尚未返回 PCM 的极短过渡期内，给极轻的呼吸起伏避免僵死
         return (
-            4.0 + 4.5 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
-            4.5 + 5.0 * CGFloat(0.5 + 0.5 * sin(t * 5.0 + 1.2)),
-            3.5 + 4.0 * CGFloat(0.5 + 0.5 * sin(t * 3.8 + 2.4))
+            3.5 + 4.0 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
+            4.0 + 4.5 * CGFloat(0.5 + 0.5 * sin(t * 5.0 + 1.0)),
+            3.8 + 4.2 * CGFloat(0.5 + 0.5 * sin(t * 4.6 + 2.0)),
+            3.2 + 3.6 * CGFloat(0.5 + 0.5 * sin(t * 3.8 + 3.0))
         )
     }
 
     private func bar(height: CGFloat) -> some View {
         Capsule()
             .fill(.white)
-            .frame(width: 3, height: height)
+            .frame(width: 2.8, height: height)
     }
 }

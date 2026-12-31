@@ -315,8 +315,8 @@ public final class AudioPlayer {
         )
     }
 
-    /// 读取当前音频的实时三频段能量 `(low, mid, high)`（范围 `0...1`），仅在播放中由音柱视图轮询。
-    public func currentAudioLevels() -> (Float, Float, Float)? {
+    /// 读取当前音频的实时四频段能量 `(bass, lowMid, highMid, treble)`（范围 `0...1`），仅在播放中由音柱视图轮询。
+    public func currentAudioLevels() -> (Float, Float, Float, Float)? {
         guard isPlaying else { return nil }
         return spectrumMeter.currentLevels()
     }
