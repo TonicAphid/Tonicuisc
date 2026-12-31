@@ -183,7 +183,7 @@ struct LyricsTimelineTests {
 
     @Test("副歌识别：从重复段落定位首次副歌起始时间并扣除 offset")
     func detectsChorusFromRepeatedBlock() {
-        let timeline = LyricsTimeline(lyrics: lyrics([
+        let timeline = LyricsTimeline(lyrics: lyrics(offsetMS: 500, [
             LyricLine(start: 5_000, end: 12_000, text: "故事的小黄花"),
             LyricLine(start: 15_000, end: 25_000, text: "从出生那年就飘着"),
             LyricLine(start: 30_000, end: 40_000, text: "童年的荡秋千"),
@@ -195,7 +195,7 @@ struct LyricsTimelineTests {
             LyricLine(start: 115_000, end: 123_000, text: "刮风这天我试过握着你手"),
             LyricLine(start: 123_000, end: 131_000, text: "但偏偏雨渐渐大到我看你不见"),
             LyricLine(start: 145_000, end: 160_000, text: "尾声")
-        ], offsetMS: 500))
+        ]))
         #expect(timeline.chorusTime == 51.5)
     }
 
