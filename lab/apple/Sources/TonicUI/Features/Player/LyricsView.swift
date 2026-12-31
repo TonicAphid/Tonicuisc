@@ -572,7 +572,7 @@ struct LyricsScroller: View {
                 advance(to: anchor, active: active, animated: !isFirst)
                 isFirst = false
             }
-            try? await Task.sleep(for: .milliseconds(player.isPlaying ? 16 : 100))
+            try? await Task.sleep(for: .milliseconds(player.isPlaying ? 40 : 120))
         }
     }
 

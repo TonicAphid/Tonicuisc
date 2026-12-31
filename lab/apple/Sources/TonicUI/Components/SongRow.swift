@@ -183,7 +183,7 @@ private struct PlayingBarsIndicator: View {
     private static let archEnvelope: [CGFloat] = [0.68, 0.88, 1.0, 1.0, 0.88, 0.68]
 
     var body: some View {
-        TimelineView(.animation(paused: !(isPlaying || settlingAfterPause))) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(isPlaying || settlingAfterPause))) { context in
             let now = context.date.timeIntervalSinceReferenceDate
             let target = targetLevels(at: now)
             let levels = display.step(toward: target, at: now)

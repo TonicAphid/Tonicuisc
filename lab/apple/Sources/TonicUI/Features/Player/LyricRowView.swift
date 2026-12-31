@@ -119,7 +119,7 @@ struct LyricRowView: View {
                     // 仅当前行与刚刚唱完的上一行保留扫光层（供 0.32s 柔和淡出），避免多行叠加离屏图层。
                     let withFill = isCurrent || relative == -1
 
-                    TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(isCurrent && player.isPlaying))) { _ in
                         let time = player.playbackTime() + offset
                         LyricFlowLayout(
                             spaceWidth: hasInlineRubyRoman ? LyricsLayout.wordSpaceWidth + 2 : LyricsLayout.wordSpaceWidth,
@@ -491,7 +491,7 @@ private struct InterludeDots: View {
     var body: some View {
         let _ = isCurrent ? player.elapsed : 0
 
-        TimelineView(.animation(paused: !(isCurrent && player.isPlaying))) { _ in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !(isCurrent && player.isPlaying))) { _ in
             let time = player.playbackTime() + offset
             let total = max(row.end - row.start, 0.1)
             let elapsedInRow = max(time - row.start, 0)

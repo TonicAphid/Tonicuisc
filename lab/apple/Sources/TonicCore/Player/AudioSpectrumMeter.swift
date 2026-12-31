@@ -24,6 +24,8 @@ final class AudioSpectrumMeter: @unchecked Sendable {
         var b4: Float = 0
         var b5: Float = 0
         var updatedAt: Double = 0
+        /// 最近一次被 UI 轮询读取的时间戳；超过 0.5 秒没人看（如播放页/锁屏/后台）直接跳过 FFT 省电降温
+        var lastPolledAt: Double = 0
     }
 
     private static let fftSize = 1024
@@ -124,6 +126,7 @@ final class AudioSpectrumMeter: @unchecked Sendable {
     func currentLevels() -> LevelsTuple? {
         let now = CFAbsoluteTimeGetCurrent()
         return lock.withLock { state in
+            state.lastPolledAt = now
             guard state.updatedAt > 0, now - state.updatedAt <= 0.35 else {
                 return nil
             }
@@ -215,6 +218,13 @@ final class AudioSpectrumMeter: @unchecked Sendable {
 
     private func analyze(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
         guard isFloat, let fftSetup else { return }
+        // 按需计算：若最近 0.5 秒没有可见音柱视图读取频谱（例如在播放页/锁屏/后台），直接跳过 FFT
+        let nowCheck = CFAbsoluteTimeGetCurrent()
+        let isDemandActive = lock.withLock { state in
+            state.lastPolledAt > 0 && nowCheck - state.lastPolledAt <= 0.5
+        }
+        guard isDemandActive else { return }
+
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
         guard let first = buffers.first, let rawData = first.mData else { return }
 

@@ -1,9 +1,14 @@
 import SwiftUI
+import TonicCore
 
 /// 播放页流体动态背景（Apple Music 风格）：
 /// 从专辑封面提取 3×3 主色驱动 iOS 18 / macOS 15 原生 `MeshGradient` 缓慢流动，
-/// 叠加柔和模糊封面纹理与暗色遮罩，零色带、低 GPU 占用，换歌时丝滑过渡。
+/// 叠加静态缓存的模糊封面纹理与暗色遮罩，低 GPU 占用且暂停/后台/减弱动态效果时自动休眠。
 struct ArtworkBackdrop: View {
+    @Environment(AppSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let url: URL?
 
     @State private var image: Image?
@@ -23,10 +28,12 @@ struct ArtworkBackdrop: View {
     ]
 
     var body: some View {
+        let pauseMesh = !session.player.isPlaying || scenePhase != .active || reduceMotion
+
         ZStack {
             Color.black
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: pauseMesh)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate * 0.24
                 MeshGradient(
                     width: 3,
@@ -49,6 +56,8 @@ struct ArtworkBackdrop: View {
                         .opacity(0.32)
                         .clipped()
                 }
+                // 静态离屏光栅化缓存：切歌时只做一次 56px 模糊，不再每帧重算
+                .drawingGroup()
                 .id(url)
                 .transition(.opacity)
             }
