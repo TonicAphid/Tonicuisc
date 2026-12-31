@@ -179,8 +179,8 @@ private struct PlayingBarsIndicator: View {
     @State private var settlingAfterPause = false
     @State private var settleTask: Task<Void, Never>?
 
-    /// 对称纺锤/菱形高度上限包络（中间高、两侧轻盈收拢）
-    private static let archEnvelope: [CGFloat] = [0.58, 0.84, 1.0, 1.0, 0.84, 0.58]
+    /// 对称纺锤高度上限包络（中间两根主锚定底鼓与人声，两侧自然收拢但不压太死）
+    private static let archEnvelope: [CGFloat] = [0.68, 0.88, 1.0, 1.0, 0.88, 0.68]
 
     var body: some View {
         TimelineView(.animation(paused: !(isPlaying || settlingAfterPause))) { context in
@@ -277,8 +277,8 @@ private final class BarsDisplayState {
     }
 
     private func approach(_ current: CGFloat, _ target: CGFloat, dt: TimeInterval) -> CGFloat {
-        // 上升脆快（紧跟鼓点）、回落干脆柔和，完全按 dt 归一化
-        let speed: Double = target > current ? 28.0 : 14.0
+        // 单层干脆响应（AudioSpectrumMeter 已去掉慢速平滑）：极快跟上鼓点，利落回落不拖泥带水
+        let speed: Double = target > current ? 46.0 : 18.0
         let factor = CGFloat(1.0 - exp(-speed * dt))
         let next = current + (target - current) * factor
         return abs(next - target) < 0.002 ? target : next
