@@ -86,14 +86,14 @@ final class AudioSpectrumMeter: @unchecked Sendable {
             process: Self.tapProcess
         )
 
-        var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
+        var tapOut: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault,
             &callbacks,
             kMTAudioProcessingTapCreationFlag_PostEffects,
-            &unmanagedTap
+            &tapOut
         )
-        guard status == noErr, let tap = unmanagedTap?.takeRetainedValue() else {
+        guard status == noErr, let tap = tapOut else {
             Unmanaged<AudioSpectrumMeter>.fromOpaque(retainedSelf).release()
             return nil
         }
