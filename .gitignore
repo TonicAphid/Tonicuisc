@@ -23,28 +23,6 @@ deploy/linux/
 # Caddy 的状态：证书 / ACME 账号 / autosave.json（刻意放项目里，但不入库）
 deploy/.caddy/
 
-# ---- Flutter / 前端 ----
-app/.dart_tool/
-app/.flutter-plugins
-app/.flutter-plugins-dependencies
-app/.packages
-app/build/
-app/pubspec.lock
-app/**/Flutter/ephemeral/
-app/**/GeneratedPluginRegistrant.*
-app/ios/Pods/
-app/ios/.symlinks/
-app/macos/Pods/
-app/macos/.symlinks/
-app/macos/Flutter/ephemeral/
-app/windows/flutter/ephemeral/
-app/linux/flutter/ephemeral/
-app/windows/flutter/generated_*
-app/linux/flutter/generated_*
-
-# ---- 原生构建产物 ----
-app/android/.gradle/
-
 # ---- Redis：二进制首次启动自动下载，不进仓库（两个目录只保留说明文档）----
 redis/win/*
 redis/linux/*
@@ -59,6 +37,7 @@ Thumbs.db
 *.log
 .workbuddy/
 .workbuddy-ai/
+.trae/
 
 # ---- lab：原生客户端（Apple / Windows），源码入库，只忽略构建产物 ----
 /lab/win/node_modules/
