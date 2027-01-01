@@ -904,7 +904,7 @@ private struct ReelTokenCell: View {
                     .offset(y: CGFloat(1.0 - frac) * cellH)
             }
         }
-        .frame(minWidth: 26, height: cellH)
+        .frame(minWidth: 26, minHeight: cellH, maxHeight: cellH)
         .padding(.horizontal, 4)
         .clipped()
         .background(
