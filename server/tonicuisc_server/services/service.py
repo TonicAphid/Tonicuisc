@@ -32,7 +32,8 @@ from ..core.song_ids import resolve_song_id
 from ..core.text import clean  # noqa: F401
 from ..lyrics import LyricService
 from .song_item import song_to_item  # noqa: F401
-from .kuwo_fast import fallback_qq_audio, resolve_kuwo_song
+from .kuwo_fast import fallback_netease_audio, fallback_qq_audio, resolve_kuwo_song
+from .netease_fast import resolve_netease_song
 from .searching import SearchMixin
 from .sources import SourceMixin
 from ..storage import Storage, url_ttl_seconds
@@ -241,6 +242,20 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
                     pass
                 return resolved
 
+        if source == "NeteaseMusicClient" and getattr(song, "identifier", None):
+            kuwo_attempted = True
+            try:
+                # 直接按网易云数字 song id 解析，过滤加密格式与 VIP 30s 试听，不整页重搜
+                resolved = resolve_netease_song(song, work_dir=self.work_dir, timeout=3.0)
+            except Exception:
+                resolved = None
+            if resolved is not None:
+                try:
+                    self._remember(resolved)
+                except Exception:
+                    pass
+                return resolved
+
         keyword = " ".join(
             part for part in (str(getattr(song, "song_name", "") or ""), str(getattr(song, "singers", "") or "")) if part
         ).strip()
@@ -263,22 +278,64 @@ class MusicService(SourceMixin, SearchMixin, ArtworkMixin, DownloadMixin):
                             pass
                         return candidate
 
-        # 最保守兜底：原音源（如酷我）加密或提示登录过期拿不到可播直链时，
-        # 只向 QQ 音乐搜 2 首找可播直链，保留原 ID 并存回 Redis 数据库。
-        if source != "QQMusicClient":
-            t_qq = time.monotonic()
-            qq_resolved = fallback_qq_audio(song, work_dir=self.work_dir, progress=self._quiet_progress())
-            if qq_resolved is not None:
+        # 兜底策略：酷我已失败后不再串行等「QQ → 网易云」两轮，改为并行竞速：
+        # - 总耗时由「两者相加」降为「最快可用源」（QQ 优先，NetEase 仅在 QQ 无原版/慢时接棒）；
+        # - 保留原歌 ID 并写回 Redis 数据库。
+        run_qq = source != "QQMusicClient"
+        run_ne = source != "NeteaseMusicClient"
+        if run_qq or run_ne:
+            from concurrent.futures import ThreadPoolExecutor
+
+            t_fb = time.monotonic()
+            progress = self._quiet_progress()
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                qq_future = (
+                    pool.submit(fallback_qq_audio, song, work_dir=self.work_dir, progress=progress)
+                    if run_qq
+                    else None
+                )
+                ne_future = (
+                    pool.submit(fallback_netease_audio, song, work_dir=self.work_dir, progress=progress)
+                    if run_ne
+                    else None
+                )
+
+                resolved_fb = None
+                fb_label = ""
+                if qq_future is not None:
+                    try:
+                        # 优先等 QQ 最多 2.5s；QQ 有可用原版直接秒用，失败或超时立刻看已在跑的网易云
+                        qq_resolved = qq_future.result(timeout=2.5)
+                    except Exception:
+                        qq_resolved = None
+                    if qq_resolved is not None:
+                        resolved_fb = qq_resolved
+                        fb_label = "QQ 音乐"
+
+                if resolved_fb is None and ne_future is not None:
+                    try:
+                        remaining = max(0.5, 4.0 - (time.monotonic() - t_fb))
+                        ne_resolved = ne_future.result(timeout=remaining)
+                    except Exception:
+                        ne_resolved = None
+                    if ne_resolved is not None:
+                        resolved_fb = ne_resolved
+                        fb_label = "网易云音乐"
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+            if resolved_fb is not None:
                 now = time.monotonic()
                 timing_log(
-                    f"原音源不可用，已通过 QQ 音乐兜底补齐直链并入库: {keyword} "
-                    f"(原源 {t_qq - t0:.2f}s → QQ兜底 {now - t_qq:.2f}s)"
+                    f"原音源不可用，已通过 {fb_label} 并行兜底补齐直链并入库: {keyword} "
+                    f"(原源 {t_fb - t0:.2f}s → 兜底 {now - t_fb:.2f}s)"
                 )
                 try:
-                    self._remember(qq_resolved)
+                    self._remember(resolved_fb)
                 except Exception:
                     pass
-                return qq_resolved
+                return resolved_fb
         return song
 
     # ------------------------------------------------------------------ 直链

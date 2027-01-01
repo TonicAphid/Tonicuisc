@@ -1,5 +1,6 @@
 import SwiftUI
 import TonicCore
+import TonicDesign
 
 // MARK: - 一行
 
@@ -39,16 +40,29 @@ struct LyricRowView: View {
     let showRoman: Bool
     let translationLanguage: LyricTranslationLanguage
     let romanMode: LyricRomanMode
+    let lyricStyle: LyricVisualStyle
     /// 传引用而不是传时间：这样只有「当前行」会订阅 `elapsed`，别的行不会被 0.25s 的进度叫醒。
     let player: AudioPlayer
     let offset: TimeInterval
     let onTap: () -> Void
 
     private var isCurrent: Bool { isActive }
-    private var horizontalAlignment: HorizontalAlignment { row.isSecondaryVoice ? .trailing : .leading }
-    private var frameAlignment: Alignment { row.isSecondaryVoice ? .topTrailing : .topLeading }
-    private var textAlignment: TextAlignment { row.isSecondaryVoice ? .trailing : .leading }
-    private var scaleAnchor: UnitPoint { row.isSecondaryVoice ? .topTrailing : .topLeading }
+    private var horizontalAlignment: HorizontalAlignment {
+        if lyricStyle == .realtimePV { return .center }
+        return row.isSecondaryVoice ? .trailing : .leading
+    }
+    private var frameAlignment: Alignment {
+        if lyricStyle == .realtimePV { return .top }
+        return row.isSecondaryVoice ? .topTrailing : .topLeading
+    }
+    private var textAlignment: TextAlignment {
+        if lyricStyle == .realtimePV { return .center }
+        return row.isSecondaryVoice ? .trailing : .leading
+    }
+    private var scaleAnchor: UnitPoint {
+        if lyricStyle == .realtimePV { return .center }
+        return row.isSecondaryVoice ? .topTrailing : .topLeading
+    }
 
     /// 一行里每个字的「已唱比例」：唱过的整行写死 1，没唱的写死 0，只有当前行才跟着时间走。
     private func progress(of token: LyricToken, at time: TimeInterval) -> Double {
@@ -70,6 +84,12 @@ struct LyricRowView: View {
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
                 .contentShape(Rectangle())
                 .scaleEffect(scale, anchor: scaleAnchor)
+                .rotation3DEffect(
+                    .degrees(rowTiltDegrees),
+                    axis: rowTiltAxis,
+                    anchor: .center,
+                    perspective: 0.45
+                )
                 .opacity(rowOpacity)
                 .blur(radius: blurRadius)
                 // 缩放 / 透明度 / 模糊采用与 LyricsMotionEngine (ζ=0.68) 同节拍的 Q 弹曲线
@@ -115,7 +135,8 @@ struct LyricRowView: View {
             InterludeDots(row: row, isCurrent: isCurrent, player: player, offset: offset)
         } else {
             VStack(alignment: horizontalAlignment, spacing: 8) {
-                if row.hasWordTiming || hasInlineRubyRoman {
+                let usesWordFlow = (row.hasWordTiming && lyricStyle != .classic) || hasInlineRubyRoman
+                if usesWordFlow {
                     // 仅当前行与刚刚唱完的上一行保留扫光层（供 0.32s 柔和淡出），避免多行叠加离屏图层。
                     let withFill = isCurrent || relative == -1
 
@@ -127,15 +148,18 @@ struct LyricRowView: View {
                             alignment: horizontalAlignment,
                             layoutSignature: hasInlineRubyRoman ? 1 : 0
                         ) {
-                            ForEach(Array(row.tokens.enumerated()), id: \.offset) { _, token in
+                            ForEach(Array(row.tokens.enumerated()), id: \.offset) { tokenIdx, token in
                                 LyricWordView(
                                     text: token.text,
                                     roman: hasInlineRubyRoman ? token.roman : "",
+                                    tokenIndex: tokenIdx,
                                     progress: progress(of: token, at: time),
                                     duration: max(token.end - token.start, 0),
+                                    time: time,
                                     active: isCurrent,
                                     withFill: withFill,
-                                    reduceMotion: reduceMotion
+                                    reduceMotion: reduceMotion,
+                                    style: lyricStyle
                                 )
                                 .equatable()
                                 .layoutValue(
@@ -193,8 +217,34 @@ struct LyricRowView: View {
 
     // MARK: 随距离变化的外观
 
+    private var rowTiltDegrees: Double {
+        guard !reduceMotion, !isBrowsing, !row.isInterlude else { return 0 }
+        switch lyricStyle {
+        case .wheel:
+            return min(max(Double(-relative) * 16.0, -54.0), 54.0)
+        case .depth3D:
+            if isCurrent { return 0 }
+            return relative < 0 ? 18.0 : -18.0
+        default:
+            return 0
+        }
+    }
+
+    private var rowTiltAxis: (x: CGFloat, y: CGFloat, z: CGFloat) {
+        switch lyricStyle {
+        case .depth3D:
+            return (x: 0.55, y: 0.45, z: 0)
+        default:
+            return (x: 1, y: 0, z: 0)
+        }
+    }
+
     private var scale: CGFloat {
         if row.isInterlude { return isCurrent ? 1 : 0.5 }
+        if lyricStyle == .realtimePV {
+            if isCurrent { return 1.06 }
+            return isBrowsing ? 0.96 : 0.88
+        }
         if isCurrent { return 1.0 }
         if isBrowsing { return 0.97 }
         return 0.95
@@ -204,6 +254,9 @@ struct LyricRowView: View {
         if row.isInterlude { return isCurrent ? 1 : 0 }
         if isCurrent { return row.isSecondaryVoice ? 0.94 : 1 }
         if isBrowsing { return 0.92 }
+        if lyricStyle == .realtimePV {
+            return relative == 1 ? 0.36 : 0.16
+        }
         // Apple Music：避免「文字 0.32 × 整行 0.34 = 0.11」双重叠暗导致发灰看不清，
         // 保持通透的半透明白层次。
         if relative < 0 {
@@ -245,6 +298,7 @@ extension LyricRowView: Equatable {
             && lhs.showRoman == rhs.showRoman
             && lhs.translationLanguage == rhs.translationLanguage
             && lhs.romanMode == rhs.romanMode
+            && lhs.lyricStyle == rhs.lyricStyle
             && lhs.player === rhs.player
             && lhs.offset == rhs.offset
     }
@@ -345,57 +399,28 @@ struct LyricRowMetrics: View {
     }
 }
 
-// MARK: - 一个字
+// MARK: - 一个字（支持 12 套独立动态样式）
 
 private struct LyricWordView: View, Equatable {
     let text: String
     var roman: String = ""
+    let tokenIndex: Int
     let progress: Double
     /// 这个字 / 音节的持续时长（秒），长音会有更明显的 Apple Music 发光与微放大绽放感。
     let duration: TimeInterval
+    let time: TimeInterval
     let active: Bool
     /// false：纯文字，不带扫光那一层。
     let withFill: Bool
     let reduceMotion: Bool
+    let style: LyricVisualStyle
 
     var body: some View {
         let p = min(max(progress, 0), 1)
-        // 长音权重（0...1）：超过 0.45 秒的拖腔字用平滑的亮度柔光（256 级 alpha，无像素网格阶梯感）表达余韵
-        let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
-        let singingPulse = sin(p * .pi)
-        // 仅在「正在扫过当前字」期间点亮柔光；半径在整行激活期间保持恒定，
-        // 避免字中段 glowRadius 在 0↔8 间突变触发离屏阴影缓冲重建卡顿。
-        let glowOpacity = (active && withFill && !reduceMotion && p > 0.001 && p < 0.999)
-            ? (0.18 + 0.28 * sustain) * singingPulse
-            : 0
-        let glowRadius: CGFloat = (active && withFill && !reduceMotion) ? 7 : 0
-
-        // 几何上浮只在前 0.38 秒内流畅完成，绝不把 2pt 位移摊到 2~3 秒长音上导致「每秒跳 1 个像素」的顿挫感；
-        // 所有字上浮终点统一为 -2.0pt，长音期间靠扫光与柔光平滑过渡，基线纹丝不动、零锯齿抖动。
-        let liftSpan = min(max(duration, 0.12), 0.38)
-        let liftP = duration > 0.001 ? min(max((p * duration) / liftSpan, 0), 1) : (p >= 0.5 ? 1 : 0)
-        let liftEased = liftP * liftP * (3 - 2 * liftP)
-        let liftY: CGFloat = (active && !reduceMotion) ? -2.0 * CGFloat(liftEased) : 0
-
-        let wordBody = Text(text)
-            .lineLimit(1)
-            .foregroundStyle(Color.white.opacity(active ? 0.38 : 0.50))
-            .overlay(alignment: .leading) {
-                if withFill {
-                    // 保持单一稳定视图结构，绝不在扫光中途切换 if/else 导致 CALayer 销毁重建掉帧。
-                    Text(text)
-                        .lineLimit(1)
-                        .foregroundStyle(Color.white)
-                        .mask { SoftEdgeMask(progress: p) }
-                        .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
-                        .opacity(active ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.32), value: active)
-                }
-            }
+        let wordBody = styledWord(p: p)
 
         if roman.isEmpty {
             wordBody
-                .offset(y: liftY)
                 .animation(.easeInOut(duration: 0.32), value: active)
         } else {
             // 逐字注音（Ruby）：fixedSize 保证 zhōng / chuáng 等宽拼音永不省略成 zh...，并居中绑定汉字
@@ -412,9 +437,283 @@ private struct LyricWordView: View, Equatable {
             .padding(.horizontal, 1)
             .fixedSize(horizontal: true, vertical: false)
             .alignmentGuide(.firstTextBaseline) { d in d[.lastTextBaseline] }
-            .offset(y: liftY)
             .animation(.easeInOut(duration: 0.32), value: active)
         }
+    }
+
+    @ViewBuilder
+    private func styledWord(p: Double) -> some View {
+        switch style {
+        case .classic, .dynamic, .wheel:
+            dynamicWord(p: p)
+        case .depth3D:
+            depth3DWord(p: p)
+        case .typewriter:
+            typewriterWord(p: p)
+        case .stardust:
+            stardustWord(p: p)
+        case .quicksand:
+            quicksandWord(p: p)
+        case .glitch:
+            glitchWord(p: p)
+        case .lightpaint:
+            lightpaintWord(p: p)
+        case .flipboard:
+            flipboardWord(p: p)
+        case .realtimePV:
+            realtimePVWord(p: p)
+        case .hologram:
+            hologramWord(p: p)
+        }
+    }
+
+    /// 动感（默认 Apple Music 风格）
+    private func dynamicWord(p: Double) -> some View {
+        let sustain = min(max((duration - 0.45) / 0.9, 0), 1)
+        let singingPulse = sin(p * .pi)
+        let glowOpacity = (active && withFill && !reduceMotion && p > 0.001 && p < 0.999)
+            ? (0.18 + 0.28 * sustain) * singingPulse
+            : 0
+        let glowRadius: CGFloat = (active && withFill && !reduceMotion) ? 7 : 0
+
+        let liftSpan = min(max(duration, 0.12), 0.38)
+        let liftP = duration > 0.001 ? min(max((p * duration) / liftSpan, 0), 1) : (p >= 0.5 ? 1 : 0)
+        let liftEased = liftP * liftP * (3 - 2 * liftP)
+        let liftY: CGFloat = (active && !reduceMotion) ? -2.0 * CGFloat(liftEased) : 0
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? 0.38 : 0.50))
+            .overlay(alignment: .leading) {
+                if withFill {
+                    Text(text)
+                        .lineLimit(1)
+                        .foregroundStyle(Color.white)
+                        .mask { SoftEdgeMask(progress: p) }
+                        .shadow(color: .white.opacity(glowOpacity), radius: glowRadius, x: 0, y: 0)
+                        .opacity(active ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.32), value: active)
+                }
+            }
+            .offset(y: liftY)
+    }
+
+    /// 立体：逐字沿 Y 轴从 -42° 旋转正面迎出
+    private func depth3DWord(p: Double) -> some View {
+        let eased = p * p * (3 - 2 * p)
+        let deg: Double = (active && !reduceMotion) ? (1 - eased) * -42.0 : 0
+        return dynamicWord(p: p)
+            .rotation3DEffect(.degrees(deg), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
+    }
+
+    /// 打字机：逐字干脆敲出 + 当前字末尾闪烁竖线光标
+    private func typewriterWord(p: Double) -> some View {
+        let revealed = !active || p >= 0.08
+        let isTyping = active && p > 0.01 && p < 0.99
+        let cursorBlink = sin(time * 12.0) > -0.15 ? 1.0 : 0.25
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? (revealed ? 1.0 : 0.14) : 0.48))
+            .overlay(alignment: .trailing) {
+                if isTyping && !reduceMotion {
+                    Rectangle()
+                        .fill(Color.white.opacity(cursorBlink))
+                        .frame(width: 2.2)
+                        .padding(.vertical, 2)
+                        .offset(x: 2.5)
+                }
+            }
+    }
+
+    /// 星尘（参考截图 2）：未唱/边缘字由密集白色粒子星尘汇聚成实字
+    private func stardustWord(p: Double) -> some View {
+        let solidOpacity: Double = active ? (p < 0.18 ? 0.08 : min(1.0, (p - 0.15) / 0.55)) : 0.50
+        let dustStrength: Double = active ? (p < 0.92 ? (1.0 - max(0, (p - 0.25) / 0.70)) : 0) : 0
+        let scatter: Double = active ? (1.0 - p) : 0
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(solidOpacity))
+            .shadow(color: .white.opacity(active ? 0.26 * sin(p * .pi) : 0), radius: 5)
+            .overlay {
+                if active && !reduceMotion && dustStrength > 0.03 {
+                    LyricStardustCanvas(
+                        seed: tokenIndex &* 31 &+ text.hashValue,
+                        scatter: scatter,
+                        opacity: dustStrength,
+                        time: time
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// 流沙：字符从右下方柔焦流沙般聚拢成形，带细微漂移与柔光
+    private func quicksandWord(p: Double) -> some View {
+        let eased = p * p * (3 - 2 * p)
+        let driftX: CGFloat = (active && !reduceMotion) ? CGFloat((1 - eased) * 9.0) : 0
+        let driftY: CGFloat = (active && !reduceMotion) ? CGFloat((1 - eased) * 3.5) : 0
+        let blur: CGFloat = (active && !reduceMotion) ? CGFloat((1 - eased) * 2.2) : 0
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? (0.28 + 0.72 * eased) : 0.48))
+            .blur(radius: blur)
+            .offset(x: driftX, y: driftY)
+            .overlay {
+                if active && !reduceMotion && p > 0.02 && p < 0.88 {
+                    LyricStardustCanvas(
+                        seed: tokenIndex &* 17 &+ 9,
+                        scatter: 1.0 - eased,
+                        opacity: (1.0 - eased) * 0.65,
+                        time: time,
+                        warmTint: true
+                    )
+                    .offset(x: driftX * 0.6, y: driftY * 0.6)
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// 故障：赛博 RGB 红/青色差瞬态抖动，唱完瞬间收束清晰
+    private func glitchWord(p: Double) -> some View {
+        let jitterActive = active && !reduceMotion && p > 0.02 && p < 0.94
+        let wave = sin(time * 38.0 + Double(tokenIndex) * 2.1)
+        let shift: CGFloat = jitterActive ? CGFloat(wave * 2.6) : 0
+
+        return ZStack {
+            if jitterActive {
+                Text(text)
+                    .lineLimit(1)
+                    .foregroundStyle(Color.cyan.opacity(0.62))
+                    .offset(x: -shift, y: shift * 0.25)
+                Text(text)
+                    .lineLimit(1)
+                    .foregroundStyle(Color.red.opacity(0.62))
+                    .offset(x: shift, y: -shift * 0.25)
+            }
+            Text(text)
+                .lineLimit(1)
+                .foregroundStyle(Color.white.opacity(active ? (p >= 0.05 ? 1.0 : 0.32) : 0.48))
+        }
+    }
+
+    /// 光绘：高饱和亮白+主题色霓虹光晕笔触扫过
+    private func lightpaintWord(p: Double) -> some View {
+        let pulse = sin(p * .pi)
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? 0.30 : 0.48))
+            .overlay(alignment: .leading) {
+                if withFill {
+                    Text(text)
+                        .lineLimit(1)
+                        .foregroundStyle(Color.white)
+                        .mask { SoftEdgeMask(progress: p, feather: 0.34) }
+                        .shadow(color: TonicColor.accent.opacity(active ? 0.85 * (0.4 + 0.6 * pulse) : 0), radius: 10)
+                        .shadow(color: .white.opacity(active ? 0.75 * pulse : 0), radius: 4)
+                        .opacity(active ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.32), value: active)
+                }
+            }
+    }
+
+    /// 翻牌：机械翻页牌沿 X 轴翻转拍入
+    private func flipboardWord(p: Double) -> some View {
+        let flipP = min(max(p * 1.45, 0), 1)
+        let eased = flipP * flipP * (3 - 2 * flipP)
+        let angle: Double = (active && !reduceMotion) ? (1.0 - eased) * -86.0 : 0
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? (0.30 + 0.70 * eased) : 0.48))
+            .rotation3DEffect(.degrees(angle), axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.5)
+    }
+
+    /// 实时PV：电影级居中大字弹性弹入
+    private func realtimePVWord(p: Double) -> some View {
+        let pop = sin(p * .pi)
+        let scale: CGFloat = (active && !reduceMotion) ? CGFloat(0.92 + 0.08 * p + 0.10 * pop) : 1.0
+        return dynamicWord(p: p)
+            .scaleEffect(scale)
+    }
+
+    /// 全息：流动彩虹全息渐变扫描
+    private func hologramWord(p: Double) -> some View {
+        let shift = CGFloat(0.5 + 0.5 * sin(time * 1.6 + Double(tokenIndex) * 0.35))
+        let gradient = LinearGradient(
+            colors: [
+                Color(red: 0.45, green: 0.95, blue: 1.0),
+                Color(red: 0.74, green: 0.56, blue: 1.0),
+                Color(red: 1.0, green: 0.52, blue: 0.78),
+                Color(red: 1.0, green: 0.90, blue: 0.55),
+            ],
+            startPoint: UnitPoint(x: shift * 0.4, y: 0),
+            endPoint: UnitPoint(x: 0.6 + shift * 0.4, y: 1)
+        )
+
+        return Text(text)
+            .lineLimit(1)
+            .foregroundStyle(Color.white.opacity(active ? 0.32 : 0.48))
+            .overlay(alignment: .leading) {
+                if withFill {
+                    Text(text)
+                        .lineLimit(1)
+                        .foregroundStyle(gradient)
+                        .mask { SoftEdgeMask(progress: p, feather: 0.28) }
+                        .shadow(color: Color.cyan.opacity(active ? 0.38 : 0), radius: 6)
+                        .opacity(active ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.32), value: active)
+                }
+            }
+    }
+}
+
+/// 星尘 / 流沙粒子画布：无状态确定性粒子群，随唱词进度聚拢消散。
+private struct LyricStardustCanvas: View {
+    let seed: Int
+    let scatter: Double
+    let opacity: Double
+    let time: TimeInterval
+    var warmTint: Bool = false
+
+    var body: some View {
+        Canvas(opaque: false, rendersAsynchronously: false) { ctx, size in
+            let particleCount = 14
+            for i in 0..<particleCount {
+                let h1 = Self.hash(seed ^ (i &* 73856093))
+                let h2 = Self.hash(seed ^ (i &* 19349663))
+                let h3 = Self.hash(seed ^ (i &* 83492791))
+
+                let baseX = size.width * CGFloat(h1)
+                let baseY = size.height * CGFloat(h2)
+                let angle = h3 * .pi * 2.0
+                let radius = CGFloat(scatter * (4.0 + 10.0 * h3))
+                let wobble = CGFloat(sin(time * 3.5 + Double(i)) * 1.4 * scatter)
+
+                let x = baseX + cos(CGFloat(angle)) * radius + wobble
+                let y = baseY + sin(CGFloat(angle)) * radius - CGFloat(scatter * 2.5)
+                let dotSize = CGFloat(1.3 + 2.0 * h1)
+                let alpha = opacity * (0.45 + 0.55 * abs(sin(time * 4.0 + Double(i))))
+
+                let rect = CGRect(x: x - dotSize * 0.5, y: y - dotSize * 0.5, width: dotSize, height: dotSize)
+                let color = warmTint
+                    ? Color(red: 1.0, green: 0.94, blue: 0.80).opacity(alpha)
+                    : Color.white.opacity(alpha)
+                ctx.fill(Path(ellipseIn: rect), with: .color(color))
+            }
+        }
+    }
+
+    private static func hash(_ value: Int) -> Double {
+        var x = UInt64(bitPattern: Int64(value))
+        x ^= x >> 33
+        x &*= 0xff51afd7ed558ccd
+        x ^= x >> 33
+        x &*= 0xc4ceb9fe1a85ec53
+        x ^= x >> 33
+        return Double(x & 0xFFFF) / 65535.0
     }
 }
 

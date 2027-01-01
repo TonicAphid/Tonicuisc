@@ -51,6 +51,30 @@ _SESSION.mount("https://", _ADAPTER)
 
 _QQ_FALLBACK_LOCK = None
 _QQ_FALLBACK_CLIENT = None
+_NETEASE_FALLBACK_LOCK = None
+_NETEASE_FALLBACK_CLIENT = None
+
+# 兜底/原唱识别时避开的翻唱 / 二创关键词（仅在原关键词/歌名本身不含这些词时生效）
+_UNWANTED_VARIANT_WORDS = (
+    "翻唱",
+    "cover",
+    "dj",
+    "remix",
+    "伴奏",
+    "instrumental",
+    "karaoke",
+    "live",
+    "explicit",
+    "house",
+    "节奏版",
+    "r&b版",
+    "女声版",
+    "男声版",
+    "加快",
+    "变速",
+    "降调",
+    "片段",
+)
 
 # QQ 音乐空间音频 / 杜比全景声 / 臻品母带文件名前缀（听感带明显空间/db音效且体积巨大，兜底时一律避开）
 _SPATIAL_URL_PREFIXES = ("ai00", "aim0", "q000", "q001", "q0m0", "q0m1", "d00a", "d001", "d002")
@@ -187,6 +211,9 @@ def fallback_qq_audio(song: Any, *, work_dir: Any = None, progress: Any = None) 
         return None
 
     for cand in candidates[:2]:
+        cand_title = _clean_field(getattr(cand, "song_name", "") or "")
+        if title and cand_title and _is_unwanted_variant(title, cand_title):
+            continue
         url = getattr(cand, "download_url", None)
         ext = str(getattr(cand, "ext", "") or "").lstrip(".").lower()
         if not isinstance(url, str) or not url.startswith("http"):
@@ -214,6 +241,119 @@ def fallback_qq_audio(song: Any, *, work_dir: Any = None, progress: Any = None) 
             "album": str(getattr(song, "album", "") or getattr(cand, "album", "") or ""),
             "ext": ext,
             "duration_s": duration_s or int(getattr(cand, "duration_s", 0) or 0),
+            "duration": str(getattr(song, "duration", "") or getattr(cand, "duration", "") or ""),
+            "file_size": str(getattr(cand, "file_size", "") or getattr(song, "file_size", "") or ""),
+            "file_size_bytes": int(getattr(cand, "file_size_bytes", 0) or 0),
+            "cover_url": str(getattr(song, "cover_url", "") or getattr(cand, "cover_url", "") or ""),
+            "lyric": getattr(song, "lyric", None) or getattr(cand, "lyric", None),
+            "download_url": url,
+            "download_url_status": {"ok": True, "ext": ext, "download_url": url},
+            "default_download_headers": hdrs,
+            "default_download_cookies": cookies,
+            "raw_data": dict(getattr(song, "raw_data", None) or {}),
+        }
+        return _make_song_info(fields)
+    return None
+
+
+def _is_unwanted_variant(orig_title: str, cand_title: str, cand_singers: str = "") -> bool:
+    """原歌名/关键词没带翻唱/DJ/伴奏/Live/Explicit 等词时，过滤掉明显是二创/翻唱的候选。"""
+    orig_low = orig_title.lower()
+    cand_low = cand_title.lower()
+    for word in _UNWANTED_VARIANT_WORDS:
+        if word in cand_low and word not in orig_low:
+            return True
+    if cand_singers:
+        singers_low = cand_singers.lower()
+        for word in ("dj", "remix", "翻唱"):
+            if word in singers_low and word not in orig_low:
+                return True
+    return False
+
+
+def _get_netease_fallback_client(work_dir: Any = None) -> Any | None:
+    """懒加载轻量 NeteaseMusicClient（每次只搜 3 首，仅作酷我/QQ 均无可用音源时的兜底）。"""
+    global _NETEASE_FALLBACK_CLIENT, _NETEASE_FALLBACK_LOCK
+    import threading
+
+    if _NETEASE_FALLBACK_LOCK is None:
+        _NETEASE_FALLBACK_LOCK = threading.Lock()
+    with _NETEASE_FALLBACK_LOCK:
+        if _NETEASE_FALLBACK_CLIENT is not None:
+            return _NETEASE_FALLBACK_CLIENT
+        try:
+            from musicdl.modules.sources import NeteaseMusicClient
+
+            kwargs: dict[str, Any] = {
+                "search_size_per_source": 3,
+                "search_size_per_page": 3,
+                "strict_limit_search_size_per_page": True,
+                "disable_print": True,
+            }
+            if work_dir is not None:
+                kwargs["work_dir"] = str(work_dir)
+            client = NeteaseMusicClient(**kwargs)
+            _NETEASE_FALLBACK_CLIENT = client
+            return _NETEASE_FALLBACK_CLIENT
+        except Exception:
+            return None
+
+
+def fallback_netease_audio(song: Any, *, work_dir: Any = None, progress: Any = None) -> Any | None:
+    """网易云兜底：搜 3 首找可播非翻唱直链，过滤 VIP 30s 试听与加密格式，保留原 ID 并入库。"""
+    title = _clean_field(getattr(song, "song_name", "") or "")
+    singers = _clean_field(getattr(song, "singers", "") or "")
+    keyword = f"{title} {singers}".strip()
+    if not keyword:
+        return None
+    client = _get_netease_fallback_client(work_dir=work_dir)
+    if client is None:
+        return None
+    duration_s = int(getattr(song, "duration_s", 0) or 0)
+    try:
+        assert _NETEASE_FALLBACK_LOCK is not None
+        with _NETEASE_FALLBACK_LOCK:
+            candidates = client.search(
+                keyword=keyword,
+                num_threadings=2,
+                main_process_context=progress,
+            ) or []
+    except Exception:
+        return None
+
+    for cand in candidates[:3]:
+        cand_title = _clean_field(getattr(cand, "song_name", "") or "")
+        if title and cand_title and _is_unwanted_variant(title, cand_title):
+            continue
+        url = getattr(cand, "download_url", None)
+        if not isinstance(url, str) or not url.startswith("http"):
+            continue
+        ext = str(getattr(cand, "ext", "") or "").lstrip(".").lower()
+        ext = _ext_from_url(url, fallback=ext or "mp3")
+        if not is_playable_ext(ext):
+            continue
+        # 拦截网易云 VIP 30 秒试听片段
+        cand_dur = int(getattr(cand, "duration_s", 0) or 0)
+        if duration_s >= 60 and 0 < cand_dur < max(45, int(duration_s * 0.5)):
+            continue
+        hdrs = {str(k): str(v) for k, v in dict(getattr(cand, "default_download_headers", None) or {}).items()}
+        cookies = dict(getattr(cand, "default_download_cookies", None) or {})
+        probe_hdrs = dict(hdrs)
+        if cookies:
+            probe_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        ok, _ = _probe_audio_url(url, probe_hdrs, duration_s=duration_s, timeout=2.5)
+        if not ok:
+            continue
+        # 保留原歌的 source 与 identifier，保证 Redis / 歌单 / 收藏里的 t<20hex> 歌曲 ID 永不变动
+        fields = {
+            "source": str(getattr(song, "source", "") or "KuwoMusicClient"),
+            "root_source": "NeteaseMusicClient",
+            "identifier": str(getattr(song, "identifier", "") or ""),
+            "song_name": title or cand_title,
+            "singers": singers or str(getattr(cand, "singers", "") or ""),
+            "album": str(getattr(song, "album", "") or getattr(cand, "album", "") or ""),
+            "ext": ext,
+            "duration_s": duration_s or cand_dur,
             "duration": str(getattr(song, "duration", "") or getattr(cand, "duration", "") or ""),
             "file_size": str(getattr(cand, "file_size", "") or getattr(song, "file_size", "") or ""),
             "file_size_bytes": int(getattr(cand, "file_size_bytes", 0) or 0),

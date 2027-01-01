@@ -16,6 +16,7 @@ from ..core.config import SETTINGS, resolve_sources
 from ..core.logging import timing_log
 from ..core.mime import is_playable_ext
 from .kuwo_fast import fast_search_kuwo
+from .netease_fast import fast_search_netease
 
 
 class _SilentProgress:
@@ -331,7 +332,7 @@ class SourceMixin:
 
         def run(name: str) -> tuple[str, list[Any], float, float]:
             source_client = clients[name]
-            # 真实 KuwoMusicClient 走无锁极速搜索：1 个 HTTP 请求拿整页（不预解析直链和歌词），
+            # 真实 KuwoMusicClient / NeteaseMusicClient 走无锁极速搜索：1 个 HTTP 请求拿整页（不预解析直链和歌词），
             # 失败或返回空时自动回退到 musicdl 原生 search()。单测里的 _SourceStub 不走这里。
             if allow_fast and name == "KuwoMusicClient" and type(source_client).__name__ == "KuwoMusicClient":
                 started = time.perf_counter()
@@ -339,6 +340,16 @@ class SourceMixin:
                     # 一次至少多拿一页（30 条），翻到第 2 页直接命中缓存不用再联网
                     fetch_count = min(max(per_source, SETTINGS.search_page_size * 2), SETTINGS.search_max)
                     fast_songs = fast_search_kuwo(keyword, count=fetch_count)
+                    if fast_songs:
+                        return name, fast_songs, time.perf_counter() - started, 0.0
+                except Exception as exc:
+                    timing_log(f"  {name}: 极速搜索失败，回退 musicdl（{type(exc).__name__}: {exc}）")
+
+            if allow_fast and name == "NeteaseMusicClient" and type(source_client).__name__ == "NeteaseMusicClient":
+                started = time.perf_counter()
+                try:
+                    fetch_count = min(max(per_source, SETTINGS.search_page_size * 2), SETTINGS.search_max)
+                    fast_songs = fast_search_netease(keyword, count=fetch_count)
                     if fast_songs:
                         return name, fast_songs, time.perf_counter() - started, 0.0
                 except Exception as exc:

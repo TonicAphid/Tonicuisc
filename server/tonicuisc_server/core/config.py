@@ -34,11 +34,13 @@ ENVIRONMENT: Environment = get_environment()
 SOURCE_ALIASES: dict[str, str] = {
     "migu": "MiguMusicClient",
     "kuwo": "KuwoMusicClient",
+    "netease": "NeteaseMusicClient",
 }
 
 SOURCE_LABELS: dict[str, str] = {
     "migu": "咪咕",
     "kuwo": "酷我",
+    "netease": "网易云",
 }
 
 
@@ -215,6 +217,7 @@ class Settings:
     #: 但重搜一次要 5~20 秒，所以别把 TTL 设得比真实值还长。
     url_ttl: int = int(os.getenv("TONICUISC_URL_TTL", "1800"))
     url_ttl_kuwo: int = int(os.getenv("TONICUISC_URL_TTL_KUWO", "6900"))
+    url_ttl_netease: int = int(os.getenv("TONICUISC_URL_TTL_NETEASE", "1200"))
     url_ttl_migu: int = int(os.getenv("TONICUISC_URL_TTL_MIGU", str(7 * 24 * 3600)))
     # --------------------------------------------------------------------- TLS
     #: 证书链 PEM 路径（和 ``tls_key`` 一起给才开原生 HTTPS）
@@ -289,6 +292,8 @@ class Settings:
         name = str(source or "").lower()
         if "kuwo" in name:
             return float(self.url_ttl_kuwo)
+        if "netease" in name:
+            return float(self.url_ttl_netease)
         if "migu" in name:
             return float(self.url_ttl_migu)
         return float(self.url_ttl)

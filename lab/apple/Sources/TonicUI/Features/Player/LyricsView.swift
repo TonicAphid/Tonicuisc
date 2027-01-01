@@ -126,6 +126,8 @@ struct LyricsScroller: View {
     private let translationLanguage: LyricTranslationLanguage
     /// 「拼」按钮模式（逐字 Pinyin / 底部繁体中文）。
     private let romanMode: LyricRomanMode
+    /// 歌词视觉样式（普通 / 动感 / 立体 / 打字机 / 星尘 / 流沙 / 故障 / 光绘 / 翻牌 / 实时PV / 转轮 / 全息）。
+    private let lyricStyle: LyricVisualStyle
     /// 供运行中的 `follow()` 异步循环实时读取最新偏移，不必重启 `.task`。
     @State private var syncedUserOffset: TimeInterval
 
@@ -160,7 +162,8 @@ struct LyricsScroller: View {
         showTranslation: Bool = true,
         showRoman: Bool = false,
         translationLanguage: LyricTranslationLanguage = .simplified,
-        romanMode: LyricRomanMode = .pinyin
+        romanMode: LyricRomanMode = .pinyin,
+        lyricStyle: LyricVisualStyle = .dynamic
     ) {
         self.timeline = timeline
         self.player = player
@@ -172,6 +175,7 @@ struct LyricsScroller: View {
         self.showRoman = showRoman
         self.translationLanguage = translationLanguage
         self.romanMode = romanMode
+        self.lyricStyle = lyricStyle
         self._syncedUserOffset = State(initialValue: userOffset)
         self._preparedIdentity = State(initialValue: timeline.identity)
     }
@@ -501,6 +505,7 @@ struct LyricsScroller: View {
                     showRoman: showRoman,
                     translationLanguage: translationLanguage,
                     romanMode: romanMode,
+                    lyricStyle: lyricStyle,
                     player: player,
                     offset: effectiveOffset,
                     onTap: { select(row) }

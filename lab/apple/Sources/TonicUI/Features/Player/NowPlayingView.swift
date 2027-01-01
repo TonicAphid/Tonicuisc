@@ -11,6 +11,13 @@ struct NowPlayingView: View {
 
     /// 播放列表（队列）弹层。
     @State private var showQueue = false
+    /// 右上角「…」外观与歌词样式设置弹层。
+    @State private var showStyleSheet = false
+    @AppStorage(LyricsDisplayKeys.coverStyle) private var coverStyleRaw = PlayerCoverStyle.square.rawValue
+
+    private var coverStyle: PlayerCoverStyle {
+        PlayerCoverStyle(rawValue: coverStyleRaw) ?? .square
+    }
     /// 手指正按在进度条上。拖进度条时要锁住横向翻页和下拉关闭，不然手稍微一斜页面就被带走了。
     @State private var isScrubbing = false
     /// 手指正在竖向拖动歌词。配合歌词页原生 pan 手势，同时锁住横向翻页，防止斜滑时外层晃动。
@@ -49,6 +56,9 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
         }
+        .sheet(isPresented: $showStyleSheet) {
+            PlayerStyleSheet()
+        }
         .task(id: session.player.current?.id) {
             // AppSession.onCurrentSongChanged 已全局自动加载歌词与预取下一首；
             // 这里保留一次轻量调用作为打开播放页时的失败兜底重试。
@@ -59,19 +69,39 @@ struct NowPlayingView: View {
     }
 
     private var topBar: some View {
-        // Apple Music 风格：仅保留居中下拉指示条，避免与左上角收起按钮视觉重复；
-        // 点按指示条同样可以直接收起播放页（在歌词页也方便一键关闭）。
-        Button {
-            dismiss()
-        } label: {
-            Capsule()
-                .fill(Color.white.opacity(0.32))
-                .frame(width: 38, height: 5)
-                .frame(width: 120, height: 28)
-                .contentShape(Rectangle())
+        ZStack {
+            // 居中下拉指示条：点按可直接收起播放页
+            Button {
+                dismiss()
+            } label: {
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: 38, height: 5)
+                    .frame(width: 120, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
+            .accessibilityLabel("关闭播放页")
+
+            // 右上角「…」更多按钮：切换封面样式（方块 / 网易云黑胶 / 主题色唱机）与 12 套歌词样式
+            HStack {
+                Spacer()
+                Button {
+                    TonicHaptics.tap()
+                    showStyleSheet = true
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 34, height: 34)
+                        .tonicGlass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+                .accessibilityLabel("外观与歌词样式")
+            }
+            .padding(.trailing, 20)
         }
-        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
-        .accessibilityLabel("关闭播放页")
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
         .padding(.bottom, 2)
@@ -116,15 +146,14 @@ struct NowPlayingView: View {
         return VStack(spacing: 0) {
             Spacer(minLength: 8)
 
-            // Apple Music：播放时封面是满的、投影重；暂停时缩小、投影收浅，像「放下」了
-            AsyncCover(url: song.coverURL, size: artSize)
-                .scaleEffect(isActive ? 1 : 0.86)
-                .shadow(
-                    color: .black.opacity(isActive ? 0.4 : 0.2),
-                    radius: isActive ? 30 : 14,
-                    y: isActive ? 18 : 8
-                )
-                .animation(.spring(response: 0.5, dampingFraction: 0.72), value: isActive)
+            // 支持方块 / 网易云黑胶 / 主题色唱机三种封面样式，实时切换
+            PlayerCoverView(
+                url: song.coverURL,
+                size: artSize,
+                isPlaying: session.player.isPlaying,
+                isActive: isActive,
+                style: coverStyle
+            )
 
             Spacer(minLength: 24)
 
@@ -368,6 +397,7 @@ private struct LyricsPane: View {
     @AppStorage(LyricsDisplayKeys.showRoman) private var showRoman = false
     @AppStorage(LyricsDisplayKeys.translationLanguage) private var translationLanguageRaw = LyricTranslationLanguage.simplified.rawValue
     @AppStorage(LyricsDisplayKeys.romanMode) private var romanModeRaw = LyricRomanMode.pinyin.rawValue
+    @AppStorage(LyricsDisplayKeys.lyricStyle) private var lyricStyleRaw = LyricVisualStyle.dynamic.rawValue
 
     private var translationLanguage: LyricTranslationLanguage {
         LyricTranslationLanguage(rawValue: translationLanguageRaw) ?? .simplified
@@ -375,6 +405,10 @@ private struct LyricsPane: View {
 
     private var romanMode: LyricRomanMode {
         LyricRomanMode(rawValue: romanModeRaw) ?? .pinyin
+    }
+
+    private var lyricStyle: LyricVisualStyle {
+        LyricVisualStyle(rawValue: lyricStyleRaw) ?? .dynamic
     }
 
     var body: some View {
@@ -406,7 +440,8 @@ private struct LyricsPane: View {
                         showTranslation: showTranslation,
                         showRoman: showRoman,
                         translationLanguage: translationLanguage,
-                        romanMode: romanMode
+                        romanMode: romanMode,
+                        lyricStyle: lyricStyle
                     )
                 }
             }

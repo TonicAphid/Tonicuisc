@@ -21,6 +21,8 @@ from ..core.logging import timing_log
 from ..core.mime import is_playable_ext
 from ..core.text import split_artists
 from ..core.locks import bounded_lock
+from .kuwo_fast import _is_unwanted_variant
+from .netease_fast import fast_search_netease
 from .song_item import song_to_item
 
 if TYPE_CHECKING:
@@ -270,10 +272,19 @@ class SearchMixin:
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
         skipped_ext = 0
+        # 多音源结果按位次交替合并（避免排在后面的音源第 1 名原唱被前一个音源的翻唱挤出首屏）
+        buckets: list[list[Any]] = []
         for source_name, songs in results.items():
             if source_name not in wanted:
                 continue
-            for song in songs or []:
+            if songs:
+                buckets.append(list(songs))
+        max_len = max((len(b) for b in buckets), default=0)
+        for idx in range(max_len):
+            for bucket in buckets:
+                if idx >= len(bucket):
+                    continue
+                song = bucket[idx]
                 try:
                     item = song_to_item(song)
                 except Exception:  # 单条坏数据不能拖垮整次搜索
@@ -288,6 +299,14 @@ class SearchMixin:
                 items.append(item)
         if skipped_ext:
             timing_log(f"search '{keyword}' -> 已过滤 {skipped_ext} 条非标准/加密音频结果")
+
+        # 仅当主音源（酷我）没搜到或前 3 条全是翻唱/DJ/二创时，才按需向网易云补原唱，避免正常搜歌出重复双份结果
+        if "NeteaseMusicClient" not in wanted and self._needs_netease_original(keyword, items):
+            supplemented = self._supplement_netease_originals(keyword, items, seen)
+            if supplemented:
+                items = supplemented + items
+                timing_log(f"search '{keyword}' -> 主音源前排无原唱，已从网易云补入 {len(supplemented)} 条原版")
+
         if limit:
             items = items[:limit]
 
@@ -306,6 +325,57 @@ class SearchMixin:
             # 「歌曲表封顶」是全库 SCAN，扔后台去跑（有节流），别堵在这次搜索里
             self._prune_songs_async()
         return items
+
+    @staticmethod
+    def _needs_netease_original(keyword: str, items: list[dict[str, Any]]) -> bool:
+        """判断主音源前 3 条是否已包含非翻唱/非 DJ 的原版结果。"""
+        if not items:
+            return True
+        kw = keyword.strip()
+        for item in items[:3]:
+            name = str(item.get("name") or "")
+            singers = str(item.get("singers") or "")
+            if name and not _is_unwanted_variant(kw, name, singers):
+                return False
+        return True
+
+    def _supplement_netease_originals(
+        self,
+        keyword: str,
+        existing_items: list[dict[str, Any]],
+        seen_ids: set[str],
+    ) -> list[dict[str, Any]]:
+        """向网易云拉取少量候选，仅保留最多 2 条未重复的非翻唱原版放到列表最前。"""
+        try:
+            ne_songs = fast_search_netease(keyword, count=5, timeout=3.0)
+        except Exception:
+            return []
+        existing_pairs = {
+            (str(i.get("name") or "").strip().lower(), str(i.get("singers") or "").strip().lower())
+            for i in existing_items
+        }
+        added: list[dict[str, Any]] = []
+        for song in ne_songs:
+            try:
+                item = song_to_item(song)
+            except Exception:
+                continue
+            if item["id"] in seen_ids or not item["ext"] or not is_playable_ext(item["ext"]):
+                continue
+            name = str(item.get("name") or "")
+            singers = str(item.get("singers") or "")
+            if _is_unwanted_variant(keyword, name, singers):
+                continue
+            pair = (name.strip().lower(), singers.strip().lower())
+            if pair in existing_pairs:
+                continue
+            seen_ids.add(item["id"])
+            existing_pairs.add(pair)
+            self._remember(song)
+            added.append(item)
+            if len(added) >= 2:
+                break
+        return added
 
     # ---------------------------------------------------------------- 歌手页
     def artist(self, name: str, sources: list[str] | None = None, limit: int = 50) -> dict[str, Any]:

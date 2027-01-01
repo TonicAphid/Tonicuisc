@@ -6,6 +6,68 @@ enum LyricsDisplayKeys {
     static let showRoman = "tonic.lyrics.showRoman"
     static let translationLanguage = "tonic.lyrics.translationLanguage"
     static let romanMode = "tonic.lyrics.romanMode"
+    static let lyricStyle = "tonic.lyrics.visualStyle"
+    static let coverStyle = "tonic.player.coverStyle"
+}
+
+/// 播放页封面样式：经典方块 / 网易云黑胶 / 主题色唱机黑胶。
+enum PlayerCoverStyle: String, CaseIterable, Identifiable {
+    case square
+    case vinylNetease
+    case vinylTurntable
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .square: return "方块"
+        case .vinylNetease: return "网易云黑胶"
+        case .vinylTurntable: return "唱机黑胶"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .square: return "square.fill"
+        case .vinylNetease: return "opticaldisc.fill"
+        case .vinylTurntable: return "record.circle.fill"
+        }
+    }
+}
+
+/// 歌词视觉样式（12 套独立动态渲染风格）。
+enum LyricVisualStyle: String, CaseIterable, Identifiable {
+    case classic
+    case dynamic
+    case depth3D
+    case typewriter
+    case stardust
+    case quicksand
+    case glitch
+    case lightpaint
+    case flipboard
+    case realtimePV
+    case wheel
+    case hologram
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: return "普通"
+        case .dynamic: return "动感"
+        case .depth3D: return "立体"
+        case .typewriter: return "打字机"
+        case .stardust: return "星尘"
+        case .quicksand: return "流沙"
+        case .glitch: return "故障"
+        case .lightpaint: return "光绘"
+        case .flipboard: return "翻牌"
+        case .realtimePV: return "实时PV"
+        case .wheel: return "转轮"
+        case .hologram: return "全息"
+        }
+    }
 }
 
 /// 翻译目标语言：简体中文 / 繁体中文。
