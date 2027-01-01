@@ -756,28 +756,15 @@ private struct StageGlitchLine: View {
 
         let baseFlow = LyricFlowLayout(spaceWidth: 8, lineSpacing: 13, alignment: .center, layoutSignature: 600) {
             ForEach(Array(tokens.enumerated()), id: \.offset) { idx, token in
-                let tokenStartMs = token.start * 1000.0
-                let p = token.progress(at: time)
-                let wordFlash = timeMs >= tokenStartMs ? max(0.0, 1.0 - (timeMs - tokenStartMs) / 260.0) : 0.0
-                let wordIntensity = max(wordFlash, intensity)
-                let wordSplit = CGFloat(5.0 * wordIntensity + (1.1 + 0.5 * (sin(timeMs / 460.0 + Double(idx)) * 0.5 + 0.5)))
-
-                ZStack {
-                    if wordIntensity > 0.04 {
-                        Text(token.text)
-                            .font(.system(size: 31, weight: .bold))
-                            .foregroundStyle(Self.cyanSplit.opacity(0.75 * wordIntensity))
-                            .offset(x: -wordSplit * 0.45)
-                        Text(token.text)
-                            .font(.system(size: 31, weight: .bold))
-                            .foregroundStyle(Self.redSplit.opacity(0.75 * wordIntensity))
-                            .offset(x: wordSplit * 0.45)
-                    }
-                    Text(token.text)
-                        .font(.system(size: 31, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.32 + 0.68 * p))
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                GlitchTokenView(
+                    token: token,
+                    index: idx,
+                    time: time,
+                    timeMs: timeMs,
+                    lineIntensity: intensity,
+                    cyanSplit: Self.cyanSplit,
+                    redSplit: Self.redSplit
+                )
                 .layoutValue(
                     key: LyricFlowItem.self,
                     value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
@@ -836,6 +823,44 @@ private struct StageGlitchLine: View {
         let local = timeMs.truncatingRemainder(dividingBy: 2300.0) - triggerOffset
         guard local >= 0 && local <= duration else { return 0.0 }
         return (StageMath.signedRand(salt: 4, seed: seed) + 1.0) * 0.20 + 0.45
+    }
+}
+
+private struct GlitchTokenView: View {
+    let token: LyricToken
+    let index: Int
+    let time: TimeInterval
+    let timeMs: Double
+    let lineIntensity: Double
+    let cyanSplit: Color
+    let redSplit: Color
+
+    var body: some View {
+        let tokenStartMs: Double = token.start * 1000.0
+        let progress: Double = token.progress(at: time)
+        let wordFlash: Double = timeMs >= tokenStartMs ? max(0.0, 1.0 - (timeMs - tokenStartMs) / 260.0) : 0.0
+        let wordIntensity: Double = max(wordFlash, lineIntensity)
+        let wave: Double = sin(timeMs / 460.0 + Double(index)) * 0.5 + 0.5
+        let baseOffset: Double = 1.1 + 0.5 * wave
+        let wordSplit: CGFloat = CGFloat(5.0 * wordIntensity + baseOffset)
+        let splitShift: CGFloat = wordSplit * 0.45
+
+        ZStack {
+            if wordIntensity > 0.04 {
+                Text(token.text)
+                    .font(.system(size: 31, weight: .bold))
+                    .foregroundStyle(cyanSplit.opacity(0.75 * wordIntensity))
+                    .offset(x: -splitShift)
+                Text(token.text)
+                    .font(.system(size: 31, weight: .bold))
+                    .foregroundStyle(redSplit.opacity(0.75 * wordIntensity))
+                    .offset(x: splitShift)
+            }
+            Text(token.text)
+                .font(.system(size: 31, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.32 + 0.68 * progress))
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -1048,7 +1073,13 @@ private struct FlapTileView: View {
     let cjkPool: [String]
     let asciiPool: [String]
 
-    var body: some View {
+    private struct FlapState {
+        let displayGlyph: String
+        let foldAngle: Double
+        let isLit: Bool
+    }
+
+    private func computeState() -> FlapState {
         let j0 = lineStartMs - 160.0
         let relTime = timeMs - j0
         let startDelay = Double(glyph.index) * 24.0
@@ -1060,46 +1091,37 @@ private struct FlapTileView: View {
         let confirmStart = max(glyph.startMs - j0, cycleEnd)
         let pool = StageMath.isCJK(glyph.text) ? cjkPool : asciiPool
 
-        let displayGlyph: String
-        let foldAngle: Double
-        let isLit: Bool
-
         if relTime < startDelay {
-            displayGlyph = ""
-            foldAngle = 0
-            isLit = false
+            return FlapState(displayGlyph: "", foldAngle: 0, isLit: false)
         } else if relTime < cycleEnd {
             let local = relTime - startDelay
             let stepIdx = min(Int(local / flipDuration), steps - 1)
             let frac = local.truncatingRemainder(dividingBy: flipDuration) / flipDuration
+            let picked: String
             if stepIdx == steps - 1 && frac > 0.5 {
-                displayGlyph = glyph.text
+                picked = glyph.text
             } else {
                 let r = (StageMath.signedRand(salt: Int64(stepIdx + 10), seed: seed) + 1.0) * 0.5
                 let pick = min(max(Int(r * Double(pool.count)), 0), pool.count - 1)
-                displayGlyph = pool[pick]
+                picked = pool[pick]
             }
-            foldAngle = (frac - 0.5) * -90.0
-            isLit = false
+            return FlapState(displayGlyph: picked, foldAngle: (frac - 0.5) * -90.0, isLit: false)
         } else if relTime < confirmStart {
-            displayGlyph = glyph.text
-            foldAngle = 0
-            isLit = false
+            return FlapState(displayGlyph: glyph.text, foldAngle: 0, isLit: false)
         } else if relTime < confirmStart + flipDuration {
             let frac = (relTime - confirmStart) / flipDuration
-            displayGlyph = glyph.text
-            foldAngle = (frac - 0.5) * -90.0
-            isLit = frac > 0.5
+            return FlapState(displayGlyph: glyph.text, foldAngle: (frac - 0.5) * -90.0, isLit: frac > 0.5)
         } else {
-            displayGlyph = glyph.text
-            foldAngle = 0
-            isLit = true
+            return FlapState(displayGlyph: glyph.text, foldAngle: 0, isLit: true)
         }
+    }
 
+    var body: some View {
+        let state = computeState()
         let tileH: CGFloat = 35.0
-        let textAlpha: Double = isLit ? 1.0 : (displayGlyph.isEmpty ? 0.0 : 0.52)
+        let textAlpha: Double = state.isLit ? 1.0 : (state.displayGlyph.isEmpty ? 0.0 : 0.52)
 
-        Text(displayGlyph.isEmpty ? " " : displayGlyph)
+        Text(state.displayGlyph.isEmpty ? " " : state.displayGlyph)
             .font(.system(size: 25, weight: .bold, design: .rounded))
             .foregroundStyle(Color.white.opacity(textAlpha))
             .padding(.horizontal, 4)
@@ -1107,7 +1129,7 @@ private struct FlapTileView: View {
             .frame(height: tileH)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(isLit ? 0.14 : 0.08))
+                    .fill(Color.white.opacity(state.isLit ? 0.14 : 0.08))
                     .overlay {
                         Rectangle()
                             .fill(Color.black.opacity(0.55))
@@ -1115,10 +1137,10 @@ private struct FlapTileView: View {
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.white.opacity(isLit ? 0.24 : 0.13), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(state.isLit ? 0.24 : 0.13), lineWidth: 0.8)
                     }
             )
-            .rotation3DEffect(.degrees(foldAngle), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
+            .rotation3DEffect(.degrees(state.foldAngle), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
             .fixedSize(horizontal: true, vertical: false)
     }
 }
