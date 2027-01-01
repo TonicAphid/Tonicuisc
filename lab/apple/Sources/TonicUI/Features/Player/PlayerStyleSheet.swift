@@ -7,14 +7,14 @@ struct PlayerStyleSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(LyricsDisplayKeys.coverStyle) private var coverStyleRaw = PlayerCoverStyle.square.rawValue
-    @AppStorage(LyricsDisplayKeys.lyricStyle) private var lyricStyleRaw = LyricVisualStyle.dynamic.rawValue
+    @AppStorage(LyricsDisplayKeys.lyricStyle) private var lyricStyleRaw = LyricVisualStyle.classic.rawValue
 
     private var coverStyle: PlayerCoverStyle {
         PlayerCoverStyle(rawValue: coverStyleRaw) ?? .square
     }
 
     private var lyricStyle: LyricVisualStyle {
-        LyricVisualStyle(rawValue: lyricStyleRaw) ?? .dynamic
+        LyricVisualStyle(rawValue: lyricStyleRaw) ?? .classic
     }
 
     private let lyricColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)

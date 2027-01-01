@@ -397,7 +397,7 @@ private struct LyricsPane: View {
     @AppStorage(LyricsDisplayKeys.showRoman) private var showRoman = false
     @AppStorage(LyricsDisplayKeys.translationLanguage) private var translationLanguageRaw = LyricTranslationLanguage.simplified.rawValue
     @AppStorage(LyricsDisplayKeys.romanMode) private var romanModeRaw = LyricRomanMode.pinyin.rawValue
-    @AppStorage(LyricsDisplayKeys.lyricStyle) private var lyricStyleRaw = LyricVisualStyle.dynamic.rawValue
+    @AppStorage(LyricsDisplayKeys.lyricStyle) private var lyricStyleRaw = LyricVisualStyle.classic.rawValue
 
     private var translationLanguage: LyricTranslationLanguage {
         LyricTranslationLanguage(rawValue: translationLanguageRaw) ?? .simplified
@@ -408,7 +408,7 @@ private struct LyricsPane: View {
     }
 
     private var lyricStyle: LyricVisualStyle {
-        LyricVisualStyle(rawValue: lyricStyleRaw) ?? .dynamic
+        LyricVisualStyle(rawValue: lyricStyleRaw) ?? .classic
     }
 
     var body: some View {
@@ -428,21 +428,35 @@ private struct LyricsPane: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 case .ready:
-                    LyricsScroller(
-                        timeline: session.lyrics.timeline,
-                        player: session.player,
-                        isDraggingLyrics: $isLyricsDragging,
-                        isActivePage: isActivePage,
-                        // App 内默认忽略系统的「减弱动态效果」：波浪 / 扫光 / 模糊层次
-                        // 是这个 App 的核心观感，被系统一并关掉就像功能坏了。
-                        ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
-                        userOffset: session.lyricOffset(for: song.id),
-                        showTranslation: showTranslation,
-                        showRoman: showRoman,
-                        translationLanguage: translationLanguage,
-                        romanMode: romanMode,
-                        lyricStyle: lyricStyle
-                    )
+                    if lyricStyle == .classic {
+                        // 「普通」= 原版 Tonicuisc 完整 Apple Music 级联滚动与逐字扫光
+                        LyricsScroller(
+                            timeline: session.lyrics.timeline,
+                            player: session.player,
+                            isDraggingLyrics: $isLyricsDragging,
+                            isActivePage: isActivePage,
+                            ignoreSystemReduceMotion: session.preferences.ignoreSystemReduceMotion,
+                            userOffset: session.lyricOffset(for: song.id),
+                            showTranslation: showTranslation,
+                            showRoman: showRoman,
+                            translationLanguage: translationLanguage,
+                            romanMode: romanMode,
+                            lyricStyle: .dynamic
+                        )
+                    } else {
+                        // 其余 11 套走全新独立舞台动态渲染引擎
+                        StageLyricsView(
+                            timeline: session.lyrics.timeline,
+                            player: session.player,
+                            isActivePage: isActivePage,
+                            userOffset: session.lyricOffset(for: song.id),
+                            showTranslation: showTranslation,
+                            showRoman: showRoman,
+                            translationLanguage: translationLanguage,
+                            romanMode: romanMode,
+                            style: lyricStyle
+                        )
+                    }
                 }
             }
             .onChange(of: song.id) {

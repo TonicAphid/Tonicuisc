@@ -81,9 +81,9 @@ struct PlayerCoverView: View {
             }
             .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
 
-            // 右侧唱臂（播放落针、暂停抬离）
-            NeteaseTonearm(length: discSize * 0.54, isPlaying: isPlaying)
-                .offset(x: discSize * 0.43, y: -discSize * 0.22)
+            // 右侧弧形唱臂（支点位于黑胶外缘 2:30 方向，唱针精准落在黑色音槽区，绝不压封面）
+            NeteaseTonearm(discSize: discSize, isPlaying: isPlaying)
+                .offset(x: discSize * 0.44, y: -discSize * 0.14)
         }
         .scaleEffect(isActive ? 1.0 : 0.94)
         .animation(.spring(response: 0.48, dampingFraction: 0.76), value: isActive)
@@ -151,9 +151,9 @@ struct PlayerCoverView: View {
                 .rotationEffect(.degrees(angle))
             }
 
-            // 右上角细长金属唱臂
-            TurntableTonearm(length: size * 0.62, isPlaying: isPlaying)
-                .offset(x: size * 0.34, y: -size * 0.34)
+            // 右上角细长金属唱臂（唱针精准落在拉丝金属转盘区，不压中心封面）
+            TurntableTonearm(platterSize: platterSize, isPlaying: isPlaying)
+                .offset(x: size * 0.36, y: -size * 0.33)
 
             // 右下角状态指示灯
             Circle()
@@ -317,75 +317,106 @@ private struct TurntablePlatterCanvas: View {
     }
 }
 
-/// 网易云黑胶右侧弧形唱臂。
+/// 网易云黑胶右侧弧形唱臂（参考真实唱臂几何：支点位于唱片右缘，弧形顺着黑色音槽外圈自然落针）。
 private struct NeteaseTonearm: View {
-    let length: CGFloat
+    let discSize: CGFloat
     let isPlaying: Bool
 
     var body: some View {
-        ZStack(alignment: .top) {
-            // 支点金属圆盘
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Color(white: 0.38), Color(white: 0.14)],
-                        center: .center,
-                        startRadius: 2,
-                        endRadius: 20
-                    )
-                )
-                .frame(width: 34, height: 34)
-                .overlay {
-                    Circle().fill(Color.white.opacity(0.85)).frame(width: 12, height: 12)
-                }
-                .overlay {
-                    Circle().fill(Color.black.opacity(0.7)).frame(width: 4, height: 4)
-                }
+        let armLen = discSize * 0.44
 
-            // 尾部配重块
+        ZStack(alignment: .top) {
+            // 尾部配重块（位于支点正上方）
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [Color(white: 0.48), Color(white: 0.22)],
+                        colors: [Color(white: 0.48), Color(white: 0.20)],
                         startPoint: .leading,
                         endPoint: .trailing
                     )
                 )
                 .frame(width: 14, height: 18)
-                .offset(y: -22)
+                .offset(y: -26)
 
-            // 银色细杆 + 白色唱头
-            VStack(spacing: -2) {
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.90), Color(white: 0.52)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: 4.5, height: length * 0.72)
+            // 细颈连接配重与支点
+            Rectangle()
+                .fill(Color(white: 0.55))
+                .frame(width: 3, height: 10)
+                .offset(y: -10)
 
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color.white.opacity(0.92))
-                    .frame(width: 11, height: 26)
-                    .rotationEffect(.degrees(16))
-                    .offset(x: -5)
+            // 弯曲银色唱臂杆 + 白色锥形唱头（贴着黑色音槽外圈向内微弯）
+            Canvas { ctx, sz in
+                let start = CGPoint(x: sz.width * 0.5, y: 0)
+                let ctrl = CGPoint(x: sz.width * 0.5 + 8, y: sz.height * 0.56)
+                let end = CGPoint(x: sz.width * 0.5 - 10, y: sz.height - 20)
+
+                var rod = Path()
+                rod.move(to: start)
+                rod.addQuadCurve(to: end, control: ctrl)
+                ctx.stroke(
+                    rod,
+                    with: .linearGradient(
+                        Gradient(colors: [Color(white: 0.90), Color(white: 0.58)]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: sz.width, y: sz.height)
+                    ),
+                    style: StrokeStyle(lineWidth: 4.0, lineCap: .round)
+                )
+
+                // 白色锥形唱头壳 + 小挑杆
+                var head = Path()
+                head.move(to: CGPoint(x: end.x - 4, y: end.y - 2))
+                head.addLine(to: CGPoint(x: end.x + 5, y: end.y + 1))
+                head.addLine(to: CGPoint(x: end.x - 4, y: end.y + 20))
+                head.addLine(to: CGPoint(x: end.x - 10, y: end.y + 16))
+                head.closeSubpath()
+                ctx.fill(head, with: .color(Color.white.opacity(0.94)))
+
+                var finger = Path()
+                finger.move(to: CGPoint(x: end.x + 2, y: end.y + 10))
+                finger.addQuadCurve(
+                    to: CGPoint(x: end.x + 6, y: end.y + 21),
+                    control: CGPoint(x: end.x + 8, y: end.y + 14)
+                )
+                ctx.stroke(finger, with: .color(Color.white.opacity(0.85)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
             }
-            .offset(y: 16)
+            .frame(width: 44, height: armLen)
+            .offset(y: 12)
+
+            // 支点金属圆盘（盖在杆顶端）
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color(white: 0.34), Color(white: 0.12)],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 18
+                    )
+                )
+                .frame(width: 34, height: 34)
+                .overlay {
+                    Circle().fill(Color.white.opacity(0.86)).frame(width: 12, height: 12)
+                }
+                .overlay {
+                    Circle().fill(Color.black.opacity(0.75)).frame(width: 4, height: 4)
+                }
+                .offset(y: -4)
         }
         .shadow(color: .black.opacity(0.45), radius: 6, y: 4)
-        .rotationEffect(.degrees(isPlaying ? 14 : -14), anchor: .top)
+        // 播放时 0°（唱针稳稳压在黑色音槽区），暂停时 -24° 优雅抬离盘面
+        .rotationEffect(.degrees(isPlaying ? 0 : -24), anchor: UnitPoint(x: 0.5, y: 0.08))
         .animation(.spring(response: 0.55, dampingFraction: 0.78), value: isPlaying)
     }
 }
 
-/// 唱机式右上角直杆金属唱臂。
+/// 唱机式右上角金属唱臂（精准落在拉丝转盘环带，绝不越界压封面）。
 private struct TurntableTonearm: View {
-    let length: CGFloat
+    let platterSize: CGFloat
     let isPlaying: Bool
 
     var body: some View {
+        let armLen = platterSize * 0.72
+
         ZStack(alignment: .top) {
             // 顶部滚花配重
             RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -399,37 +430,40 @@ private struct TurntableTonearm: View {
                 .frame(width: 16, height: 14)
                 .offset(y: -18)
 
+            // 细长金属臂 + 弯折唱头
+            Canvas { ctx, sz in
+                let start = CGPoint(x: sz.width * 0.5, y: 0)
+                let bend = CGPoint(x: sz.width * 0.5 + 2, y: sz.height * 0.78)
+                let tip = CGPoint(x: sz.width * 0.5 - 14, y: sz.height - 14)
+
+                var rod = Path()
+                rod.move(to: start)
+                rod.addQuadCurve(to: tip, control: bend)
+                ctx.stroke(
+                    rod,
+                    with: .linearGradient(
+                        Gradient(colors: [Color(white: 0.96), Color(white: 0.56)]),
+                        startPoint: CGPoint(x: 0, y: 0),
+                        endPoint: CGPoint(x: sz.width, y: sz.height)
+                    ),
+                    style: StrokeStyle(lineWidth: 3.4, lineCap: .round)
+                )
+
+                let headRect = CGRect(x: tip.x - 6, y: tip.y - 2, width: 12, height: 18)
+                ctx.fill(Path(roundedRect: headRect, cornerRadius: 4), with: .color(Color.white.opacity(0.95)))
+            }
+            .frame(width: 48, height: armLen)
+            .offset(y: 10)
+
             // 轴承座
             Circle()
                 .fill(Color.white.opacity(0.92))
                 .frame(width: 24, height: 24)
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
-
-            // 细长金属臂 + 斜角唱头
-            VStack(spacing: -3) {
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.96), Color(white: 0.58)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: 3.5, height: length * 0.76)
-
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.white.opacity(0.95))
-                    .frame(width: 13, height: 22)
-                    .overlay {
-                        Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 1).frame(width: 5, height: 5)
-                    }
-                    .rotationEffect(.degrees(26))
-                    .offset(x: -7)
-            }
-            .offset(y: 12)
         }
         .shadow(color: .black.opacity(0.32), radius: 5, y: 3)
-        .rotationEffect(.degrees(isPlaying ? 18 : -4), anchor: .top)
+        // 播放时微摆到转盘金属环，暂停时回正贴右边缘停放
+        .rotationEffect(.degrees(isPlaying ? 10 : -8), anchor: UnitPoint(x: 0.5, y: 0.06))
         .animation(.spring(response: 0.55, dampingFraction: 0.78), value: isPlaying)
     }
 }
