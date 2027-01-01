@@ -418,8 +418,12 @@ private struct LyricsPane: View {
 
                 switch session.lyrics.state {
                 case .idle, .loading:
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if lyricStyle == .classic {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        StageLyricsLoadingView(style: lyricStyle)
+                    }
 
                 case .unavailable(let message):
                     Text(message)
