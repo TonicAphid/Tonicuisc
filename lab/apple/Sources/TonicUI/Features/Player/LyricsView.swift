@@ -859,7 +859,7 @@ struct LyricsScroller: View {
             guard !tops.isEmpty else { return }
             let cur = min(currentIndex ?? 0, tops.count - 1)
             let target = tops[cur]
-            let fromIndex = nearestRowIndex(to: motion.scrollPosition, tops: tops) ?? cur
+            let fromIndex = nearestRowIndex(to: motion.scrollPosition, tops: tops)
             withAnimation(.easeOut(duration: 0.25)) {
                 isBrowsing = false
             }

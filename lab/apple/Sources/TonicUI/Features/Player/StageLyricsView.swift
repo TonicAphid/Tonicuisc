@@ -297,19 +297,7 @@ private struct StageTypewriterLine: View {
         VStack(spacing: 14) {
             LyricFlowLayout(spaceWidth: 7, lineSpacing: 12, alignment: .center, layoutSignature: 300) {
                 ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
-                    let p = token.progress(at: time)
-                    let popT = min(max(p * 2.4, 0), 1)
-                    // 弹性放大过冲曲线（0.65 → 1.14 → 1.0）
-                    let bounceScale: CGFloat = popT <= 0.001
-                        ? 0.65
-                        : CGFloat(1.0 + 0.16 * sin(popT * .pi) - 0.35 * (1.0 - popT))
-                    let alpha = popT <= 0.001 ? 0.0 : min(1.0, popT * 1.4)
-
-                    Text(token.text)
-                        .font(.system(size: 27, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(alpha))
-                        .scaleEffect(bounceScale)
-                        .fixedSize(horizontal: true, vertical: false)
+                    TypewriterTokenView(text: token.text, progress: token.progress(at: time))
                         .layoutValue(
                             key: LyricFlowItem.self,
                             value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
@@ -339,6 +327,25 @@ private struct StageTypewriterLine: View {
             // 底部进度光条
             StageGlowProgressBar(progress: lineProgress, accent: .white)
         }
+    }
+}
+
+private struct TypewriterTokenView: View {
+    let text: String
+    let progress: Double
+
+    var body: some View {
+        let popT: Double = min(max(progress * 2.4, 0.0), 1.0)
+        let bounceDouble: Double = popT <= 0.001
+            ? 0.65
+            : (1.0 + 0.16 * sin(popT * Double.pi) - 0.35 * (1.0 - popT))
+        let alpha: Double = popT <= 0.001 ? 0.0 : min(1.0, popT * 1.4)
+
+        Text(text)
+            .font(.system(size: 27, weight: .bold))
+            .foregroundStyle(Color.white.opacity(alpha))
+            .scaleEffect(CGFloat(bounceDouble))
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -837,70 +844,78 @@ private struct StageReelLine: View {
     let time: TimeInterval
     let rowID: Int
 
+    var body: some View {
+        LyricFlowLayout(spaceWidth: 6, lineSpacing: 10, alignment: .center, layoutSignature: 1000) {
+            ForEach(Array(tokens.enumerated()), id: \.offset) { idx, token in
+                ReelTokenCell(text: token.text, progress: token.progress(at: time), idx: idx, rowID: rowID)
+                    .layoutValue(
+                        key: LyricFlowItem.self,
+                        value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
+                    )
+            }
+        }
+    }
+}
+
+private struct ReelTokenCell: View {
+    let text: String
+    let progress: Double
+    let idx: Int
+    let rowID: Int
+
     private static let reelSymbols: [String] = [
         "音", "律", "节", "拍", "光", "影", "风", "月", "星", "辰",
         "海", "浪", "云", "端", "梦", "境", "回", "声", "流", "年",
     ]
 
     var body: some View {
-        LyricFlowLayout(spaceWidth: 6, lineSpacing: 10, alignment: .center, layoutSignature: 1000) {
-            ForEach(Array(tokens.enumerated()), id: \.offset) { idx, token in
-                let p = token.progress(at: time)
-                let spinProgress = min(max(p * 1.45, 0), 1)
-                let settled = spinProgress >= 0.96
-                // 减速曲线（easeOutCubic）：起初飞速滚转，末尾平顺刹停在目标字上
-                let decel = 1.0 - pow(1.0 - spinProgress, 3)
-                let totalTurns = 5.0
-                let pos = decel * totalTurns
-                let frac = pos.truncatingRemainder(dividingBy: 1.0)
-                let stepIdx = Int(floor(pos))
+        let spinProgress: Double = min(max(progress * 1.45, 0.0), 1.0)
+        let settled: Bool = spinProgress >= 0.96
+        let decel: Double = 1.0 - pow(1.0 - spinProgress, 3.0)
+        let totalTurns: Double = 5.0
+        let pos: Double = decel * totalTurns
+        let frac: Double = pos.truncatingRemainder(dividingBy: 1.0)
+        let stepIdx: Int = Int(floor(pos))
+        let count: Int = Self.reelSymbols.count
 
-                let currentGlyph: String = settled
-                    ? token.text
-                    : Self.reelSymbols[abs(stepIdx &* 3 &+ idx &* 7 &+ rowID) % Self.reelSymbols.count]
-                let nextGlyph: String = (stepIdx + 1 >= Int(totalTurns))
-                    ? token.text
-                    : Self.reelSymbols[abs((stepIdx + 1) &* 3 &+ idx &* 7 &+ rowID) % Self.reelSymbols.count]
+        let curPick: Int = abs(stepIdx &* 3 &+ idx &* 7 &+ rowID) % count
+        let nextPick: Int = abs((stepIdx + 1) &* 3 &+ idx &* 7 &+ rowID) % count
+        let currentGlyph: String = settled ? text : Self.reelSymbols[curPick]
+        let nextGlyph: String = (stepIdx + 1 >= Int(totalTurns)) ? text : Self.reelSymbols[nextPick]
+        let cellH: CGFloat = 38
 
-                let cellH: CGFloat = 38
-                ZStack {
-                    if settled {
-                        Text(token.text)
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(Color.white)
-                    } else if p <= 0.01 {
-                        Text(token.text)
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.28))
-                    } else {
-                        Text(currentGlyph)
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.88))
-                            .offset(y: -CGFloat(frac) * cellH)
-                        Text(nextGlyph)
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.88))
-                            .offset(y: (1.0 - CGFloat(frac)) * cellH)
-                    }
-                }
-                .frame(minWidth: 26, height: cellH)
-                .padding(.horizontal, 4)
-                .clipped()
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.white.opacity(settled ? 0.24 : 0.12), lineWidth: 0.8)
-                        }
-                )
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutValue(
-                    key: LyricFlowItem.self,
-                    value: LyricFlowInfo(spaceAfter: token.spaceAfter, breakAfter: token.breakAfter)
-                )
+        ZStack {
+            if settled {
+                Text(text)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Color.white)
+            } else if progress <= 0.01 {
+                Text(text)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.28))
+            } else {
+                Text(currentGlyph)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .offset(y: -CGFloat(frac) * cellH)
+                Text(nextGlyph)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .offset(y: CGFloat(1.0 - frac) * cellH)
             }
         }
+        .frame(minWidth: 26, height: cellH)
+        .padding(.horizontal, 4)
+        .clipped()
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.white.opacity(0.07))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.white.opacity(settled ? 0.24 : 0.12), lineWidth: 0.8)
+                }
+        )
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
