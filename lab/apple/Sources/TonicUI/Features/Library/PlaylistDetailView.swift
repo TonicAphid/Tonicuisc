@@ -275,13 +275,13 @@ struct PlaylistDetailView: View {
     @ViewBuilder
     private var heroArtwork: some View {
         if let coverURL = heroCoverURL {
-            AsyncCover(url: coverURL, size: 224)
+            AsyncCover(url: coverURL, size: 210)
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
         } else {
-            let radius = TonicMetrics.coverRadius(for: 224)
+            let radius = TonicMetrics.coverRadius(for: 210)
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(TonicColor.elevatedSurface)
-                .frame(width: 224, height: 224)
+                .frame(width: 210, height: 210)
                 .overlay {
                     Image(systemName: "music.note.list")
                         .font(.system(size: 52, weight: .ultraLight))

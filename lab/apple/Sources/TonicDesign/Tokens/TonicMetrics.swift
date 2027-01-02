@@ -19,9 +19,9 @@ public enum TonicMetrics {
     public static let playerBarHeight: CGFloat = 60
     public static let maxContentWidth: CGFloat = 980
 
-    /// 专辑封面标准圆角：干练微弧，不再过度圆润。
+    /// 专辑封面标准圆角：延续平滑的 Apple 连续曲率比例（18%）。
     public static func coverRadius(for size: CGFloat) -> CGFloat {
-        min(max(size * 0.10, 5), 14)
+        size * 0.18
     }
 }
 

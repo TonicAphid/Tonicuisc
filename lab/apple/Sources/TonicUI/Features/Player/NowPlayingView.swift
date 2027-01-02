@@ -4,7 +4,7 @@ import TonicDesign
 
 /// 全屏播放页：极简沉浸杂志比例。
 ///
-/// - 放大封面画幅上限至 360pt，视觉重心更稳；
+/// - 封面克制留白（上限 316pt，沿用平滑 18% 连续圆角）；
 /// - 去掉底部分割线与工具栏式小文字标签，改用纯图标留白排布；
 /// - 完整保留 3 种封面样式与 12 套动态舞台歌词引擎。
 struct NowPlayingView: View {
@@ -128,7 +128,7 @@ struct NowPlayingView: View {
     }
 
     private func controls(_ song: Song, width: CGFloat) -> some View {
-        let artSize = min(max(width - 56, 160), 360)
+        let artSize = min(max(width - 80, 140), 316)
         let isActive = session.player.isPlaying || session.player.isPreparing
 
         return VStack(spacing: 0) {
@@ -142,13 +142,13 @@ struct NowPlayingView: View {
                 style: coverStyle
             )
 
-            Spacer(minLength: 28)
+            Spacer(minLength: 26)
 
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.name)
-                        .font(.system(size: 23, weight: .bold))
-                        .tracking(-0.4)
+                        .font(.system(size: 22, weight: .bold))
+                        .tracking(-0.3)
                         .foregroundStyle(TonicColor.inkPrimary)
                         .lineLimit(2)
                     Text(song.artistLine)
@@ -175,7 +175,7 @@ struct NowPlayingView: View {
                 .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
             }
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 18)
 
             progress
 
@@ -189,7 +189,7 @@ struct NowPlayingView: View {
 
             Spacer(minLength: 8)
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 30)
     }
 
     /// 极简底部四键：纯图标留白排布，去掉多余分割线与文字标签。

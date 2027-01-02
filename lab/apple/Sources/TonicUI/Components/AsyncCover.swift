@@ -4,7 +4,7 @@ import TonicDesign
 /// 专辑封面（标准正方形装帧）。
 ///
 /// 走 `CoverImages` 内存缓存：列表快速滚动复用时 0 帧闪烁；
-/// 采用干练的 10% 微弧圆角 + 0.5pt 发丝内边，防止暗色封面融入纯黑画布。
+/// 采用平滑的 18% 连续曲率圆角 + 0.5pt 发丝内边，防止暗色封面融入纯黑画布。
 struct AsyncCover: View {
     let url: URL?
     var size: CGFloat = TonicMetrics.coverSize
