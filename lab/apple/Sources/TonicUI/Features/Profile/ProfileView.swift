@@ -3,9 +3,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 「我的」：原生大标题 + 开放式个人身份区 + 听歌数据与热力图。
-///
-/// 「退出登录」已移入右上角「设置」底部，避免低频危险操作霸占个人主页视觉中心。
+/// 「我的」：极简身份栏 + 2×2 `TonicMetricTile` 统计矩阵 + 听歌热力图。
 struct ProfileView: View {
     @Environment(AppSession.self) private var session
     @Environment(\.scenePhase) private var scenePhase
@@ -28,13 +26,13 @@ struct ProfileView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: TonicMetrics.sectionSpacing) {
                 profileHeader
                 listeningSection
             }
             .padding(.horizontal, TonicMetrics.pagePadding)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
             .tonicReadableWidth()
         }
         .refreshable { await reload() }
@@ -81,21 +79,26 @@ struct ProfileView: View {
         }
     }
 
-    // MARK: - 开放式个人身份区
+    // MARK: - 身份栏
 
     private var profileHeader: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
                 avatar
 
                 VStack(alignment: .leading, spacing: 4) {
+                    Text(session.isAuthenticated ? "MEMBER" : "GUEST")
+                        .tonicEyebrowStyle(color: session.isAuthenticated ? TonicColor.accent : TonicColor.inkTertiary)
+
                     Text(displayName)
-                        .font(.title2.weight(.bold))
+                        .font(.system(size: 24, weight: .bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(TonicColor.inkPrimary)
                         .lineLimit(1)
 
                     Text(accountSubtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.caption)
+                        .foregroundStyle(TonicColor.inkSecondary)
                         .lineLimit(2)
                 }
 
@@ -104,6 +107,7 @@ struct ProfileView: View {
 
             if !session.isAuthenticated {
                 Button {
+                    TonicHaptics.tap()
                     session.deviceLogin.begin(deviceName: DeviceName.current)
                     showLogin = true
                 } label: {
@@ -119,26 +123,25 @@ struct ProfileView: View {
     private var avatar: some View {
         ZStack {
             Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [TonicColor.accent, TonicColor.accent.opacity(0.60)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                .fill(TonicColor.elevatedSurface)
+                .overlay {
+                    Circle().strokeBorder(
+                        session.isAuthenticated ? TonicColor.accent.opacity(0.45) : TonicColor.hairline,
+                        lineWidth: 1
                     )
-                )
+                }
 
             if session.isAuthenticated {
                 Text(avatarInitial)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(TonicColor.accent)
             } else {
-                Image(systemName: "person.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.white)
+                Image(systemName: "person")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(TonicColor.inkSecondary)
             }
         }
-        .frame(width: 72, height: 72)
-        .shadow(color: TonicColor.accent.opacity(0.24), radius: 12, y: 6)
+        .frame(width: 68, height: 68)
     }
 
     private var displayName: String {
@@ -163,58 +166,48 @@ struct ProfileView: View {
         return "配对设备后同步喜欢、歌单与听歌热力图"
     }
 
-    // MARK: - 听歌数据与热力图
+    // MARK: - 听歌足迹
 
     private var listeningSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("听歌足迹")
-                    .font(TonicFont.sectionTitle)
-
-                Spacer()
-
+            TonicSectionHeader(eyebrow: "ACTIVITY", title: "听歌足迹") {
                 if heatmapPhase == .loading {
                     ProgressView().controlSize(.small)
                 } else {
                     Text(heatmapSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.mono)
+                        .foregroundStyle(TonicColor.inkTertiary)
                 }
             }
 
             if !session.isAuthenticated {
                 HStack(spacing: 12) {
                     Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 18, weight: .light))
                         .foregroundStyle(TonicColor.accent)
                         .frame(width: 34, height: 34)
-                        .background(TonicColor.accentSoft, in: Circle())
 
                     Text("配对设备后，这里会记录你每天的听歌时长与连续收听天数。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.subtitle)
+                        .foregroundStyle(TonicColor.inkSecondary)
                     Spacer(minLength: 0)
                 }
-                .padding(16)
-                .background(
-                    TonicColor.surface,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
+                .tonicCard(padding: 16)
             } else if let heatmap {
                 statsGrid(heatmap)
 
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     ListeningHeatmapView(heatmap: heatmap)
                     Text("按账户汇总多端时长，播放中实时同步。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(TonicFont.caption)
+                        .foregroundStyle(TonicColor.inkTertiary)
                 }
                 .tonicCard()
             } else if case .failed(let message) = heatmapPhase {
                 HStack(spacing: 10) {
                     Text(message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.subtitle)
+                        .foregroundStyle(TonicColor.inkSecondary)
                         .lineLimit(2)
                     Spacer(minLength: 8)
                     Button("重试") {
@@ -226,13 +219,10 @@ struct ProfileView: View {
                 }
                 .tonicCard()
             } else {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(TonicColor.surface)
-                    .frame(height: 120)
-                    .overlay {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 110)
+                    .tonicCard()
             }
         }
     }
@@ -242,10 +232,10 @@ struct ProfileView: View {
             columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
             spacing: 10
         ) {
-            statTile(title: "累计听歌", value: durationText(heatmap.totalSeconds))
-            statTile(title: "今日已听", value: durationText(todaySeconds(heatmap)))
-            statTile(title: "连续收听", value: "\(heatmap.streakDays) 天")
-            statTile(title: "单日最高", value: durationText(heatmap.peakSeconds))
+            TonicMetricTile(label: "累计听歌", value: durationText(heatmap.totalSeconds))
+            TonicMetricTile(label: "今日已听", value: durationText(todaySeconds(heatmap)))
+            TonicMetricTile(label: "连续收听", value: "\(heatmap.streakDays) 天", accentValue: heatmap.streakDays > 0)
+            TonicMetricTile(label: "单日最高", value: durationText(heatmap.peakSeconds))
         }
     }
 
@@ -260,57 +250,14 @@ struct ProfileView: View {
         return heatmap.items.first { $0.date == key }?.seconds ?? 0
     }
 
-    private func statTile(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.title3.weight(.bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background {
-            ZStack(alignment: .bottom) {
-                Capsule()
-                    .fill(Color.white.opacity(0.10))
-                    .frame(height: 12)
-                    .padding(.horizontal, 18)
-                    .blur(radius: 12)
-                    .offset(y: 7)
-                    .allowsHitTesting(false)
-
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(TonicColor.surface)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.12), Color.white.opacity(0.03), Color.white.opacity(0.16)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 0.75
-                            )
-                    }
-            }
-        }
-    }
-
     private var heatmapSubtitle: String {
-        if !session.isAuthenticated {
-            return "未登录"
-        }
+        if !session.isAuthenticated { return "OFFLINE" }
         if let heatmap {
             let listenedDays = heatmap.items.filter { $0.seconds > 0 }.count
-            return "已记录 \(listenedDays) 天"
+            return "\(listenedDays) DAYS"
         }
-        if case .failed(_) = heatmapPhase {
-            return "加载失败"
-        }
-        return "同步中…"
+        if case .failed(_) = heatmapPhase { return "ERROR" }
+        return "SYNCING"
     }
 
     private func durationText(_ seconds: Int) -> String {
@@ -359,8 +306,6 @@ struct ProfileView: View {
             Log.ui.error("热力图加载失败：\(error.localizedDescription, privacy: .public)")
         }
     }
-
-    // MARK: - 实时刷新
 
     private func startHeatmapPolling() {
         guard pollTask == nil else { return }

@@ -7,14 +7,15 @@ import UIKit
 import AppKit
 #endif
 
-/// 一行歌曲。
+/// 极简编辑风歌曲行。
 ///
-/// 左侧主区域使用自定义按压反馈按钮（带轻微缩放与柔和底色高亮），
-/// 右侧提供红心喜欢与「…」快捷菜单（同步支持长按上下文菜单：下一首播放 / 加入队列 / 加入歌单 / 复制歌名）。
+/// 去掉生硬的整行粉色底框高亮：正在播放时仅通过「封面上的 60/120Hz FFT 音柱 + 琥珀金歌名」精准提示，
+/// 保持列表极高的呼吸感与视觉秩序。
 struct SongRow: View {
     @Environment(AppSession.self) private var session
 
     let song: Song
+    var indexNumber: Int? = nil
     var isCurrent: Bool = false
     var isPlaying: Bool = false
     var isLiked: Bool = false
@@ -28,15 +29,25 @@ struct SongRow: View {
         HStack(spacing: TonicMetrics.rowSpacing) {
             Button(action: onPlay) {
                 HStack(spacing: TonicMetrics.rowSpacing) {
+                    if let indexNumber {
+                        Text(String(format: "%02d", indexNumber))
+                            .font(TonicFont.mono)
+                            .monospacedDigit()
+                            .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkTertiary)
+                            .frame(width: 22, alignment: .trailing)
+                    }
+
                     if showsCover {
                         ZStack {
                             AsyncCover(url: song.coverURL, size: TonicMetrics.coverSize)
-                                .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 
                             if isCurrent {
-                                RoundedRectangle(cornerRadius: TonicMetrics.coverSize * 0.18, style: .continuous)
-                                    .fill(Color.black.opacity(0.45))
-                                    .frame(width: TonicMetrics.coverSize, height: TonicMetrics.coverSize)
+                                RoundedRectangle(
+                                    cornerRadius: TonicMetrics.coverRadius(for: TonicMetrics.coverSize),
+                                    style: .continuous
+                                )
+                                .fill(Color.black.opacity(0.52))
+                                .frame(width: TonicMetrics.coverSize, height: TonicMetrics.coverSize)
 
                                 PlayingBarsIndicator(isPlaying: isPlaying)
                             }
@@ -46,11 +57,11 @@ struct SongRow: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(song.name)
                             .font(TonicFont.trackTitle)
-                            .foregroundStyle(isCurrent ? TonicColor.accent : Color.primary)
+                            .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkPrimary)
                             .lineLimit(1)
                         Text(song.subtitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .font(TonicFont.subtitle)
+                            .foregroundStyle(TonicColor.inkSecondary)
                             .lineLimit(1)
                     }
 
@@ -58,9 +69,9 @@ struct SongRow: View {
 
                     if !song.duration.isEmpty {
                         Text(song.duration)
-                            .font(.caption)
+                            .font(TonicFont.mono)
                             .monospacedDigit()
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(TonicColor.inkTertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -72,11 +83,11 @@ struct SongRow: View {
                 onToggleLike()
             } label: {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isLiked ? TonicColor.like : Color.secondary.opacity(0.75))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(isLiked ? TonicColor.like : TonicColor.inkTertiary)
                     .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
                     .symbolEffect(.bounce, options: .speed(3.0), value: isLiked)
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 32)
                     .contentShape(Circle())
             }
             .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.78))
@@ -86,21 +97,15 @@ struct SongRow: View {
                 songMenuItems
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(TonicColor.inkTertiary)
                     .frame(width: 26, height: 32)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("更多操作")
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isCurrent ? TonicColor.accentSoft.opacity(0.55) : Color.clear)
-        )
-        .padding(.horizontal, -6)
+        .padding(.vertical, 7)
         .contextMenu {
             songMenuItems
         }
@@ -158,19 +163,16 @@ struct SongRow: View {
     }
 }
 
-/// 列表行按压反馈：轻触微缩 + 淡背景，手感像原生音乐 App。
 private struct SongRowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed ? 0.988 : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
             .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
-/// 封面上的六根动态音柱（仿系统控制中心纤细纺锤波形）：
-/// 原生 60/120Hz `Canvas` 矢量直绘 + 帧率无关阻尼插值，接入 `AudioPlayer` 的 `vDSP` FFT 六频段实时能量；
-/// 中间两根满行程、两侧按包络自然收窄，高反差起落，暂停时顺滑收缩成六颗居中细点。
+/// 封面上的六根动态音柱（保留原 60/120Hz `Canvas` + `vDSP` FFT 实时频谱内核）。
 private struct PlayingBarsIndicator: View {
     @Environment(AppSession.self) private var session
     let isPlaying: Bool
@@ -179,7 +181,6 @@ private struct PlayingBarsIndicator: View {
     @State private var settlingAfterPause = false
     @State private var settleTask: Task<Void, Never>?
 
-    /// 对称纺锤高度上限包络（中间两根主锚定底鼓与人声，两侧自然收拢但不压太死）
     private static let archEnvelope: [CGFloat] = [0.68, 0.88, 1.0, 1.0, 0.88, 0.68]
 
     var body: some View {
@@ -206,7 +207,7 @@ private struct PlayingBarsIndicator: View {
                     let rect = CGRect(x: x, y: midY - h * 0.5, width: barWidth, height: h)
                     ctx.fill(
                         Path(roundedRect: rect, cornerRadius: barWidth * 0.5),
-                        with: .color(.white)
+                        with: .color(TonicColor.accent)
                     )
                 }
             }
@@ -237,7 +238,6 @@ private struct PlayingBarsIndicator: View {
         if let (b0, b1, b2, b3, b4, b5) = session.player.currentAudioLevels() {
             return (CGFloat(b0), CGFloat(b1), CGFloat(b2), CGFloat(b3), CGFloat(b4), CGFloat(b5))
         }
-        // 刚起播尚未返回 PCM 的极短过渡期
         return (
             0.10 + 0.14 * CGFloat(0.5 + 0.5 * sin(t * 4.2)),
             0.14 + 0.22 * CGFloat(0.5 + 0.5 * sin(t * 5.1 + 0.8)),
@@ -249,8 +249,6 @@ private struct PlayingBarsIndicator: View {
     }
 }
 
-/// 60/120Hz 帧率无关阻尼插值器：抹平音频缓冲帧率与 120Hz 屏幕刷新率之间的拍频抖动，
-/// 快起脆落，暂停时顺滑回落成六颗细点后自动休眠（零后台耗电）。
 private final class BarsDisplayState {
     private var l0: CGFloat = 0
     private var l1: CGFloat = 0
@@ -277,7 +275,6 @@ private final class BarsDisplayState {
     }
 
     private func approach(_ current: CGFloat, _ target: CGFloat, dt: TimeInterval) -> CGFloat {
-        // 单层干脆响应（AudioSpectrumMeter 已去掉慢速平滑）：极快跟上鼓点，利落回落不拖泥带水
         let speed: Double = target > current ? 46.0 : 18.0
         let factor = CGFloat(1.0 - exp(-speed * dt))
         let next = current + (target - current) * factor

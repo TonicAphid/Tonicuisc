@@ -2,7 +2,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 离线已缓存歌曲列表：直接读取本机磁盘缓存，断网 / 飞机模式下也能随时点播。
+/// 离线已缓存歌曲列表。
 struct CachedSongsView: View {
     @Environment(AppSession.self) private var session
 
@@ -24,32 +24,39 @@ struct CachedSongsView: View {
                 List {
                     header
                         .listRowInsets(EdgeInsets(
-                            top: 8,
+                            top: 12,
                             leading: TonicMetrics.pagePadding,
-                            bottom: 12,
+                            bottom: 14,
                             trailing: TonicMetrics.pagePadding
                         ))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
 
-                    ForEach(songs) { song in
-                        SongRow(
-                            song: song,
-                            isCurrent: session.player.current?.id == song.id,
-                            isPlaying: session.player.isPlaying,
-                            isLiked: session.library.isLiked(song),
-                            onPlay: { session.player.play(song, in: songs) },
-                            onToggleLike: {
-                                Task { await session.library.toggle(.like, song: song) }
+                    ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                        VStack(spacing: 0) {
+                            SongRow(
+                                song: song,
+                                indexNumber: index + 1,
+                                isCurrent: session.player.current?.id == song.id,
+                                isPlaying: session.player.isPlaying,
+                                isLiked: session.library.isLiked(song),
+                                onPlay: { session.player.play(song, in: songs) },
+                                onToggleLike: {
+                                    Task { await session.library.toggle(.like, song: song) }
+                                }
+                            )
+                            if index < songs.count - 1 {
+                                TonicHairline(leadingInset: 94)
                             }
-                        )
+                        }
                         .listRowInsets(EdgeInsets(
-                            top: 2,
+                            top: 0,
                             leading: TonicMetrics.pagePadding,
-                            bottom: 2,
+                            bottom: 0,
                             trailing: TonicMetrics.pagePadding
                         ))
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 Task { await removeCached(song) }
@@ -76,22 +83,22 @@ struct CachedSongsView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text("\(songs.count) 首已离线")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                Text("OFFLINE LIBRARY · \(songs.count) TRACKS")
+                    .tonicEyebrowStyle(color: TonicColor.accent)
                 if totalBytes > 0 {
                     Text("·")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(TonicColor.inkTertiary)
                     Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.mono)
+                        .foregroundStyle(TonicColor.inkSecondary)
                 }
                 Spacer()
             }
 
-            TonicGlassGroup(spacing: 10) {
-                HStack(spacing: 10) {
+            TonicGlassGroup(spacing: 12) {
+                HStack(spacing: 12) {
                     Button {
+                        TonicHaptics.tap()
                         if let first = songs.first {
                             session.player.play(first, in: songs)
                         }
@@ -100,8 +107,10 @@ struct CachedSongsView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .tonicPrimaryButton()
+                    .controlSize(.large)
 
                     Button {
+                        TonicHaptics.tap()
                         let shuffled = songs.shuffled()
                         if let first = shuffled.first {
                             session.player.play(first, in: shuffled)
@@ -111,6 +120,7 @@ struct CachedSongsView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .tonicSecondaryButton()
+                    .controlSize(.large)
                 }
             }
         }

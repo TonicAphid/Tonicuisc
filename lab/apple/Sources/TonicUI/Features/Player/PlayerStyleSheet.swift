@@ -1,8 +1,7 @@
 import SwiftUI
 import TonicDesign
 
-/// 播放页右上角「…」更多面板：支持实时切换封面样式（方块 / 网易云黑胶 / 主题色唱机黑胶）
-/// 以及 12 套独立动态歌词样式（4×3 网格）。
+/// 播放页外观与样式面板：封面样式（3 种）+ 舞台歌词样式（12 套 4×3 网格）。
 struct PlayerStyleSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -22,79 +21,77 @@ struct PlayerStyleSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    // MARK: 封面样式
+                VStack(alignment: .leading, spacing: 26) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("封面样式")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Text("COVER STYLE")
+                            .tonicEyebrowStyle(color: TonicColor.accent)
 
                         HStack(spacing: 10) {
                             ForEach(PlayerCoverStyle.allCases) { item in
                                 let selected = item == coverStyle
                                 Button {
                                     TonicHaptics.tap()
-                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                    withAnimation(TonicMotion.snappy) {
                                         coverStyleRaw = item.rawValue
                                     }
                                 } label: {
                                     VStack(spacing: 8) {
                                         Image(systemName: item.symbol)
-                                            .font(.system(size: 22, weight: .semibold))
+                                            .font(.system(size: 20, weight: .medium))
                                         Text(item.title)
                                             .font(.caption.weight(.semibold))
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(selected ? Color.black : Color.white.opacity(0.88))
+                                    .foregroundStyle(selected ? TonicColor.accentForeground : TonicColor.inkPrimary)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 14)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(selected ? Color.white : Color.white.opacity(0.08))
-                                    )
+                                    .background {
+                                        RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous)
+                                            .fill(selected ? TonicColor.accent : TonicColor.surface)
+                                            .overlay {
+                                                if !selected {
+                                                    RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous)
+                                                        .strokeBorder(TonicColor.hairline, lineWidth: 0.5)
+                                                }
+                                            }
+                                    }
                                 }
                                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.94))
                             }
                         }
                     }
 
-                    // MARK: 歌词样式（4×3 网格）
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("歌词样式")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Text("LYRICS STAGE")
+                            .tonicEyebrowStyle(color: TonicColor.accent)
 
                         LazyVGrid(columns: lyricColumns, spacing: 10) {
                             ForEach(LyricVisualStyle.allCases) { style in
                                 let selected = style == lyricStyle
                                 Button {
                                     TonicHaptics.tap()
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                    withAnimation(TonicMotion.snappy) {
                                         lyricStyleRaw = style.rawValue
                                     }
                                 } label: {
                                     Text(style.title)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.88))
+                                        .foregroundStyle(selected ? TonicColor.accentForeground : TonicColor.inkPrimary)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 13)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(selected ? Color.white : Color.white.opacity(0.08))
-                                        )
+                                        .background {
+                                            RoundedRectangle(cornerRadius: TonicMetrics.smallRadius + 2, style: .continuous)
+                                                .fill(selected ? TonicColor.accent : TonicColor.elevatedSurface)
+                                        }
                                 }
                                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.93))
                             }
                         }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(Color.white.opacity(0.05))
-                        )
+                        .tonicCard(padding: 12)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.horizontal, TonicMetrics.pagePadding)
+                .padding(.top, 14)
                 .padding(.bottom, 28)
             }
             .background(TonicColor.canvas)

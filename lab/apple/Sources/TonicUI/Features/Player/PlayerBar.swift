@@ -2,8 +2,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 宽屏（iPad / macOS）底部悬浮胶囊播放条，适配液态玻璃。
-/// 没有在播的歌时返回空视图，`safeAreaInset` 就不会占位。
+/// 宽屏（iPad / macOS）底部悬浮播放条：干练方角封套 + 琥珀金进度细线 + 紧凑播控。
 struct PlayerBar: View {
     @Environment(AppSession.self) private var session
     @Environment(\.openNowPlaying) private var openNowPlaying
@@ -12,18 +11,18 @@ struct PlayerBar: View {
 
     var body: some View {
         if let song = session.player.current {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 HStack(spacing: 12) {
                     AsyncCover(url: song.coverURL, size: TonicMetrics.miniCoverSize)
-                        .clipShape(Circle())
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.name)
                             .font(.callout.weight(.semibold))
+                            .foregroundStyle(TonicColor.inkPrimary)
                             .lineLimit(1)
                         Text(song.singers)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(TonicFont.caption)
+                            .foregroundStyle(TonicColor.inkSecondary)
                             .lineLimit(1)
                     }
 
@@ -32,59 +31,59 @@ struct PlayerBar: View {
                 .contentShape(Rectangle())
                 .onTapGesture { openNowPlaying?() }
 
-                Button {
-                    TonicHaptics.tap()
-                    previousTapCount += 1
-                    session.player.previous()
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 14))
-                        .symbolEffect(.bounce, options: .speed(3.2), value: previousTapCount)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
-                .help("上一首")
-
-                Button {
-                    TonicHaptics.tap()
-                    session.player.togglePlayPause()
-                } label: {
-                    Group {
-                        if session.player.isPreparing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 16)
-                        }
+                HStack(spacing: 4) {
+                    Button {
+                        TonicHaptics.tap()
+                        previousTapCount += 1
+                        session.player.previous()
+                    } label: {
+                        TonicSkipGlyph(direction: .backward, size: 13, trigger: previousTapCount)
+                            .foregroundStyle(TonicColor.inkPrimary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
                     }
-                    .frame(width: 34, height: 34)
-                    .background(TonicColor.accentSoft, in: Circle())
-                    .foregroundStyle(TonicColor.accent)
-                    .contentShape(Circle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84))
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
+                    .help("上一首")
 
-                Button {
-                    TonicHaptics.tap()
-                    nextTapCount += 1
-                    session.player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 14))
-                        .symbolEffect(.bounce, options: .speed(3.2), value: nextTapCount)
-                        .frame(width: 30, height: 30)
+                    Button {
+                        TonicHaptics.tap()
+                        session.player.togglePlayPause()
+                    } label: {
+                        Group {
+                            if session.player.isPreparing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                TonicPlayPauseGlyph(isPlaying: session.player.isPlaying, size: 15, weight: .semibold)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(TonicColor.accent, in: Circle())
+                        .foregroundStyle(TonicColor.accentForeground)
                         .contentShape(Circle())
+                    }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+
+                    Button {
+                        TonicHaptics.tap()
+                        nextTapCount += 1
+                        session.player.next()
+                    } label: {
+                        TonicSkipGlyph(direction: .forward, size: 13, trigger: nextTapCount)
+                            .foregroundStyle(TonicColor.inkPrimary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
+                    .help("下一首")
                 }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.82, highlightCircle: true))
-                .help("下一首")
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(TonicColor.inkPrimary)
             .padding(.leading, 10)
             .padding(.trailing, 14)
-            .frame(height: 58)
+            .frame(height: TonicMetrics.playerBarHeight)
             .overlay(alignment: .bottom) {
                 progressLine
-                    .padding(.horizontal, 26)
+                    .padding(.horizontal, 22)
                     .padding(.bottom, 3)
             }
             .tonicGlass(in: Capsule(), interactive: true)
@@ -96,21 +95,20 @@ struct PlayerBar: View {
         }
     }
 
-    /// 内嵌在胶囊底缘的极细进度条：底槽、已缓冲、已播放。
     private var progressLine: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.primary.opacity(0.10))
+                    .fill(Color.white.opacity(0.10))
                 Capsule()
-                    .fill(Color.primary.opacity(0.24))
+                    .fill(Color.white.opacity(0.22))
                     .frame(width: max(width * session.player.bufferedProgress, 0))
                 Capsule()
-                    .fill(Color.primary.opacity(0.78))
+                    .fill(TonicColor.accent)
                     .frame(width: max(width * session.player.progress, 0))
             }
         }
-        .frame(height: 2.5)
+        .frame(height: 2)
     }
 }

@@ -28,6 +28,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(TonicColor.canvas)
+        .tint(TonicColor.accent)
         .playerBarInset()
         .navigationTitle("设置")
         .tonicInlineTitle()
@@ -48,8 +51,6 @@ struct SettingsView: View {
             await session.refreshCacheStats()
         }
     }
-
-    // MARK: - 缓存
 
     private var cacheSection: some View {
         Section {
@@ -79,7 +80,8 @@ struct SettingsView: View {
                 Text("已缓存")
                 Spacer()
                 Text(session.cacheStatsText)
-                    .foregroundStyle(.secondary)
+                    .font(TonicFont.mono)
+                    .foregroundStyle(TonicColor.inkSecondary)
             }
 
             Button("清除缓存", role: .destructive) {
@@ -92,8 +94,6 @@ struct SettingsView: View {
                 .font(.caption)
         }
     }
-
-    // MARK: - 服务器
 
     private var serverSection: some View {
         Section {
@@ -118,13 +118,14 @@ struct SettingsView: View {
                     .frame(width: 7, height: 7)
                 Text(statusText)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(TonicColor.inkSecondary)
                 Spacer()
                 Button("测试连接") {
                     Task { await session.refreshServerStatus() }
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(TonicColor.accent)
             }
         } header: {
             Text("服务器")
@@ -133,8 +134,6 @@ struct SettingsView: View {
                 .font(.caption)
         }
     }
-
-    // MARK: - 播放
 
     private var playbackSection: some View {
         Section {
@@ -165,8 +164,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 歌词
-
     private var lyricsSection: some View {
         Section {
             Picker("翻译", selection: $translationLanguageRaw) {
@@ -188,14 +185,12 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 设备
-
     private var devicesSection: some View {
         Section("设备") {
             if session.devices.isEmpty {
                 Text("没有其它设备")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(TonicColor.inkSecondary)
             } else {
                 ForEach(session.devices) { device in
                     HStack(spacing: 10) {
@@ -204,16 +199,11 @@ struct SettingsView: View {
                                 .font(.callout)
                             Text(deviceDetail(device))
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(TonicColor.inkSecondary)
                         }
                         Spacer()
                         if device.current {
-                            Text("本机")
-                                .font(.caption2)
-                                .foregroundStyle(TonicColor.accent)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(TonicColor.accentSoft, in: Capsule())
+                            TonicPillBadge("本机", highlighted: true)
                         } else {
                             Button("吊销", role: .destructive) {
                                 Task { await session.revoke(device) }
@@ -227,8 +217,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 关于
-
     private var aboutSection: some View {
         Section("关于") {
             LabeledContent("版本", value: "\(AppInfo.version) (\(AppInfo.build))")
@@ -236,8 +224,6 @@ struct SettingsView: View {
             LabeledContent("服务器", value: ServerAddress.display(session.api.baseURL))
         }
     }
-
-    // MARK: - 退出登录
 
     private var signOutSection: some View {
         Section {
@@ -249,8 +235,6 @@ struct SettingsView: View {
             }
         }
     }
-
-    // MARK: - 辅助
 
     private func applyAddress() {
         if session.applyServerAddress(addressDraft) {
@@ -275,7 +259,7 @@ struct SettingsView: View {
     private var statusColor: Color {
         switch session.serverStatus {
         case .online: return .green
-        case .checking: return .orange
+        case .checking: return TonicColor.accent
         case .unknown: return .gray
         case .offline: return .red
         }

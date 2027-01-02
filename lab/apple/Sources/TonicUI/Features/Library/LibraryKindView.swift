@@ -2,12 +2,11 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 单个列表的歌曲页：我喜欢 / 收藏 / 历史播放。
+/// 单个资料库列表页：我喜欢 / 收藏 / 历史播放。
 struct LibraryKindView: View {
     @Environment(AppSession.self) private var session
     let kind: LibraryKind
 
-    /// 未登录时跳去「我的」。
     var onRequestLogin: () -> Void = {}
 
     @State private var searchQuery = ""
@@ -104,9 +103,9 @@ struct LibraryKindView: View {
             if trimmedQuery.isEmpty {
                 actionHeader
                     .listRowInsets(EdgeInsets(
-                        top: 10,
+                        top: 12,
                         leading: TonicMetrics.pagePadding,
-                        bottom: 12,
+                        bottom: 14,
                         trailing: TonicMetrics.pagePadding
                     ))
                     .listRowBackground(Color.clear)
@@ -124,23 +123,30 @@ struct LibraryKindView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } else {
-                ForEach(displayedSongs) { song in
-                    SongRow(
-                        song: song,
-                        isCurrent: session.player.current?.id == song.id,
-                        isPlaying: session.player.isPlaying,
-                        isLiked: session.library.isLiked(song),
-                        onPlay: { session.player.play(song, in: songs) },
-                        onToggleLike: {
-                            Task { await session.library.toggle(.like, song: song) }
+                ForEach(Array(displayedSongs.enumerated()), id: \.element.id) { index, song in
+                    VStack(spacing: 0) {
+                        SongRow(
+                            song: song,
+                            indexNumber: trimmedQuery.isEmpty ? index + 1 : nil,
+                            isCurrent: session.player.current?.id == song.id,
+                            isPlaying: session.player.isPlaying,
+                            isLiked: session.library.isLiked(song),
+                            onPlay: { session.player.play(song, in: songs) },
+                            onToggleLike: {
+                                Task { await session.library.toggle(.like, song: song) }
+                            }
+                        )
+                        if index < displayedSongs.count - 1 {
+                            TonicHairline(leadingInset: trimmedQuery.isEmpty ? 94 : 60)
                         }
-                    )
+                    }
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     .listRowInsets(
                         EdgeInsets(
-                            top: 2,
+                            top: 0,
                             leading: TonicMetrics.pagePadding,
-                            bottom: 2,
+                            bottom: 0,
                             trailing: TonicMetrics.pagePadding
                         )
                     )
@@ -163,34 +169,37 @@ struct LibraryKindView: View {
     }
 
     private var actionHeader: some View {
-        TonicGlassGroup(spacing: 12) {
-            HStack(spacing: 12) {
-                Button {
-                    if let first = songs.first {
-                        session.player.play(first, in: songs)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                        Text("播放")
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                }
-                .tonicPrimaryButton()
-                .controlSize(.large)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("\(songs.count) TRACKS")
+                .tonicEyebrowStyle(color: TonicColor.inkTertiary)
 
-                Button {
-                    let shuffled = songs.shuffled()
-                    if let first = shuffled.first {
-                        session.player.play(first, in: shuffled)
+            TonicGlassGroup(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button {
+                        TonicHaptics.tap()
+                        if let first = songs.first {
+                            session.player.play(first, in: songs)
+                        }
+                    } label: {
+                        Label("播放", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
                     }
-                } label: {
-                    Label("随机播放", systemImage: "shuffle")
-                        .frame(maxWidth: .infinity)
+                    .tonicPrimaryButton()
+                    .controlSize(.large)
+
+                    Button {
+                        TonicHaptics.tap()
+                        let shuffled = songs.shuffled()
+                        if let first = shuffled.first {
+                            session.player.play(first, in: shuffled)
+                        }
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .tonicSecondaryButton()
+                    .controlSize(.large)
                 }
-                .tonicSecondaryButton()
-                .controlSize(.large)
             }
         }
     }

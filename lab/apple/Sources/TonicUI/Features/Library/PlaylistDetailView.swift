@@ -2,12 +2,11 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 歌单详情：居中大封面 + 封面氛围柔光 + 播放/随机双主按钮 + 歌曲列表。
+/// 歌单详情：克制的顶部封面氛围幕布 + 大画幅无边框方角封面 + 编号曲目列表。
 struct PlaylistDetailView: View {
     @Environment(AppSession.self) private var session
 
     let playlist: Playlist
-    /// 歌单里的歌变了（删除成功）时回调：外层用来自动刷新歌单列表的曲目数和封面。
     var onItemsChanged: () -> Void = {}
 
     @State private var detail: Playlist?
@@ -83,14 +82,13 @@ struct PlaylistDetailView: View {
                 TonicColor.canvas
                 if let coverURL = heroCoverURL {
                     ArtworkBackdrop(url: coverURL)
-                        .frame(height: 540)
-                        .opacity(0.32)
+                        .frame(height: 460)
+                        .opacity(0.24)
                         .mask(
                             LinearGradient(
                                 stops: [
                                     .init(color: .black, location: 0),
-                                    .init(color: .black.opacity(0.85), location: 0.45),
-                                    .init(color: .black.opacity(0.35), location: 0.78),
+                                    .init(color: .black.opacity(0.65), location: 0.45),
                                     .init(color: .clear, location: 1.0)
                                 ],
                                 startPoint: .top,
@@ -150,24 +148,31 @@ struct PlaylistDetailView: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             } else {
-                ForEach(displayedSongs) { song in
-                    SongRow(
-                        song: song,
-                        isCurrent: session.player.current?.id == song.id,
-                        isPlaying: session.player.isPlaying,
-                        isLiked: session.library.isLiked(song),
-                        onPlay: { session.player.play(song, in: songs) },
-                        onToggleLike: {
-                            Task { await session.library.toggle(.like, song: song) }
+                ForEach(Array(displayedSongs.enumerated()), id: \.element.id) { index, song in
+                    VStack(spacing: 0) {
+                        SongRow(
+                            song: song,
+                            indexNumber: trimmedQuery.isEmpty ? index + 1 : nil,
+                            isCurrent: session.player.current?.id == song.id,
+                            isPlaying: session.player.isPlaying,
+                            isLiked: session.library.isLiked(song),
+                            onPlay: { session.player.play(song, in: songs) },
+                            onToggleLike: {
+                                Task { await session.library.toggle(.like, song: song) }
+                            }
+                        )
+                        if index < displayedSongs.count - 1 {
+                            TonicHairline(leadingInset: trimmedQuery.isEmpty ? 94 : 60)
                         }
-                    )
+                    }
                     .listRowInsets(EdgeInsets(
-                        top: 2,
+                        top: 0,
                         leading: TonicMetrics.pagePadding,
-                        bottom: 2,
+                        bottom: 0,
                         trailing: TonicMetrics.pagePadding
                     ))
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task { await remove(song) }
@@ -205,66 +210,64 @@ struct PlaylistDetailView: View {
     }
 
     private var heroHeader: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 18) {
             heroArtwork
-                .padding(.top, 10)
+                .padding(.top, 12)
 
-                VStack(spacing: 6) {
-                    Text(playlist.displayName)
-                        .font(.title2.weight(.bold))
+            VStack(spacing: 6) {
+                Text("\((detail?.isPublic ?? playlist.isPublic) ? "PUBLIC PLAYLIST" : "PRIVATE PLAYLIST") · \(songs.count) TRACKS")
+                    .tonicEyebrowStyle(color: TonicColor.accent)
+
+                Text(playlist.displayName)
+                    .font(.system(size: 24, weight: .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(TonicColor.inkPrimary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                if let description = displayDescription(detail?.description) {
+                    Text(description)
+                        .font(TonicFont.subtitle)
+                        .foregroundStyle(TonicColor.inkSecondary)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
-
-                    Text("\(songs.count) 首歌曲 · \((detail?.isPublic ?? playlist.isPublic) ? "公开歌单" : "私密歌单")")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    if let description = displayDescription(detail?.description) {
-                        Text(description)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(3)
-                            .padding(.top, 2)
-                    }
+                        .lineLimit(3)
+                        .padding(.top, 2)
                 }
-                .padding(.horizontal, TonicMetrics.pagePadding)
+            }
+            .padding(.horizontal, TonicMetrics.pagePadding)
 
-                TonicGlassGroup(spacing: 12) {
-                    HStack(spacing: 12) {
-                        Button {
-                            if let first = songs.first {
-                                session.player.play(first, in: songs)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "play.fill")
-                                Text("播放")
-                            }
-                            .foregroundStyle(.white)
+            TonicGlassGroup(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button {
+                        TonicHaptics.tap()
+                        if let first = songs.first {
+                            session.player.play(first, in: songs)
+                        }
+                    } label: {
+                        Label("播放", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
-                        }
-                        .tonicPrimaryButton()
-                        .controlSize(.large)
-                        .disabled(songs.isEmpty)
-
-                        Button {
-                            let shuffled = songs.shuffled()
-                            if let first = shuffled.first {
-                                session.player.play(first, in: shuffled)
-                            }
-                        } label: {
-                            Label("随机播放", systemImage: "shuffle")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .tonicSecondaryButton()
-                        .controlSize(.large)
-                        .disabled(songs.isEmpty)
                     }
+                    .tonicPrimaryButton()
+                    .controlSize(.large)
+                    .disabled(songs.isEmpty)
+
+                    Button {
+                        TonicHaptics.tap()
+                        let shuffled = songs.shuffled()
+                        if let first = shuffled.first {
+                            session.player.play(first, in: shuffled)
+                        }
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .tonicSecondaryButton()
+                    .controlSize(.large)
+                    .disabled(songs.isEmpty)
                 }
-                .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.top, 2)
-                .padding(.bottom, 14)
+            }
+            .padding(.horizontal, TonicMetrics.pagePadding)
+            .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity)
     }
@@ -272,38 +275,22 @@ struct PlaylistDetailView: View {
     @ViewBuilder
     private var heroArtwork: some View {
         if let coverURL = heroCoverURL {
-            AsyncCover(url: coverURL, size: 210)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 210 * 0.18, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.20), Color.white.opacity(0.04), Color.white.opacity(0.24)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.8
-                        )
-                }
-                .background {
-                    ArtworkAmbientGlow(url: coverURL, blurRadius: 34, opacity: 0.62, yOffset: 16)
-                        .padding(.horizontal, 12)
-                }
+            AsyncCover(url: coverURL, size: 224)
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
         } else {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [TonicColor.accent, TonicColor.accent.opacity(0.55)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 210, height: 210)
+            let radius = TonicMetrics.coverRadius(for: 224)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(TonicColor.elevatedSurface)
+                .frame(width: 224, height: 224)
                 .overlay {
                     Image(systemName: "music.note.list")
-                        .font(.system(size: 56, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 52, weight: .ultraLight))
+                        .foregroundStyle(TonicColor.accent)
                 }
-                .shadow(color: TonicColor.accent.opacity(0.28), radius: 20, y: 10)
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(TonicColor.hairline, lineWidth: 0.5)
+                }
         }
     }
 
@@ -347,7 +334,6 @@ struct PlaylistDetailView: View {
         }
     }
 
-    /// 过滤服务端自动写入的「从 xxx 导入」来源文案，只保留用户自己写的歌单简介。
     private func displayDescription(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let keptLines = raw

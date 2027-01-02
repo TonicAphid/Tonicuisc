@@ -2,31 +2,28 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 全屏播放页，照着 Apple Music 的「正在播放」做。
+/// 全屏播放页：极简沉浸杂志比例。
 ///
-/// 左右两页：左控制、右歌词，横向翻页——所以这里没有「歌词」按钮。
+/// - 放大封面画幅上限至 360pt，视觉重心更稳；
+/// - 去掉底部分割线与工具栏式小文字标签，改用纯图标留白排布；
+/// - 完整保留 3 种封面样式与 12 套动态舞台歌词引擎。
 struct NowPlayingView: View {
     @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss
 
-    /// 播放列表（队列）弹层。
     @State private var showQueue = false
-    /// 右上角「…」外观与歌词样式设置弹层。
     @State private var showStyleSheet = false
     @AppStorage(LyricsDisplayKeys.coverStyle) private var coverStyleRaw = PlayerCoverStyle.square.rawValue
 
     private var coverStyle: PlayerCoverStyle {
         PlayerCoverStyle(rawValue: coverStyleRaw) ?? .square
     }
-    /// 手指正按在进度条上。拖进度条时要锁住横向翻页和下拉关闭，不然手稍微一斜页面就被带走了。
+
     @State private var isScrubbing = false
-    /// 手指正在竖向拖动歌词。配合歌词页原生 pan 手势，同时锁住横向翻页，防止斜滑时外层晃动。
     @State private var isLyricsDragging = false
-    /// 上一首 / 下一首点击计数，用于驱动方向轻推回弹动画。
     @State private var previousTapCount = 0
     @State private var nextTapCount = 0
 
-    /// 横向翻页现在停在哪一页。
     private enum Page: Hashable {
         case controls
         case lyrics
@@ -40,18 +37,14 @@ struct NowPlayingView: View {
                 pager(song)
             } else {
                 Text("未在播放")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(TonicFont.subtitle)
+                    .foregroundStyle(TonicColor.inkSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // 背景跟着封面走（和 Apple Music 一样）；浮在彩色背景上的字必须是白的，所以整页固定深色
         .background { ArtworkBackdrop(url: session.player.current?.coverURL) }
         .environment(\.colorScheme, .dark)
-        .frame(minWidth: 340, minHeight: 520)
-        // 歌词页上竖着滑是在翻歌词，不能同时把整个播放页下拉关掉：
-        // 歌词页内部已由原生 UIPanGestureRecognizer 拦截竖滑，这里同步兜底禁止手势关闭；
-        // 歌词页仍然可以用左上角的 ⌄ 关闭，或者翻回控制页再下滑。
+        .frame(minWidth: 340, minHeight: 540)
         .interactiveDismissDisabled(page == .lyrics || isScrubbing || isLyricsDragging)
         .sheet(isPresented: $showQueue) {
             QueueSheet()
@@ -60,8 +53,6 @@ struct NowPlayingView: View {
             PlayerStyleSheet()
         }
         .task(id: session.player.current?.id) {
-            // AppSession.onCurrentSongChanged 已全局自动加载歌词与预取下一首；
-            // 这里保留一次轻量调用作为打开播放页时的失败兜底重试。
             if let id = session.player.current?.id {
                 session.lyrics.load(songID: id)
             }
@@ -70,20 +61,18 @@ struct NowPlayingView: View {
 
     private var topBar: some View {
         ZStack {
-            // 居中下拉指示条：点按可直接收起播放页
             Button {
                 dismiss()
             } label: {
                 Capsule()
-                    .fill(Color.white.opacity(0.32))
-                    .frame(width: 38, height: 5)
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 36, height: 4.5)
                     .frame(width: 120, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
             .accessibilityLabel("关闭播放页")
 
-            // 右上角「…」更多按钮：切换封面样式（方块 / 网易云黑胶 / 主题色唱机）与 12 套歌词样式
             HStack {
                 Spacer()
                 Button {
@@ -91,8 +80,8 @@ struct NowPlayingView: View {
                     showStyleSheet = true
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.88))
                         .frame(width: 34, height: 34)
                         .tonicGlass(in: Circle(), interactive: true)
                         .contentShape(Circle())
@@ -100,14 +89,14 @@ struct NowPlayingView: View {
                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
                 .accessibilityLabel("外观与歌词样式")
             }
-            .padding(.trailing, 20)
+            .padding(.trailing, 22)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 
-    // MARK: - 左控制 / 右歌词
+    // MARK: - 左右双页（控制 / 歌词）
 
     private func pager(_ song: Song) -> some View {
         GeometryReader { proxy in
@@ -121,7 +110,7 @@ struct NowPlayingView: View {
                         isLyricsDragging: $isLyricsDragging,
                         isActivePage: page == .lyrics,
                         onReturnToControls: {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                            withAnimation(TonicMotion.smooth) {
                                 page = .controls
                             }
                         }
@@ -139,14 +128,12 @@ struct NowPlayingView: View {
     }
 
     private func controls(_ song: Song, width: CGFloat) -> some View {
-        let artSize = min(max(width - 76, 140), 320)
-        // 「准备中」也算在播：切歌时封面不要先缩一下再弹回来
+        let artSize = min(max(width - 56, 160), 360)
         let isActive = session.player.isPlaying || session.player.isPreparing
 
         return VStack(spacing: 0) {
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
 
-            // 支持方块 / 网易云黑胶 / 主题色唱机三种封面样式，实时切换
             PlayerCoverView(
                 url: song.coverURL,
                 size: artSize,
@@ -155,16 +142,18 @@ struct NowPlayingView: View {
                 style: coverStyle
             )
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 28)
 
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.name)
-                        .font(.system(size: 22, weight: .bold))
+                        .font(.system(size: 23, weight: .bold))
+                        .tracking(-0.4)
+                        .foregroundStyle(TonicColor.inkPrimary)
                         .lineLimit(2)
                     Text(song.artistLine)
-                        .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 16.5, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.68))
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,8 +164,8 @@ struct NowPlayingView: View {
                     Task { await session.library.toggle(.like, song: song) }
                 } label: {
                     Image(systemName: liked ? "heart.fill" : "heart")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(liked ? TonicColor.like : .white.opacity(0.75))
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(liked ? TonicColor.like : Color.white.opacity(0.70))
                         .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
                         .symbolEffect(.bounce, options: .speed(3.0), value: liked)
                         .frame(width: 42, height: 42)
@@ -186,84 +175,71 @@ struct NowPlayingView: View {
                 .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
             }
 
-            Spacer(minLength: 18)
+            Spacer(minLength: 20)
 
             progress
+
+            Spacer(minLength: 12)
+
             transport
+
+            Spacer(minLength: 16)
+
             bottomActions
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
         }
-        .padding(.horizontal, 30)
+        .padding(.horizontal, 28)
     }
 
-    /// 底部四键：播放模式、歌词、睡眠定时、播放列表。
+    /// 极简底部四键：纯图标留白排布，去掉多余分割线与文字标签。
     private var bottomActions: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(TonicColor.separator.opacity(0.3))
-                .frame(height: 0.5)
-                .padding(.top, 10)
-
-            HStack(spacing: 2) {
-                Button {
-                    TonicHaptics.tap()
-                    session.cyclePlaybackMode()
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: session.player.mode.symbol)
-                            .font(.system(size: 15, weight: .medium))
-                            .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
-                        Text(session.player.mode.title)
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .frame(maxWidth: .infinity, minHeight: 46)
+        HStack(spacing: 0) {
+            Button {
+                TonicHaptics.tap()
+                session.cyclePlaybackMode()
+            } label: {
+                Image(systemName: session.player.mode.symbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(session.player.mode == .sequential ? Color.white.opacity(0.60) : TonicColor.accent)
+                    .contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(2.8)))
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
-                .accessibilityHint("点按切换播放模式")
-                .animation(.snappy(duration: 0.2), value: session.player.mode)
-
-                Button {
-                    TonicHaptics.tap()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        page = .lyrics
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: "quote.bubble")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("歌词")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
-                .accessibilityHint("切换到动态歌词页")
-
-                sleepTimerMenu
-
-                Button {
-                    TonicHaptics.tap()
-                    showQueue = true
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("列表")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.90))
             }
-            .foregroundStyle(.secondary)
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(session.player.mode.title)
+            .accessibilityHint("点按切换播放模式")
+            .animation(.snappy(duration: 0.2), value: session.player.mode)
+
+            Button {
+                TonicHaptics.tap()
+                withAnimation(TonicMotion.smooth) {
+                    page = .lyrics
+                }
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.60))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel("歌词")
+
+            sleepTimerMenu
+
+            Button {
+                TonicHaptics.tap()
+                showQueue = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.60))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel("播放列表")
         }
     }
 
@@ -299,31 +275,32 @@ struct NowPlayingView: View {
                 }
             }
         } label: {
-            VStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Image(systemName: active ? "moon.zzz.fill" : "moon.zzz")
-                    .font(.system(size: 15, weight: .medium))
-                Text(sleepTimerLabel)
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 17, weight: .medium))
+                if let badge = sleepTimerBadge {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                }
             }
-            .foregroundStyle(active ? TonicColor.accent : Color.secondary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(active ? TonicColor.accent : Color.white.opacity(0.60))
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("睡眠定时")
     }
 
-    private var sleepTimerLabel: String {
+    private var sleepTimerBadge: String? {
         switch session.player.sleepTimer {
         case .off:
-            return "定时"
+            return nil
         case .endOfTrack:
-            return "本首后"
+            return "1首"
         case .until:
             let sec = session.player.sleepTimerRemainingSeconds ?? 0
             let mins = max((sec + 59) / 60, 1)
-            return "\(mins)分"
+            return "\(mins)m"
         }
     }
 
@@ -342,9 +319,9 @@ struct NowPlayingView: View {
                 previousTapCount += 1
                 session.player.previous()
             } label: {
-                TonicSkipGlyph(direction: .backward, size: 30, weight: .regular, trigger: previousTapCount)
+                TonicSkipGlyph(direction: .backward, size: 28, weight: .regular, trigger: previousTapCount)
                     .foregroundStyle(.white)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 58, height: 58)
                     .contentShape(Circle())
             }
             .accessibilityLabel("上一首")
@@ -373,19 +350,18 @@ struct NowPlayingView: View {
                 nextTapCount += 1
                 session.player.next()
             } label: {
-                TonicSkipGlyph(direction: .forward, size: 30, weight: .regular, trigger: nextTapCount)
+                TonicSkipGlyph(direction: .forward, size: 28, weight: .regular, trigger: nextTapCount)
                     .foregroundStyle(.white)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 58, height: 58)
                     .contentShape(Circle())
             }
             .accessibilityLabel("下一首")
         }
         .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
-        .padding(.vertical, 8)
     }
 }
 
-// MARK: - 歌词页
+// MARK: - 歌词页（完整保留原版级联与 11 套舞台引擎）
 
 private struct LyricsPane: View {
     @Environment(AppSession.self) private var session
@@ -427,13 +403,12 @@ private struct LyricsPane: View {
 
                 case .unavailable(let message):
                     Text(message)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .font(TonicFont.subtitle)
+                        .foregroundStyle(TonicColor.inkSecondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 case .ready:
                     if lyricStyle == .classic {
-                        // 「普通」= 原版 Tonicuisc 完整 Apple Music 级联滚动与逐字扫光
                         LyricsScroller(
                             timeline: session.lyrics.timeline,
                             player: session.player,
@@ -448,7 +423,6 @@ private struct LyricsPane: View {
                             lyricStyle: .dynamic
                         )
                     } else {
-                        // 其余 11 套走全新独立舞台动态渲染引擎
                         StageLyricsView(
                             timeline: session.lyrics.timeline,
                             player: session.player,
@@ -473,7 +447,7 @@ private struct LyricsPane: View {
                             if !showOffsetControl && session.lyrics.timeline.hasTranslation {
                                 Button {
                                     TonicHaptics.tap()
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    withAnimation(TonicMotion.snappy) {
                                         showTranslation.toggle()
                                     }
                                 } label: {
@@ -490,7 +464,7 @@ private struct LyricsPane: View {
                             if !showOffsetControl && (session.lyrics.timeline.hasRoman || romanMode == .traditional) {
                                 Button {
                                     TonicHaptics.tap()
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    withAnimation(TonicMotion.snappy) {
                                         showRoman.toggle()
                                     }
                                 } label: {
@@ -548,7 +522,7 @@ private struct LyricsPane: View {
                 } label: {
                     Text(formatOffset(offset))
                         .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(hasOffset ? .primary : .secondary)
+                        .foregroundStyle(hasOffset ? TonicColor.accent : TonicColor.inkSecondary)
                         .frame(minWidth: 52, minHeight: 36)
                         .contentShape(Rectangle())
                 }
@@ -569,7 +543,7 @@ private struct LyricsPane: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(TonicColor.inkSecondary)
                         .frame(width: 30, height: 36)
                         .contentShape(Rectangle())
                 }
@@ -592,6 +566,7 @@ private struct LyricsPane: View {
                             Text(formatOffset(offset))
                                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         }
+                        .foregroundStyle(TonicColor.accent)
                         .padding(.horizontal, 12)
                         .frame(height: 44)
                         .tonicGlass(in: Capsule(), interactive: true)
@@ -618,19 +593,18 @@ private struct LyricsPane: View {
         return String(format: "%+.2fs", offset)
     }
 
-    /// 小封面 + 歌名 / 歌手，左对齐。和 Apple Music 的歌词页一样：封面缩到左上角，歌词占满下面。
     private func header(_ song: Song) -> some View {
         HStack(spacing: 12) {
-            AsyncCover(url: song.coverURL, size: 48)
-                .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+            AsyncCover(url: song.coverURL, size: 46)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(TonicColor.inkPrimary)
                     .lineLimit(1)
                 Text(song.singers)
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Color.white.opacity(0.64))
                     .lineLimit(1)
             }
 
@@ -639,13 +613,12 @@ private struct LyricsPane: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture { onReturnToControls() }
-        .padding(.horizontal, 30)
+        .padding(.horizontal, 28)
         .padding(.top, 6)
-        .padding(.bottom, 4)
+        .padding(.bottom, 6)
     }
 }
 
-/// 歌词页「译」/「拼」独立徽章贴图：开启时为实心白底深色字（清晰高亮），关闭时为半透明描边框。
 private struct LyricBadgeGlyph: View {
     let character: String
     let active: Bool
@@ -654,13 +627,13 @@ private struct LyricBadgeGlyph: View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Text(character)
             .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(active ? Color.black.opacity(0.88) : Color.white.opacity(0.68))
+            .foregroundStyle(active ? TonicColor.accentForeground : Color.white.opacity(0.72))
             .frame(width: 22, height: 22)
             .background {
                 if active {
-                    shape.fill(Color.white.opacity(0.95))
+                    shape.fill(TonicColor.accent)
                 } else {
-                    shape.strokeBorder(Color.white.opacity(0.55), lineWidth: 1.4)
+                    shape.strokeBorder(Color.white.opacity(0.50), lineWidth: 1.2)
                 }
             }
             .animation(.snappy(duration: 0.16), value: active)
@@ -669,7 +642,6 @@ private struct LyricBadgeGlyph: View {
 
 // MARK: - 播放列表
 
-/// 队列里按实际播放顺序排（随机模式下就是打乱后的顺序），点一行直接跳过去。
 private struct QueueSheet: View {
     @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -683,14 +655,26 @@ private struct QueueSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(songs) { song in
-                row(song)
-                    .listRowBackground(Color.clear)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard session.player.current?.id != song.id else { return }
-                        session.player.play(song)
+            List(Array(songs.enumerated()), id: \.element.id) { index, song in
+                VStack(spacing: 0) {
+                    row(song, index: index + 1)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard session.player.current?.id != song.id else { return }
+                            session.player.play(song)
+                        }
+                    if index < songs.count - 1 {
+                        TonicHairline(leadingInset: 72)
                     }
+                }
+                .listRowInsets(EdgeInsets(
+                    top: 0,
+                    leading: TonicMetrics.pagePadding,
+                    bottom: 0,
+                    trailing: TonicMetrics.pagePadding
+                ))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -706,20 +690,26 @@ private struct QueueSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func row(_ song: Song) -> some View {
+    private func row(_ song: Song, index: Int) -> some View {
         let isCurrent = session.player.current?.id == song.id
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
+            Text(String(format: "%02d", index))
+                .font(TonicFont.mono)
+                .monospacedDigit()
+                .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkTertiary)
+                .frame(width: 20, alignment: .trailing)
+
             AsyncCover(url: song.coverURL, size: 40)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name)
-                    .font(.callout.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? TonicColor.accent : Color.primary)
+                    .font(TonicFont.trackTitle)
+                    .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkPrimary)
                     .lineLimit(1)
                 Text(song.singers)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(TonicFont.caption)
+                    .foregroundStyle(TonicColor.inkSecondary)
                     .lineLimit(1)
             }
 
@@ -731,6 +721,6 @@ private struct QueueSheet: View {
                     .foregroundStyle(TonicColor.accent)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 8)
     }
 }

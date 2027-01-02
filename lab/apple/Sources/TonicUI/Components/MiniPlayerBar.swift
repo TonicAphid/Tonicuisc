@@ -2,8 +2,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// iPhone 上的迷你播放器：悬浮在标签栏上方的液态玻璃胶囊（iOS 18–26.0 兜底形态；
-/// iOS 26.1+ 在 `AppShell` 中直接接入系统原生 `.tabViewBottomAccessory`，滚动时自动与底栏融合）。
+/// iPhone 迷你播放器：极简悬浮黑曜石/液态玻璃条，底缘内嵌琥珀金细进度线。
 struct MiniPlayerBar: View {
     @Environment(AppSession.self) private var session
 
@@ -21,21 +20,19 @@ struct MiniPlayerBar: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.86), value: session.player.current?.id)
+        .animation(TonicMotion.smooth, value: session.player.current?.id)
     }
 }
 
-/// 悬浮迷你播放器：
-/// - iOS 26.0：液态玻璃胶囊；
-/// - iOS 18–25：贴合系统圆角矩形底栏的 Apple Music 风格深色磨砂悬浮条。
 private struct MiniPlayerCapsule: View {
+    @Environment(AppSession.self) private var session
     @Environment(\.openNowPlaying) private var openNowPlaying
     let song: Song
     let isLegacySurface: Bool
 
     var body: some View {
         if isLegacySurface {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: TonicMetrics.cornerRadius, style: .continuous)
             MiniPlayerRowContent(
                 song: song,
                 compact: false,
@@ -45,23 +42,12 @@ private struct MiniPlayerCapsule: View {
             .padding(.leading, 10)
             .padding(.trailing, 8)
             .frame(height: 56)
-            .background {
-                ZStack {
-                    shape.fill(.regularMaterial)
-                    shape.fill(Color(white: 0.12).opacity(0.42))
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.16), Color.white.opacity(0.05)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
-                }
-                .shadow(color: Color.black.opacity(0.38), radius: 14, y: 6)
+            .overlay(alignment: .bottom) {
+                miniProgressLine
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 2)
             }
+            .tonicAcrylic(in: shape)
             .contentShape(shape)
         } else {
             MiniPlayerRowContent(
@@ -77,14 +63,22 @@ private struct MiniPlayerCapsule: View {
             .contentShape(Capsule())
         }
     }
+
+    private var miniProgressLine: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(TonicColor.accent)
+                    .frame(width: max(width * session.player.progress, 0))
+            }
+        }
+        .frame(height: 2)
+    }
 }
 
 #if !os(macOS) && compiler(>=6.2)
-/// iOS 26.1+ 原生 `TabView.tabViewBottomAccessory` 内容。
-///
-/// 系统会自动把它包进与底栏同源的液态玻璃胶囊；页面下滚标签栏收起时，
-/// 通过 `tabViewBottomAccessoryPlacement` 自动切到 `.inline` 紧凑布局并排贴合在底栏旁，
-/// 同时保留上一首 / 播放暂停 / 下一首完整控键。
 @available(iOS 26.0, *)
 struct TabMiniPlayerAccessory: View {
     @Environment(AppSession.self) private var session
@@ -106,8 +100,6 @@ struct TabMiniPlayerAccessory: View {
 }
 #endif
 
-/// 迷你播放器内部行布局：保留封面 + 歌名 + 上一首 / 播放暂停 / 下一首完整三键，
-/// 统一使用控制中心同款 Q 弹形变与方向轻推手感。
 private struct MiniPlayerRowContent: View {
     @Environment(AppSession.self) private var session
     let song: Song
@@ -119,25 +111,23 @@ private struct MiniPlayerRowContent: View {
 
     var body: some View {
         HStack(spacing: compact ? 6 : 10) {
-            // 仅左侧信息区响应打开播放页，彻底消除与右侧播控按钮的手势竞争与延迟
             HStack(spacing: compact ? 6 : 10) {
                 if squareCover {
-                    AsyncCover(url: song.coverURL, size: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.28), radius: 4, y: 2)
+                    AsyncCover(url: song.coverURL, size: 38)
                 } else {
-                    AsyncCover(url: song.coverURL, size: compact ? 28 : 36)
+                    AsyncCover(url: song.coverURL, size: compact ? 28 : 36, showsHairline: false)
                         .clipShape(Circle())
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(song.name)
                         .font(.system(size: compact ? 13 : 14, weight: .semibold))
+                        .foregroundStyle(TonicColor.inkPrimary)
                         .lineLimit(1)
                     if !compact {
                         Text(song.singers)
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(TonicColor.inkSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -155,12 +145,12 @@ private struct MiniPlayerRowContent: View {
                     } label: {
                         TonicSkipGlyph(
                             direction: .backward,
-                            size: compact ? 13 : 15,
+                            size: compact ? 12 : 14,
                             weight: .regular,
                             trigger: previousTapCount
                         )
-                        .foregroundStyle(.primary)
-                        .frame(width: compact ? 28 : 34, height: 34)
+                        .foregroundStyle(TonicColor.inkPrimary)
+                        .frame(width: compact ? 28 : 32, height: 32)
                         .contentShape(Circle())
                     }
                     .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
@@ -177,13 +167,13 @@ private struct MiniPlayerRowContent: View {
                             } else {
                                 TonicPlayPauseGlyph(
                                     isPlaying: session.player.isPlaying,
-                                    size: compact ? 16 : 19,
+                                    size: compact ? 15 : 18,
                                     weight: .regular
                                 )
                             }
                         }
-                        .foregroundStyle(.primary)
-                        .frame(width: compact ? 30 : 36, height: 36)
+                        .foregroundStyle(TonicColor.inkPrimary)
+                        .frame(width: compact ? 30 : 34, height: 34)
                         .contentShape(Circle())
                     }
                     .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
@@ -196,12 +186,12 @@ private struct MiniPlayerRowContent: View {
                     } label: {
                         TonicSkipGlyph(
                             direction: .forward,
-                            size: compact ? 13 : 15,
+                            size: compact ? 12 : 14,
                             weight: .regular,
                             trigger: nextTapCount
                         )
-                        .foregroundStyle(.primary)
-                        .frame(width: compact ? 28 : 34, height: 34)
+                        .foregroundStyle(TonicColor.inkPrimary)
+                        .frame(width: compact ? 28 : 32, height: 32)
                         .contentShape(Circle())
                     }
                     .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.84, highlightCircle: true))
@@ -210,6 +200,6 @@ private struct MiniPlayerRowContent: View {
                 }
             }
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(TonicColor.inkPrimary)
     }
 }

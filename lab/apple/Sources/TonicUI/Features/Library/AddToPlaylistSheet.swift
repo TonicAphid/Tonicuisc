@@ -2,7 +2,7 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 选择一个歌单并把指定歌曲加入其中。
+/// 选择歌单并将歌曲加入其中。
 struct AddToPlaylistSheet: View {
     @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -42,35 +42,49 @@ struct AddToPlaylistSheet: View {
                         message: "先去「列表」页点右上角「+」新建一个歌单吧。"
                     )
                 } else {
-                    List(playlists) { playlist in
-                        Button {
-                            Task { await add(to: playlist) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                AsyncCover(url: playlist.coverURL, size: 46)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(playlist.displayName)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text("\(playlist.count) 首歌曲")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    List(Array(playlists.enumerated()), id: \.element.id) { index, playlist in
+                        VStack(spacing: 0) {
+                            Button {
+                                Task { await add(to: playlist) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AsyncCover(url: playlist.coverURL, size: 46)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.displayName)
+                                            .font(TonicFont.trackTitle)
+                                            .foregroundStyle(TonicColor.inkPrimary)
+                                            .lineLimit(1)
+                                        Text("\(playlist.count) 首歌曲")
+                                            .font(TonicFont.caption)
+                                            .foregroundStyle(TonicColor.inkSecondary)
+                                    }
+                                    Spacer()
+                                    if busyID == playlist.id {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "plus.circle")
+                                            .font(.system(size: 18, weight: .light))
+                                            .foregroundStyle(TonicColor.accent)
+                                    }
                                 }
-                                Spacer()
-                                if busyID == playlist.id {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "plus.circle")
-                                        .foregroundStyle(TonicColor.accent)
-                                }
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .disabled(busyID != nil)
+
+                            if index < playlists.count - 1 {
+                                TonicHairline(leadingInset: 58)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .disabled(busyID != nil)
+                        .listRowInsets(EdgeInsets(
+                            top: 0,
+                            leading: TonicMetrics.pagePadding,
+                            bottom: 0,
+                            trailing: TonicMetrics.pagePadding
+                        ))
                         .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)

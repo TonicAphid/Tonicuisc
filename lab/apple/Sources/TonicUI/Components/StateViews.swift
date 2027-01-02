@@ -1,7 +1,7 @@
 import SwiftUI
 import TonicDesign
 
-/// 空状态 / 错误状态的统一外观。
+/// 极简编辑风空态 / 错误态提示。
 struct StateHintView: View {
     let symbol: String
     let title: String
@@ -10,22 +10,24 @@ struct StateHintView: View {
     var action: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 32, weight: .ultraLight))
+                .foregroundStyle(TonicColor.inkTertiary)
                 .padding(.bottom, 2)
 
             Text(title)
                 .font(TonicFont.sectionTitle)
+                .tracking(-0.2)
+                .foregroundStyle(TonicColor.inkPrimary)
                 .multilineTextAlignment(.center)
 
             if let message, !message.isEmpty {
                 Text(message)
-                    .font(TonicFont.caption)
-                    .foregroundStyle(.secondary)
+                    .font(TonicFont.subtitle)
+                    .foregroundStyle(TonicColor.inkSecondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
+                    .frame(maxWidth: 340)
             }
 
             if let actionTitle, let action {
@@ -39,26 +41,30 @@ struct StateHintView: View {
     }
 }
 
-/// 首屏加载：三条骨架，比一个居中的 spinner 更像「马上就有内容」。
+/// 极简骨架占位行。
 struct LoadingRowsView: View {
-    var count = 3
+    var count = 5
 
     var body: some View {
         VStack(spacing: 14) {
-            ForEach(0..<count, id: \.self) { _ in
+            ForEach(0..<count, id: \.self) { index in
                 HStack(spacing: TonicMetrics.rowSpacing) {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(TonicColor.subtleSurface)
-                        .frame(width: TonicMetrics.coverSize, height: TonicMetrics.coverSize)
-                    VStack(alignment: .leading, spacing: 6) {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(TonicColor.subtleSurface)
+                    RoundedRectangle(
+                        cornerRadius: TonicMetrics.coverRadius(for: TonicMetrics.coverSize),
+                        style: .continuous
+                    )
+                    .fill(TonicColor.surface)
+                    .frame(width: TonicMetrics.coverSize, height: TonicMetrics.coverSize)
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(TonicColor.surface)
                             .frame(height: 11)
-                            .frame(maxWidth: 220)
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(TonicColor.subtleSurface)
+                            .frame(maxWidth: index.isMultiple(of: 2) ? 210 : 170)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(TonicColor.surface.opacity(0.75))
                             .frame(height: 9)
-                            .frame(maxWidth: 140)
+                            .frame(maxWidth: 120)
                     }
                     Spacer()
                 }

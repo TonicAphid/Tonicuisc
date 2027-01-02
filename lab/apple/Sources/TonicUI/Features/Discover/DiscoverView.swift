@@ -2,12 +2,13 @@ import SwiftUI
 import TonicCore
 import TonicDesign
 
-/// 「推荐」主页：Apple Music 风格封面视觉优先布局。
+/// 「推荐」主页：极简编辑杂志感排版。
 ///
-/// 1. 顶部原生大标题 + 右上角搜索；
-/// 2. 「今日精选」大画幅封面混音卡（封面模糊氛围底 + 播放全部 / 随机播放双胶囊）；
-/// 3. 横向大封面「快速选歌」画廊，把专辑封面真正展示出来；
-/// 4. 下方完整 30 首推荐曲目列表 + 换一批。
+/// 视觉节奏：
+/// 1. 满幅大画幅「今日精选」杂志头图卡（封面绝对主角位）；
+/// 2. 2×3 紧凑双列「快速开听」网格（打破单一横滑疲劳）；
+/// 3. 私人「每日漫游 / 最近常听」磁吸横向大封面画廊；
+/// 4. 带编号的编辑精选曲目表「全部推荐」。
 struct DiscoverView: View {
     @Environment(AppSession.self) private var session
     var showsSearchToolbar: Bool = true
@@ -26,11 +27,11 @@ struct DiscoverView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: TonicMetrics.sectionSpacing) {
                 content
             }
             .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.bottom, 28)
             .tonicReadableWidth()
         }
         .refreshable { await load() }
@@ -68,7 +69,7 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - 主内容状态
+    // MARK: - 状态分发
 
     @ViewBuilder
     private var content: some View {
@@ -106,52 +107,170 @@ struct DiscoverView: View {
     @ViewBuilder
     private var populatedContent: some View {
         if let lead = songs.first {
-            featuredHeroCard(lead: lead)
+            featuredHero(lead: lead)
+                .padding(.horizontal, TonicMetrics.pagePadding)
+        }
+
+        if songs.count >= 4 {
+            quickPickGrid
                 .padding(.horizontal, TonicMetrics.pagePadding)
         }
 
         if let daily = personal?.daily, !daily.isEmpty {
-            personalShelf(
+            editorialShelf(
+                eyebrow: personal?.date.isEmpty == false ? "\(personal?.date ?? "") EDITION" : "DAILY ROTATION",
                 title: "每日漫游",
-                subtitle: personal?.date.isEmpty == false ? "\(personal?.date ?? "") 专属" : "为你定制",
                 songs: daily
             )
         }
 
         if let frequent = personal?.frequent, !frequent.isEmpty {
-            personalShelf(
+            editorialShelf(
+                eyebrow: "HEAVY ROTATION",
                 title: "最近常听",
-                subtitle: "按你的收听时长排序",
                 songs: frequent
             )
-        }
-
-        if songs.count >= 4 {
-            quickPickShelf
         }
 
         allTracksSection
             .padding(.horizontal, TonicMetrics.pagePadding)
     }
 
-    // MARK: - 私人「每日漫游 / 最近常听」横向画廊
+    // MARK: - 1. 满幅杂志头图
 
-    private func personalShelf(title: String, subtitle: String, songs list: [Song]) -> some View {
+    private func featuredHero(lead: Song) -> some View {
+        TonicEditorialHero(
+            eyebrow: "FEATURED MIX · \(songs.count) TRACKS",
+            title: "今日精选",
+            subtitle: "收录《\(lead.name)》· \(lead.singers)",
+            minHeight: 310
+        ) {
+            AsyncFullBleedCover(url: lead.coverURL)
+        } actions: {
+            TonicGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        TonicHaptics.tap()
+                        session.player.play(lead, in: songs)
+                    } label: {
+                        Label("立即播放", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .tonicPrimaryButton()
+
+                    Button {
+                        TonicHaptics.tap()
+                        let shuffled = songs.shuffled()
+                        if let first = shuffled.first {
+                            session.player.play(first, in: shuffled)
+                        }
+                    } label: {
+                        Label("随机", systemImage: "shuffle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .tonicSecondaryButton()
+
+                    Button {
+                        TonicHaptics.tap()
+                        Task { await load() }
+                    } label: {
+                        Group {
+                            if phase == .loading {
+                                ProgressView()
+                                    .tint(TonicColor.inkPrimary)
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(TonicColor.inkPrimary)
+                            }
+                        }
+                        .frame(width: 42, height: 42)
+                        .tonicGlass(in: Circle(), interactive: true)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.88))
+                    .disabled(phase == .loading)
+                    .accessibilityLabel("换一批")
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. 紧凑双列快速开听
+
+    private var quickPickGrid: some View {
+        let picks = Array(songs.dropFirst().prefix(6))
+        return VStack(alignment: .leading, spacing: 14) {
+            TonicSectionHeader(
+                eyebrow: "JUMP BACK IN",
+                title: "快速开听"
+            )
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                ForEach(picks) { song in
+                    let isCurrent = session.player.current?.id == song.id
+                    Button {
+                        TonicHaptics.tap()
+                        if isCurrent {
+                            session.player.togglePlayPause()
+                        } else {
+                            session.player.play(song, in: songs)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            AsyncCover(url: song.coverURL, size: 48, showsHairline: false)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(song.name)
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkPrimary)
+                                    .lineLimit(1)
+                                Text(song.singers)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(TonicColor.inkSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, 8)
+                        }
+                        .background {
+                            RoundedRectangle(cornerRadius: TonicMetrics.smallRadius + 2, style: .continuous)
+                                .fill(isCurrent ? TonicColor.elevatedSurface : TonicColor.surface)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: TonicMetrics.smallRadius + 2, style: .continuous)
+                                        .strokeBorder(
+                                            isCurrent ? TonicColor.accent.opacity(0.35) : TonicColor.hairline,
+                                            lineWidth: 0.5
+                                        )
+                                }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: TonicMetrics.smallRadius + 2, style: .continuous))
+                    }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. 磁吸横向大封面画廊
+
+    private func editorialShelf(eyebrow: String, title: String, songs list: [Song]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title)
-                    .font(TonicFont.sectionTitle)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
+            TonicSectionHeader(eyebrow: eyebrow, title: title) {
                 Button {
                     TonicHaptics.tap()
                     if let first = list.first {
                         session.player.play(first, in: list)
                     }
                 } label: {
-                    Label("播放", systemImage: "play.fill")
+                    Text("全部播放")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(TonicColor.accent)
                 }
@@ -159,246 +278,72 @@ struct DiscoverView: View {
             }
             .padding(.horizontal, TonicMetrics.pagePadding)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(list.prefix(12))) { song in
-                        let isCurrent = session.player.current?.id == song.id
-                        Button {
-                            if isCurrent {
-                                session.player.togglePlayPause()
-                            } else {
-                                session.player.play(song, in: list)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                ZStack(alignment: .bottomTrailing) {
-                                    AsyncCover(url: song.coverURL, size: 132)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 132 * 0.18, style: .continuous)
-                                                .strokeBorder(
-                                                    LinearGradient(
-                                                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.03), Color.white.opacity(0.16)],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                    ),
-                                                    lineWidth: 0.6
-                                                )
-                                        }
-                                        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 4)
+            TonicHorizontalShelf(spacing: 14) {
+                ForEach(Array(list.prefix(12))) { song in
+                    let isCurrent = session.player.current?.id == song.id
+                    Button {
+                        TonicHaptics.tap()
+                        if isCurrent {
+                            session.player.togglePlayPause()
+                        } else {
+                            session.player.play(song, in: list)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack(alignment: .bottomTrailing) {
+                                AsyncCover(url: song.coverURL, size: 148)
 
-                                    TonicPlayPauseGlyph(isPlaying: isCurrent && session.player.isPlaying, size: 11, weight: .bold)
-                                        .foregroundStyle(.white)
+                                if isCurrent {
+                                    Image(systemName: session.player.isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(TonicColor.accentForeground)
                                         .frame(width: 28, height: 28)
-                                        .tonicGlass(in: Circle(), interactive: true)
-                                        .padding(7)
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(isCurrent ? TonicColor.accent : .primary)
-                                        .lineLimit(1)
-                                    Text(song.singers)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                .frame(width: 132, alignment: .leading)
-                            }
-                        }
-                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
-                    }
-                }
-                .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.bottom, 10)
-            }
-        }
-    }
-
-    // MARK: - 今日精选大画幅混音卡
-
-    private func featuredHeroCard(lead: Song) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center, spacing: 14) {
-                    AsyncCover(url: lead.coverURL, size: 86)
-                        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("今日精选")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(.white)
-                        Text("包含《\(lead.name)》等 \(songs.count) 首曲目")
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.82))
-                            .lineLimit(2)
-                    }
-
-                    Spacer(minLength: 4)
-                }
-
-                TonicGlassGroup(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button {
-                            session.player.play(lead, in: songs)
-                        } label: {
-                            Label("播放", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .tonicPrimaryButton()
-
-                        Button {
-                            let shuffled = songs.shuffled()
-                            if let first = shuffled.first {
-                                session.player.play(first, in: shuffled)
-                            }
-                        } label: {
-                            Label("随机", systemImage: "shuffle")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .tonicSecondaryButton()
-
-                        Button {
-                            Task { await load() }
-                        } label: {
-                            Group {
-                                if phase == .loading {
-                                    ProgressView()
-                                        .tint(.white)
-                                        .controlSize(.small)
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                }
-                            }
-                            .frame(width: 40, height: 40)
-                            .tonicGlass(in: Circle(), interactive: true)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.86))
-                        .disabled(phase == .loading)
-                        .accessibilityLabel("换一批")
-                    }
-                }
-            }
-        .padding(18)
-        .background {
-            ZStack {
-                ArtworkBackdrop(url: lead.coverURL)
-                LinearGradient(
-                    colors: [Color.black.opacity(0.10), Color.black.opacity(0.66)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.05), Color.white.opacity(0.26)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.85
-                )
-        }
-        .background {
-            ArtworkAmbientGlow(url: lead.coverURL, blurRadius: 34, opacity: 0.58, yOffset: 16)
-                .padding(.horizontal, 14)
-        }
-    }
-
-    // MARK: - 横向大封面画廊
-
-    private var quickPickShelf: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("快速选歌")
-                .font(TonicFont.sectionTitle)
-                .padding(.horizontal, TonicMetrics.pagePadding)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(songs.prefix(10))) { song in
-                        let isCurrent = session.player.current?.id == song.id
-                        Button {
-                            if isCurrent {
-                                session.player.togglePlayPause()
-                            } else {
-                                session.player.play(song, in: songs)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                ZStack(alignment: .bottomTrailing) {
-                                    AsyncCover(url: song.coverURL, size: 146)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 146 * 0.18, style: .continuous)
-                                                .strokeBorder(
-                                                    LinearGradient(
-                                                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.03), Color.white.opacity(0.16)],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                    ),
-                                                    lineWidth: 0.6
-                                                )
-                                        }
-                                        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 4)
-
-                                    TonicPlayPauseGlyph(isPlaying: isCurrent && session.player.isPlaying, size: 11, weight: .bold)
-                                        .foregroundStyle(.white)
-                                        .frame(width: 28, height: 28)
-                                        .tonicGlass(in: Circle(), interactive: true)
+                                        .background(TonicColor.accent, in: Circle())
                                         .padding(8)
                                 }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(isCurrent ? TonicColor.accent : .primary)
-                                        .lineLimit(1)
-                                    Text(song.singers)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                .frame(width: 146, alignment: .leading)
                             }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(song.name)
+                                    .font(TonicFont.cardTitle)
+                                    .foregroundStyle(isCurrent ? TonicColor.accent : TonicColor.inkPrimary)
+                                    .lineLimit(1)
+                                Text(song.singers)
+                                    .font(TonicFont.caption)
+                                    .foregroundStyle(TonicColor.inkSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 148, alignment: .leading)
                         }
-                        .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
                     }
+                    .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.96))
                 }
-                .padding(.horizontal, TonicMetrics.pagePadding)
-                .padding(.bottom, 18)
             }
         }
     }
 
-    // MARK: - 全部推荐列表
+    // MARK: - 4. 编辑编号曲目表
 
     private var allTracksSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("全部推荐")
-                    .font(TonicFont.sectionTitle)
-
-                Spacer()
-
+        VStack(alignment: .leading, spacing: 14) {
+            TonicSectionHeader(eyebrow: "CURATED TRACKS", title: "全部推荐") {
                 Button {
+                    TonicHaptics.tap()
                     Task { await load() }
                 } label: {
                     Text("换一批")
-                        .font(.subheadline.weight(.medium))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(TonicColor.accent)
                 }
                 .buttonStyle(TonicPressableButtonStyle(pressedScale: 0.92))
                 .disabled(phase == .loading)
             }
 
-            LazyVStack(spacing: 2) {
-                ForEach(songs) { song in
+            LazyVStack(spacing: 0) {
+                ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                     SongRow(
                         song: song,
+                        indexNumber: index + 1,
                         isCurrent: session.player.current?.id == song.id,
                         isPlaying: session.player.isPlaying,
                         isLiked: session.library.isLiked(song),
@@ -407,15 +352,15 @@ struct DiscoverView: View {
                             Task { await session.library.toggle(.like, song: song) }
                         }
                     )
-                    Divider()
-                        .opacity(0.25)
-                        .padding(.leading, TonicMetrics.coverSize + TonicMetrics.rowSpacing)
+                    if index < songs.count - 1 {
+                        TonicHairline(leadingInset: 22 + TonicMetrics.rowSpacing + TonicMetrics.coverSize + TonicMetrics.rowSpacing)
+                    }
                 }
             }
         }
     }
 
-    // MARK: - 加载
+    // MARK: - 数据加载
 
     private func load() async {
         if songs.isEmpty {
